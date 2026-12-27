@@ -168,8 +168,8 @@ async fn bytes_no_field_explains_are_listed_as_unnamed() {
         .commit(&[
             // Text after the name's end mark: stored in the field, but the name reads the same.
             (MAY + 4 + 6, &[0xBB]),
-            // Trainer items: inside the record, but not in the profile.
-            (MAY + 16, &[1, 2]),
+            // Padding inside the record between double_battle and ai_flags, not in the profile.
+            (MAY + 25, &[1, 2]),
             // Level is named; the padding byte beside it is not.
             (MAY_PARTY + 2, &[20, 9]),
             (0x0C00, &[7]),
@@ -182,7 +182,7 @@ async fn bytes_no_field_explains_are_listed_as_unnamed() {
         fields["unnamed"],
         json!([
             {"offset": MAY + 10, "len": 1},
-            {"offset": MAY + 16, "len": 2},
+            {"offset": MAY + 25, "len": 2},
             {"offset": MAY_PARTY + 3, "len": 1},
             {"offset": 0x0C00, "len": 1}
         ])
@@ -355,6 +355,7 @@ impl GameAdapter for CrewAdapter {
                 ],
                 operations: Vec::new(),
                 creation_template: None,
+                members: None,
             }]
         })
     }
@@ -407,6 +408,7 @@ impl GameAdapter for CrewAdapter {
         let named = jobs.map(|(value, name)| NameEntry {
             value,
             name: name.into(),
+            detail: None,
         });
         Ok(named.collect())
     }
@@ -432,6 +434,8 @@ impl GameAdapter for CrewAdapter {
             outcome: None,
             record,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         })
     }
 }

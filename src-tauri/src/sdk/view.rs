@@ -10,6 +10,9 @@ use super::schema::FieldValue;
 pub struct NameEntry {
     pub value: u32,
     pub name: String,
+    /// Concise secondary metadata for pickers and agents (e.g., "Heavy · 90").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +44,9 @@ pub struct OutcomePiece {
     pub picture: Option<OutcomePicture>,
     pub title: OutcomePart,
     pub details: Vec<OutcomePart>,
+    /// Short one-line summary of what is special on a collapsed member row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +99,64 @@ pub struct OutcomeNote {
     pub offer: Option<FieldOffer>,
 }
 
+/// Honest availability state for a field on one record.
+/// Fields absent from `RecordView.availability` default to `Stored`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum FieldAvailability {
+    Stored,
+    CanBeStored {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enable_action: Option<EnableStorageAction>,
+    },
+    NotStored {
+        reason: String,
+    },
+}
+
+/// Triggers a layout upgrade through the normal preview and proposal pipeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnableStorageAction {
+    pub label: String,
+    pub impact: String,
+    pub field: String,
+    pub value: FieldValue,
+}
+
+/// A worked-out value computed from other fields or records, updated in Now and After.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DerivedValue {
+    pub id: String,
+    pub label: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<DerivedListItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decided_by: Vec<ValueOrigin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DerivedListItem {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<RecordRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ValueOrigin {
+    Field { field: String, label: String },
+    Record { record: RecordRef, label: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordView {
     pub record: EntityRecord,
@@ -101,6 +165,10 @@ pub struct RecordView {
     pub outcome: Option<Outcome>,
     #[serde(default)]
     pub shared: Option<Shared>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub availability: BTreeMap<String, FieldAvailability>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived: Vec<DerivedValue>,
 }
 
 /// Decoded pixels. No serde: pictures never travel as JSON.

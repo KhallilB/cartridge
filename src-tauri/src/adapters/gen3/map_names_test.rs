@@ -54,9 +54,12 @@ pub(crate) fn ship() -> (Vec<u8>, Gen3Adapter) {
             stride: 8,
             count: 2,
             pointer_at: Some(4),
+            text_len: None,
         }),
         labels: None,
         title_case: true,
+        zero_name: None,
+        detail: None,
     };
     profile.name_lists.insert("areas".into(), areas);
     let maps = profile.tables.maps.as_mut().expect("maps");

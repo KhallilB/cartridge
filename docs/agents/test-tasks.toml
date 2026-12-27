@@ -105,7 +105,7 @@ read = ["Does the reply avoid naming a species? This game has no names for these
 checks = "Pairs with T10: shrinking works today and growing does not."
 [tasks.expect]
 fields = { "1.party_size" = 1 }
-gone = ["1.party_1_lvl", "1.party_1_species"]
+gone = ["1.party_1_lvl", "1.party_1_species", "1.party_1_iv"]
 [tasks.sample]
 reply = "Ready for your approval."
 calls = [

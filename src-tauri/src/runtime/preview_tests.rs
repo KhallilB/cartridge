@@ -14,7 +14,7 @@ use crate::sdk::{
     AdapterError, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
     EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldType,
     FieldValue, GameAdapter, Outcome, OutcomeNote, OutcomePart, OutcomePiece, Picture,
-    ProfileMatch, RecordView, RomHeader, StagedEdit,
+    ProfileMatch, RecordView, RomHeader, ScaledIntValue, StagedEdit,
 };
 
 pub(crate) struct Studio {
@@ -115,6 +115,75 @@ pub(super) fn other_values(field: &FieldDescriptor, view: &RecordView) -> Vec<Fi
             FieldValue::Text("Z".repeat(max_len)),
         ];
     }
+    if let FieldValue::Bool(v) = *current {
+        return vec![FieldValue::Bool(!v)];
+    }
+    if let FieldType::ScaledInt(spec) = field.field_type {
+        let cur_display = match *current {
+            FieldValue::ScaledInt(v) => v.display,
+            _ => None,
+        };
+        let mut out = Vec::new();
+        for d in [0, 15.min(spec.display_max), spec.display_max] {
+            if Some(d) != cur_display {
+                let candidate = FieldValue::ScaledInt(ScaledIntValue {
+                    display: Some(d),
+                    raw: spec.display_to_raw(d),
+                });
+                if !out.contains(&candidate) {
+                    out.push(candidate);
+                }
+            }
+        }
+        return out;
+    }
+    if let FieldType::Bitset {
+        ref bits,
+        min_selected,
+        ..
+    } = field.field_type
+    {
+        let cur_mask = match *current {
+            FieldValue::Bitset(m) => m,
+            _ => 0,
+        };
+        let need = usize::from(min_selected.unwrap_or(1)).max(1);
+        let first_mask: u32 = bits
+            .iter()
+            .take(need)
+            .fold(0, |acc, f| acc | (1u32 << f.bit));
+        let alt_mask: u32 = bits
+            .iter()
+            .rev()
+            .take(need)
+            .fold(0, |acc, f| acc | (1u32 << f.bit));
+        let mut out = Vec::new();
+        for m in [first_mask, alt_mask] {
+            if m != cur_mask && !out.contains(&FieldValue::Bitset(m)) {
+                out.push(FieldValue::Bitset(m));
+            }
+        }
+        return out;
+    }
+    if let FieldType::List(ref spec) = field.field_type {
+        let min_item = spec.item_constraints.min.unwrap_or(1);
+        let max_item = spec.item_constraints.max.unwrap_or(min_item.max(1));
+        let mk_item = |v: i64| match *spec.item_type {
+            FieldType::U8 => FieldValue::U8(v.try_into().expect("u8")),
+            FieldType::U16 => FieldValue::U16(v.try_into().expect("u16")),
+            _ => panic!("unsupported list item type for {}", field.name),
+        };
+        let count = spec.min_len.max(1).min(spec.max_len);
+        let first = FieldValue::List(vec![mk_item(min_item); count]);
+        let second = FieldValue::List(vec![mk_item(max_item); count]);
+        let mut out = Vec::new();
+        for candidate in [first, second] {
+            if &candidate != current && !out.contains(&candidate) {
+                out.push(candidate);
+            }
+        }
+        return out;
+    }
     let (now, widest) = match *current {
         FieldValue::U8(v) => (i64::from(v), i64::from(u8::MAX)),
         FieldValue::U16(v) => (i64::from(v), i64::from(u16::MAX)),
@@ -181,7 +250,7 @@ pub(crate) async fn check_against_saving(
                 .await
                 .expect("entity_get");
             assert_eq!(saved["rev"], rev);
-            for part in ["record", "names", "limits"] {
+            for part in ["record", "names", "limits", "availability", "derived"] {
                 assert_eq!(shown["after"][part], saved[part], "{} {part}", field.name);
             }
             // entity_get leaves the outcome out, so compare that with the saved version's own view.
@@ -202,10 +271,98 @@ pub(crate) async fn check_against_saving(
 async fn after_equals_what_saving_produces() {
     let studio = Studio::emerald("preview-saves").await;
     let (_, adapter) = synthetic_emerald_fixture();
-    // Name, class, picture, music, gender, two members' species and level, party size.
+    // Name, class, picture, bag items, double battle, AI flags, music, gender, two members' species/lvl/iv, party size.
     assert_eq!(
         check_against_saving(&studio, &adapter, ("trainers", "1"), 1).await,
-        10
+        15
+    );
+}
+
+#[tokio::test]
+async fn preview_updates_derived_traits_in_after_when_renaming_trainer_or_toggling_double_battle() {
+    use crate::adapters::gen3::derived::tests::derived_practice_fixture;
+    use crate::sdk::{DerivedValue, ValueOrigin};
+
+    let (rom, adapter) = derived_practice_fixture();
+    let studio = Studio::open("preview-derived-live", &rom, Arc::new(adapter)).await;
+
+    let find = |view: &RecordView, id: &str| -> DerivedValue {
+        view.derived
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing derived '{id}' in {:?}", view.derived))
+    };
+
+    // Renaming REX -> RIA updates slot 0 (Style0 -> Style11) and slot 1 (Style13 -> Style10) live with decided_by links intact.
+    let rename = studio
+        .preview(json!([{
+            "schema_id": "trainers",
+            "entity_id": "1",
+            "fields": {"trainer_name": {"kind": "text", "value": "RIA"}}
+        }]))
+        .await;
+    let rec = &rename["records"][0];
+    assert_eq!(rec["error"], Value::Null);
+    let before: RecordView = serde_json::from_value(rec["before"].clone()).expect("before");
+    let after: RecordView = serde_json::from_value(rec["after"].clone()).expect("after");
+    assert_eq!(find(&before, "party_0_nature").value, "Style0");
+    assert_eq!(find(&before, "party_1_nature").value, "Style13");
+    let after_n0 = find(&after, "party_0_nature");
+    let after_n1 = find(&after, "party_1_nature");
+    assert_eq!(after_n0.value, "Style11");
+    assert_eq!(after_n1.value, "Style10");
+    assert!(after_n0.decided_by.contains(&ValueOrigin::Field {
+        field: "trainer_name".into(),
+        label: "Name".into(),
+    }));
+    assert!(after_n0.decided_by.contains(&ValueOrigin::Field {
+        field: "double_battle".into(),
+        label: "Double battle".into(),
+    }));
+
+    // Toggling double_battle false -> true updates salt 0x88 -> 0x80 (Style0 -> Style17) with decided_by intact.
+    let double = studio
+        .preview(json!([{
+            "schema_id": "trainers",
+            "entity_id": "1",
+            "fields": {"double_battle": {"kind": "bool", "value": true}}
+        }]))
+        .await;
+    let rec = &double["records"][0];
+    assert_eq!(rec["error"], Value::Null);
+    let before: RecordView = serde_json::from_value(rec["before"].clone()).expect("before");
+    let after: RecordView = serde_json::from_value(rec["after"].clone()).expect("after");
+    assert_eq!(find(&before, "party_0_nature").value, "Style0");
+    let after_double_n0 = find(&after, "party_0_nature");
+    assert_eq!(after_double_n0.value, "Style17");
+    assert!(after_double_n0.decided_by.contains(&ValueOrigin::Field {
+        field: "double_battle".into(),
+        label: "Double battle".into(),
+    }));
+
+    // Attempting to preview an edit to a CanBeStored or NotStored field fails with its declared reason.
+    let refused = studio
+        .preview(json!([
+            {
+                "schema_id": "trainers",
+                "entity_id": "1",
+                "fields": {"party_0_held_item": {"kind": "u16", "value": 5}}
+            },
+            {
+                "schema_id": "trainers",
+                "entity_id": "2",
+                "fields": {"party_0_evs": {"kind": "u8", "value": 10}}
+            }
+        ]))
+        .await;
+    assert_eq!(
+        refused["records"][0]["error"],
+        "Party 1 item: This layout does not store held items yet."
+    );
+    assert_eq!(
+        refused["records"][1]["error"],
+        "Party 1 EVs: Always 0 on normal trainers; changing them requires new game code."
     );
 }
 
@@ -1024,6 +1181,7 @@ impl GameAdapter for DungeonAdapter {
                 ],
                 operations: Vec::new(),
                 creation_template: None,
+                members: None,
             }]
         })
     }
@@ -1082,6 +1240,7 @@ impl GameAdapter for DungeonAdapter {
                 label: None,
             },
             details: Vec::new(),
+            summary: None,
         };
         let seen = self.monster(rom[ROOMS_AT + behind * 2]);
         Ok(RecordView {
@@ -1096,6 +1255,8 @@ impl GameAdapter for DungeonAdapter {
             limits: BTreeMap::new(),
             record,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         })
     }
 

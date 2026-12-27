@@ -617,12 +617,16 @@ async fn initialize_tells_outside_agents_how_to_suggest() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
+    let wire_tokens =
+        BTreeSet::from(["can_be_stored", "enable_action", "not_stored", "scaled_int"]);
     let named: BTreeSet<&str> = GUIDANCE
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|word| word.contains('_'))
         .collect();
+    let named_tools: BTreeSet<&str> = named.difference(&wire_tokens).copied().collect();
+    let named_wire: BTreeSet<&str> = named.intersection(&wire_tokens).copied().collect();
     assert_eq!(
-        named,
+        named_tools,
         BTreeSet::from([
             "change_preview",
             "entity_names",
@@ -630,7 +634,11 @@ async fn initialize_tells_outside_agents_how_to_suggest() {
             "workspace_get"
         ])
     );
-    assert!(named.is_subset(&tools), "{named:?} not all in {tools:?}");
+    assert_eq!(named_wire, wire_tokens);
+    assert!(
+        named_tools.is_subset(&tools),
+        "{named_tools:?} not all in {tools:?}"
+    );
 }
 
 #[tokio::test]

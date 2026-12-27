@@ -548,7 +548,7 @@ mod tests {
         }));
         assert!(!load(&|p| {
             let trainers = p.tables.records.get_mut("trainers").expect("trainers");
-            trainers.party.as_mut().expect("party").species_picture = Some("nope".into());
+            trainers.members.as_mut().expect("members").fields[0].picture = Some("nope".into());
         }));
         assert!(!resize(|set| set.width = 12));
         assert!(!resize(|set| set.height = 0));

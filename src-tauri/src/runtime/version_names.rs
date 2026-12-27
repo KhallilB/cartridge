@@ -344,11 +344,15 @@ fn shown((value, name): NamedValue) -> Option<String> {
             FieldValue::U32(v) => v.to_string(),
             FieldValue::I8(v) => v.to_string(),
             FieldValue::I16(v) => v.to_string(),
+            FieldValue::I32(v) => v.to_string(),
             FieldValue::Bool(v) => if v { "On" } else { "Off" }.into(),
             FieldValue::Text(v) | FieldValue::Enum(v) => v,
-            FieldValue::Pointer(_) | FieldValue::Bytes(_) | FieldValue::EntityRef(_) => {
-                return None
-            }
+            FieldValue::ScaledInt(v) => v.display.or(v.raw)?.to_string(),
+            FieldValue::Pointer(_)
+            | FieldValue::Bytes(_)
+            | FieldValue::EntityRef(_)
+            | FieldValue::Bitset(_)
+            | FieldValue::List(_) => return None,
         })
     })?;
     let short = tidy(seen(Some(&text))?, usize::MAX);

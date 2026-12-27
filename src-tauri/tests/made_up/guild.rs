@@ -79,6 +79,7 @@ impl GuildAdapter {
             fields,
             operations: Vec::new(),
             creation_template: None,
+            members: None,
         }])
     }
 }
@@ -224,6 +225,7 @@ impl GameAdapter for GuildAdapter {
         let trades = (0..).zip(TRADES).map(|(value, (name, _))| NameEntry {
             value,
             name: name.into(),
+            detail: None,
         });
         Ok(trades.collect())
     }
@@ -244,6 +246,7 @@ impl GameAdapter for GuildAdapter {
                 picture: None,
                 title: part(*label, None),
                 details: vec![part(total.to_string(), Some(name))],
+                summary: None,
             }
         });
         let trade = trade.map(|(name, _)| *name);
@@ -270,6 +273,7 @@ impl GameAdapter for GuildAdapter {
                         labelled("Trade", trade.unwrap_or("No trade").to_owned(), "trade"),
                         labelled("Coins", coins, "coins"),
                     ],
+                    summary: None,
                 },
                 members: stats.collect(),
                 place: None,
@@ -278,6 +282,8 @@ impl GameAdapter for GuildAdapter {
             }),
             record,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         })
     }
 }

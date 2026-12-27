@@ -2,9 +2,11 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::adapters::gen3::derived::LearnsetsReader;
+use crate::adapters::gen3::members::MembersConfig;
 use crate::adapters::gen3::names::{NameListConfig, NameReader};
 use crate::adapters::gen3::pictures::{PictureReader, PictureSetConfig};
-use crate::adapters::gen3_engine::{find_field, PartyLayout, ProfileLoadError, TableDescriptor};
+use crate::adapters::gen3_engine::{find_field, ProfileLoadError, TableDescriptor};
 use crate::sdk::{
     EntityId, EntityRecord, FieldDescriptor, FieldLimit, FieldOffer, FieldValue, Outcome,
     OutcomeNote, OutcomePart, OutcomePicture, OutcomePiece,
@@ -101,8 +103,17 @@ impl<'a> FieldNames<'a> {
         self.0
             .iter()
             .filter_map(|(field, names)| {
-                let value = number(record.fields.get(*field)?)?;
-                Some(((*field).to_owned(), names.shown(value)?))
+                let shown = match record.fields.get(*field)? {
+                    FieldValue::List(items) => {
+                        let resolved: Vec<String> = items
+                            .iter()
+                            .filter_map(|item| names.shown(number(item)?))
+                            .collect();
+                        (!resolved.is_empty()).then(|| resolved.join(", "))?
+                    }
+                    value => names.shown(number(value)?)?,
+                };
+                Some(((*field).to_owned(), shown))
             })
             .collect()
     }
@@ -176,6 +187,9 @@ fn number(value: &FieldValue) -> Option<u32> {
         FieldValue::U8(v) => Some(v.into()),
         FieldValue::U16(v) => Some(v.into()),
         FieldValue::U32(v) => Some(v),
+        FieldValue::I8(v) => v.try_into().ok(),
+        FieldValue::I16(v) => v.try_into().ok(),
+        FieldValue::I32(v) => v.try_into().ok(),
         _ => None,
     }
 }
@@ -210,46 +224,69 @@ pub(crate) fn outcome(
                 label: None,
             },
             details: Vec::new(),
+            summary: None,
         },
         members: table
-            .party
+            .members
             .as_ref()
-            .map_or_else(Vec::new, |party| members(party, names, pictures, record)),
+            .map_or_else(Vec::new, |cfg| members(cfg, names, pictures, record)),
         place: None,
         linked: None,
         link_problem: None,
     })
 }
 
+fn member_text(field: &str, value: &FieldValue, names: &FieldNames<'_>) -> Option<String> {
+    match value {
+        FieldValue::Text(text) => Some(text.clone()),
+        other => Some(names.shown_or_number(field, number(other)?)),
+    }
+}
+
 fn members(
-    party: &PartyLayout,
+    cfg: &MembersConfig,
     names: &FieldNames<'_>,
     pictures: &FieldPictures<'_>,
     record: &EntityRecord,
 ) -> Vec<OutcomePiece> {
+    let Some(title_field) = cfg.outcome_title.as_deref() else {
+        return Vec::new();
+    };
     let member = |slot: u8| {
-        let species = format!("party_{slot}_species");
-        let level = format!("party_{slot}_lvl");
-        let value = number(record.fields.get(&species)?)?;
-        let details = vec![OutcomePart {
-            text: format!("Lv {}", number(record.fields.get(&level)?)?),
-            field: Some(level),
-            label: None,
-        }];
+        let title_key = cfg.field_name(slot, title_field);
+        let title_text = member_text(&title_key, record.fields.get(&title_key)?, names)?;
+        let picture = cfg
+            .outcome_picture
+            .as_deref()
+            .and_then(|pf| pictures.of(&cfg.field_name(slot, pf), names, record));
+        let mut details = Vec::new();
+        if let Some(primary) = &cfg.outcome_primary {
+            let key = cfg.field_name(slot, &primary.field);
+            if let Some(val) = record.fields.get(&key) {
+                if let Some(shown) = member_text(&key, val, names) {
+                    details.push(OutcomePart {
+                        text: primary.format.replace("{value}", &shown),
+                        field: Some(key),
+                        label: None,
+                    });
+                }
+            }
+        }
         Some(OutcomePiece {
-            picture: pictures.of(&species, names, record),
+            picture,
             title: OutcomePart {
-                text: names.shown_or_number(&species, value),
-                field: Some(species),
+                text: title_text,
+                field: Some(title_key),
                 label: None,
             },
             details,
+            summary: None,
         })
     };
-    (0..party.max_party_size).map_while(member).collect()
+    (0..cfg.max_count).map_while(member).collect()
 }
 
-/// `in_use` gives the table's `records_in_use`, and is called only when an offer needs them.
+/// `in_use` and `learnsets` are computed lazily only when a note needs them.
 pub(crate) fn notes<'r>(
     rom: &[u8],
     table: &TableDescriptor,
@@ -257,6 +294,7 @@ pub(crate) fn notes<'r>(
     before: &EntityRecord,
     after: &EntityRecord,
     in_use: impl Fn() -> &'r [EntityRecord],
+    learnsets: impl Fn() -> Option<&'r LearnsetsReader<'r>>,
 ) -> Vec<OutcomeNote> {
     let note = |cfg: &NoteConfig| {
         let same = |field: &str| before.fields.get(field) == after.fields.get(field);
@@ -289,10 +327,103 @@ pub(crate) fn notes<'r>(
             offer,
         })
     };
-    table.notes.iter().filter_map(note).collect()
+    let mut out: Vec<OutcomeNote> = table.notes.iter().filter_map(note).collect();
+    unusual_move_notes(rom, table, lists, before, after, learnsets, &mut out);
+    out
 }
 
-/// The table's records that count towards an offer: readable, and without an empty party.
+/// Non-blocking notes when a custom move falls outside the member's normal level-up learnset.
+fn unusual_move_notes<'r>(
+    rom: &[u8],
+    table: &TableDescriptor,
+    lists: &BTreeMap<String, NameListConfig>,
+    before: &EntityRecord,
+    after: &EntityRecord,
+    learnsets: impl Fn() -> Option<&'r LearnsetsReader<'r>>,
+    out: &mut Vec<OutcomeNote>,
+) {
+    let (Some(members), Some(derived)) = (table.members.as_ref(), table.derived.as_ref()) else {
+        return;
+    };
+    let Some(moves_field) = derived.custom_moves_field.as_deref() else {
+        return;
+    };
+    let mut move_names: Option<Option<NameReader<'_>>> = None;
+    let mut species_names: Option<Option<NameReader<'_>>> = None;
+    for slot in 0..members.max_count {
+        let moves_key = members.field_name(slot, moves_field);
+        let species_key = members.field_name(slot, &derived.species_field);
+        let Some(FieldValue::List(after_moves)) = after.fields.get(&moves_key) else {
+            continue;
+        };
+        if before.fields.get(&moves_key) == after.fields.get(&moves_key)
+            && before.fields.get(&species_key) == after.fields.get(&species_key)
+        {
+            continue;
+        }
+        let Some(species) = after
+            .fields
+            .get(&species_key)
+            .and_then(number)
+            .and_then(|v| u16::try_from(v).ok())
+        else {
+            continue;
+        };
+        let Some(reader) = learnsets() else {
+            return;
+        };
+        let Some(entries) = reader.entries(species) else {
+            continue;
+        };
+        let mut unusual = Vec::new();
+        for item in after_moves {
+            let Some(move_id) = number(item).and_then(|v| u16::try_from(v).ok()) else {
+                continue;
+            };
+            if move_id == 0 || unusual.contains(&move_id) {
+                continue;
+            }
+            if !entries.iter().any(|&(_, id)| id == move_id) {
+                unusual.push(move_id);
+            }
+        }
+        if unusual.is_empty() {
+            continue;
+        }
+        let m_names = move_names
+            .get_or_insert_with(|| {
+                lists
+                    .get(&derived.move_names)
+                    .and_then(|cfg| NameReader::open(rom, cfg).ok())
+            })
+            .as_ref();
+        let s_names = species_names
+            .get_or_insert_with(|| {
+                lists
+                    .get(&derived.species_names)
+                    .and_then(|cfg| NameReader::open(rom, cfg).ok())
+            })
+            .as_ref();
+        let labels: Vec<String> = unusual
+            .into_iter()
+            .map(|id| shown_or_number(m_names, u32::from(id)))
+            .collect();
+        let verb = if labels.len() == 1 { "is" } else { "are" };
+        let owner = s_names
+            .and_then(|n| n.shown(u32::from(species)))
+            .map_or_else(|| "this species's".into(), |name| format!("{name}'s"));
+        out.push(OutcomeNote {
+            field: moves_key,
+            text: format!(
+                "{} {verb} outside {owner} normal level-up learnset.",
+                labels.join(", ")
+            ),
+            offer: None,
+        });
+    }
+}
+
+/// The table's records that count towards an offer: readable, and with non-empty members.
 pub(crate) fn records_in_use(
     table: &TableDescriptor,
     read: impl Fn(&EntityId) -> Option<EntityRecord>,
@@ -329,33 +460,33 @@ fn most_used(
 
 /// True for a table whose records never have members.
 fn has_members(table: &TableDescriptor, record: &EntityRecord) -> bool {
-    table.party.as_ref().is_none_or(|party| {
-        let size = record.fields.get(&party.size_field).and_then(number);
+    table.members.as_ref().is_none_or(|members| {
+        let size = record.fields.get(&members.size_field).and_then(number);
         size.is_some_and(|size| size > 0)
     })
 }
 
-/// Growing a party means moving it, which edits can't do. A full party has only the schema's limit.
-pub(crate) fn party_limits(
-    party: &PartyLayout,
+/// Growing a member buffer means moving it, which edits can't do. A full set uses the schema limit.
+pub(crate) fn member_limits(
+    members: &MembersConfig,
     record: &EntityRecord,
 ) -> BTreeMap<String, FieldLimit> {
-    let Some(&FieldValue::U8(size)) = record.fields.get(&party.size_field) else {
+    let Some(&FieldValue::U8(size)) = record.fields.get(&members.size_field) else {
         return BTreeMap::new();
     };
-    if size >= party.max_party_size {
+    if size >= members.max_count {
         return BTreeMap::new();
     }
     let limit = FieldLimit {
-        min: Some(i64::from(size.min(1))),
+        min: Some(i64::from(size.min(members.min_count))),
         max: Some(i64::from(size)),
         reason: Some(match size {
-            0 => "No party".into(),
+            0 => format!("No {}", members.label.to_lowercase()),
             1 => "1 of 1, can't grow yet".into(),
             _ => format!("Can't grow past {size} yet"),
         }),
     };
-    BTreeMap::from([(party.size_field.clone(), limit)])
+    BTreeMap::from([(members.size_field.clone(), limit)])
 }
 
 #[cfg(test)]
@@ -370,7 +501,7 @@ mod tests {
     };
     use crate::sdk::{
         EntityId, EntityRecord, FieldLimit, FieldOffer, FieldValue, GameAdapter, Outcome,
-        OutcomeNote, OutcomePart, RecordView,
+        OutcomeNote, OutcomePart, PlatformAdapter, RecordView,
     };
 
     use super::number;
@@ -583,6 +714,133 @@ mod tests {
         assert!(load("Still the {name} picture.", None).is_err());
         assert!(load("The picture stayed.", Some("Use {name}")).is_err());
         assert!(load("The picture stayed.", Some("Use theirs")).is_ok());
+    }
+
+    #[test]
+    fn gen3_unusual_custom_move_emits_non_blocking_outcome_note_while_gap_or_zero_moves_refused() {
+        let (mut rom, adapter) = crate::adapters::gen3::derived::tests::derived_practice_fixture();
+
+        // Switch trainer 2 (flags=3, party 0x0900) to species 2 (CRAB, learns moves 3 and 5).
+        rom[0x0900 + 4..0x0900 + 6].copy_from_slice(&2u16.to_le_bytes());
+        rom[0x0900 + 8..0x0900 + 10].copy_from_slice(&3u16.to_le_bytes());
+        rom[0x0900 + 10..0x0900 + 12].copy_from_slice(&0u16.to_le_bytes());
+        let mut profile = adapter.profile().clone();
+        rom[0xBD] = crate::homebrew_fixture::compute_header_checksum(&rom);
+        profile.base_sha256 = crate::adapters::gba_platform::GbaPlatformAdapter::new()
+            .probe_header(&rom)
+            .expect("probe")
+            .sha256;
+        let adapter = Gen3Adapter::from_profile(profile).expect("adapter");
+
+        let before = adapter
+            .read_entity(&rom, "trainers", &"2".into())
+            .expect("before");
+
+        // Picking a move inside CRAB's learnset (5 = Shield): stages cleanly, zero unusual-move notes.
+        let normal_edit = crate::sdk::StagedEdit {
+            schema_id: "trainers".into(),
+            id: "2".into(),
+            changes: BTreeMap::from([(
+                "party_0_moves".into(),
+                FieldValue::List(vec![FieldValue::U16(3), FieldValue::U16(5)]),
+            )]),
+        };
+        let normal_patches = adapter
+            .stage_edit(&rom, &normal_edit)
+            .expect("stage normal");
+        let mut normal_rom = rom.clone();
+        for p in &normal_patches {
+            normal_rom[p.offset..p.offset + p.bytes.len()].copy_from_slice(&p.bytes);
+        }
+        let after_normal = adapter
+            .read_entity(&normal_rom, "trainers", &"2".into())
+            .expect("after normal");
+        assert!(adapter
+            .notes(&normal_rom, &before, &after_normal)
+            .is_empty());
+
+        // Picking a move outside CRAB's level-up learnset (6 = Bolt): stages cleanly (non-blocking!) and emits note.
+        let unusual_edit = crate::sdk::StagedEdit {
+            schema_id: "trainers".into(),
+            id: "2".into(),
+            changes: BTreeMap::from([(
+                "party_0_moves".into(),
+                FieldValue::List(vec![FieldValue::U16(3), FieldValue::U16(6)]),
+            )]),
+        };
+        let unusual_patches = adapter
+            .stage_edit(&rom, &unusual_edit)
+            .expect("unusual move must not be blocked");
+        let mut unusual_rom = rom.clone();
+        for p in &unusual_patches {
+            unusual_rom[p.offset..p.offset + p.bytes.len()].copy_from_slice(&p.bytes);
+        }
+        let after_unusual = adapter
+            .read_entity(&unusual_rom, "trainers", &"2".into())
+            .expect("after unusual");
+        let notes = adapter.notes(&unusual_rom, &before, &after_unusual);
+        assert_eq!(
+            notes,
+            vec![OutcomeNote {
+                field: "party_0_moves".into(),
+                text: "Bolt is outside Crab's normal level-up learnset.".into(),
+                offer: None,
+            }]
+        );
+        // Unchanged record emits no note.
+        assert!(adapter
+            .notes(&unusual_rom, &after_unusual, &after_unusual)
+            .is_empty());
+
+        // Corrupting the learnset table degrades cleanly without panicking or blocking.
+        let mut bad_learnsets = unusual_rom.clone();
+        bad_learnsets[crate::adapters::gen3::derived::tests::LEARNSETS_PTR_AT
+            ..crate::adapters::gen3::derived::tests::LEARNSETS_PTR_AT + 4]
+            .fill(0);
+        assert!(adapter
+            .notes(&bad_learnsets, &before, &after_unusual)
+            .is_empty());
+
+        // Refusals: empty list, zero-only, gap before a move, unknown move/species/item IDs.
+        for bad_change in [
+            ("party_0_moves", FieldValue::List(vec![])),
+            ("party_0_moves", FieldValue::List(vec![FieldValue::U16(0)])),
+            (
+                "party_0_moves",
+                FieldValue::List(vec![FieldValue::U16(0), FieldValue::U16(3)]),
+            ),
+            (
+                "party_0_moves",
+                FieldValue::List(vec![
+                    FieldValue::U16(3),
+                    FieldValue::U16(0),
+                    FieldValue::U16(5),
+                ]),
+            ),
+            (
+                "party_0_moves",
+                FieldValue::List(vec![FieldValue::U16(355)]),
+            ),
+            ("party_0_species", FieldValue::U16(0)),
+            ("party_0_species", FieldValue::U16(412)),
+            ("party_0_held_item", FieldValue::U16(377)),
+        ] {
+            let err = adapter
+                .stage_edit(
+                    &rom,
+                    &crate::sdk::StagedEdit {
+                        schema_id: "trainers".into(),
+                        id: "2".into(),
+                        changes: BTreeMap::from([(bad_change.0.into(), bad_change.1)]),
+                    },
+                )
+                .expect_err("illegal move/species/item must be refused");
+            assert!(
+                matches!(err, crate::sdk::AdapterError::ConstraintViolation { .. }),
+                "{}: got {err:?}",
+                bad_change.0
+            );
+        }
     }
 
     fn number_in(record: &EntityRecord, field: &str) -> u32 {

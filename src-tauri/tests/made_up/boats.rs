@@ -56,6 +56,7 @@ impl BoatAdapter {
             fields,
             operations: Vec::new(),
             creation_template: None,
+            members: None,
         }])
     }
 
@@ -168,6 +169,7 @@ impl GameAdapter for BoatAdapter {
         let sails = (0..).zip(SAILS).map(|(value, (name, _))| NameEntry {
             value,
             name: name.into(),
+            detail: None,
         });
         Ok(sails.collect())
     }
@@ -188,6 +190,7 @@ impl GameAdapter for BoatAdapter {
                 format!("{} crates", number(&record, field)),
                 Some(field),
             )],
+            summary: None,
         });
         Ok(RecordView {
             names: name
@@ -205,6 +208,7 @@ impl GameAdapter for BoatAdapter {
                     }),
                     title: part(BOAT, None),
                     details: Vec::new(),
+                    summary: None,
                 },
                 members: cargo.into(),
                 place: None,
@@ -213,6 +217,8 @@ impl GameAdapter for BoatAdapter {
             }),
             record,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         })
     }
 

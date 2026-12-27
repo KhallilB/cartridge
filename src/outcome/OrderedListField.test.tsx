@@ -1,0 +1,311 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
+import { type FieldValue, validateFieldValue } from "../inspector/model";
+import type { EntitySchema, FieldDescriptor, FieldDisplay } from "../ipc/types";
+import { OrderedListField } from "./OrderedListField";
+import { ValueRows } from "./ValueRows";
+import type { NameEntry } from "./model";
+import { useHighlight } from "./useHighlight";
+
+afterEach(() => {
+  cleanup();
+  document.documentElement.removeAttribute("data-motion");
+});
+
+const DISPLAY: FieldDisplay = {
+  short_label: null,
+  group: "Loadout",
+  member: null,
+  names: "skills",
+  picture: null,
+  link_schema: "skills",
+  technical: false,
+};
+
+const SKILLS: readonly NameEntry[] = [
+  { value: 1, name: "Slash", detail: "Blade · 70" },
+  { value: 2, name: "Guard", detail: "Shield · 0" },
+  { value: 3, name: "Bolt", detail: "Spark · 90" },
+  { value: 4, name: "Mend", detail: "Aid · 50" },
+  { value: 5, name: "Dash", detail: "Swift · 40" },
+  ...Array.from({ length: 14 }, (_, i) => ({
+    value: i + 6,
+    name: `Skill ${i + 6}`,
+    detail: `Tier ${i + 1}`,
+  })),
+];
+
+const SKILLS_FIELD: FieldDescriptor = {
+  name: "skills",
+  label: "Skills",
+  field_type: {
+    kind: "list",
+    item_type: { kind: "u16" },
+    item_constraints: { min: 1, max: 350, readonly: false },
+    min_len: 1,
+    max_len: 4,
+    empty_value: { kind: "u16", value: 0 },
+    gapless: true,
+    unique: false,
+  },
+  constraints: { min: null, max: null, readonly: false },
+  display: DISPLAY,
+};
+
+const listVal = (...nums: number[]): FieldValue => ({
+  kind: "list",
+  value: nums.map((value) => ({ kind: "u16", value })),
+});
+
+describe("OrderedListField", () => {
+  it("renders numbered places, adds, removes, reorders by keyboard and drag, and shows NameEntry.detail in SearchableList", async () => {
+    const onJump = vi.fn();
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>(() => listVal(1, 3));
+      return (
+        <OrderedListField
+          field={SKILLS_FIELD}
+          value={val}
+          names={SKILLS}
+          readOnly={false}
+          onChange={setVal}
+          onJump={onJump}
+        />
+      );
+    }
+
+    render(<Harness />);
+
+    // Numbered places 1. and 2. with current values and metadata.
+    const items = screen.getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(within(items[0] as HTMLElement).getByText("1.")).toBeTruthy();
+    expect(within(items[1] as HTMLElement).getByText("2.")).toBeTruthy();
+
+    // SearchableList combobox displays NameEntry.detail and filters by detail text too.
+    const firstCombo = within(items[0] as HTMLElement).getByRole<HTMLInputElement>("combobox");
+    expect(firstCombo.value).toContain("Slash");
+    fireEvent.focus(firstCombo);
+    fireEvent.input(firstCombo, { target: { value: "Aid" }, inputType: "insertText" });
+    const mendOption = await screen.findByRole("option", { name: /Mend.*Aid · 50/ });
+    expect(mendOption.textContent).toContain("Aid · 50");
+    fireEvent.click(mendOption);
+    expect(firstCombo.value).toContain("Mend");
+
+    // Add a 3rd item.
+    fireEvent.click(screen.getByRole("button", { name: /Add/ }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+
+    // Move item 2 up via button with ActionTooltip (no native title hint).
+    const moveUp2 = screen.getByRole("button", { name: "Move item 2 up" });
+    expect(moveUp2.hasAttribute("title")).toBe(false);
+    act(() => moveUp2.focus());
+    expect(await screen.findByText("Move up")).toBeTruthy();
+    fireEvent.click(moveUp2);
+
+    const afterUp = screen.getAllByRole("listitem");
+    expect(
+      within(afterUp[0] as HTMLElement).getByRole<HTMLInputElement>("combobox").value,
+    ).toContain("Bolt");
+    expect(
+      within(afterUp[1] as HTMLElement).getByRole<HTMLInputElement>("combobox").value,
+    ).toContain("Mend");
+    // Live region announces reorder cleanly.
+    const live = document.querySelector('[aria-live="polite"]');
+    expect(live?.textContent).toMatch(/position 1/i);
+
+    // Keyboard shortcut Alt+ArrowDown moves item 1 back to position 2.
+    const row0Combo = within(afterUp[0] as HTMLElement).getByRole("combobox");
+    fireEvent.keyDown(row0Combo, { key: "ArrowDown", altKey: true });
+    const afterAlt = screen.getAllByRole("listitem");
+    expect(
+      within(afterAlt[0] as HTMLElement).getByRole<HTMLInputElement>("combobox").value,
+    ).toContain("Mend");
+    expect(
+      within(afterAlt[1] as HTMLElement).getByRole<HTMLInputElement>("combobox").value,
+    ).toContain("Bolt");
+
+    // Drag reorder: drag row 3 (index 2) onto row 1 (index 0).
+    const dragRows = screen.getAllByRole("listitem");
+    const draggedName = within(dragRows[2] as HTMLElement).getByRole<HTMLInputElement>(
+      "combobox",
+    ).value;
+    fireEvent.dragStart(dragRows[2] as HTMLElement);
+    fireEvent.dragOver(dragRows[0] as HTMLElement);
+    fireEvent.drop(dragRows[0] as HTMLElement);
+    fireEvent.dragEnd(dragRows[2] as HTMLElement);
+
+    const afterDrag = screen.getAllByRole("listitem");
+    expect(within(afterDrag[0] as HTMLElement).getByRole<HTMLInputElement>("combobox").value).toBe(
+      draggedName,
+    );
+
+    // Remove item 2 compacts cleanly with sequential numbering.
+    fireEvent.click(screen.getByRole("button", { name: "Remove item 2" }));
+    const afterRemove = screen.getAllByRole("listitem");
+    expect(afterRemove).toHaveLength(2);
+    expect(within(afterRemove[0] as HTMLElement).getByText("1.")).toBeTruthy();
+    expect(within(afterRemove[1] as HTMLElement).getByText("2.")).toBeTruthy();
+
+    // Jump control on linked item invokes onJump.
+    const openBtn = within(afterRemove[0] as HTMLElement).getByRole("button", { name: /^Open / });
+    expect(openBtn.hasAttribute("title")).toBe(false);
+    fireEvent.click(openBtn);
+    expect(onJump).toHaveBeenCalledTimes(1);
+    expect(onJump.mock.calls[0]?.[0]?.schema_id).toBe("skills");
+  });
+
+  it("enforces min_len, max_len, gapless, unique, and keeps unusual-choice notes non-blocking", () => {
+    const uniqueField: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      field_type: {
+        kind: "list",
+        item_type: { kind: "u16" },
+        item_constraints: { min: 1, max: 350, readonly: false },
+        min_len: 1,
+        max_len: 2,
+        empty_value: { kind: "u16", value: 0 },
+        gapless: true,
+        unique: true,
+      },
+    };
+
+    // Single item: cannot remove below min_len = 1.
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>(() => listVal(1));
+      const highlight = useHighlight();
+      const err = validateFieldValue(uniqueField, val) ?? undefined;
+      const schema: EntitySchema = { id: "squads", label: "Squads", fields: [uniqueField] };
+      return (
+        <ValueRows
+          schema={schema}
+          base={{ skills: listVal(1) }}
+          values={{ skills: val }}
+          limits={{}}
+          names={new Map([["skills", SKILLS]])}
+          memberTitles={[]}
+          notes={[
+            {
+              field: "skills",
+              text: "Unusual choice for this role, still allowed.",
+              offer: null,
+            },
+          ]}
+          errors={err ? { skills: err } : {}}
+          source="you"
+          locked={false}
+          highlight={highlight}
+          onChange={(_f, next) => setVal(next)}
+        />
+      );
+    }
+
+    render(<Harness />);
+
+    const remove1 = screen.getByRole<HTMLButtonElement>("button", { name: "Remove item 1" });
+    expect(remove1.disabled).toBe(true);
+
+    // Unusual-choice OutcomeNote is visible and does not mark the row invalid.
+    expect(screen.getByText("Unusual choice for this role, still allowed.")).toBeTruthy();
+    const row = document.querySelector('[data-field="skills"]');
+    expect(row?.hasAttribute("data-invalid")).toBe(false);
+
+    // Adding reaches max_len = 2 and picks a distinct value when unique = true.
+    const addBtn = screen.getByRole<HTMLButtonElement>("button", { name: /Add/ });
+    expect(addBtn.disabled).toBe(false);
+    fireEvent.click(addBtn);
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(addBtn.disabled).toBe(true);
+    // Distinct item was chosen, so still valid.
+    expect(row?.hasAttribute("data-invalid")).toBe(false);
+
+    // Validate gapless, duplicate, and item bounds via validateFieldValue + inline error display.
+    expect(validateFieldValue(uniqueField, listVal(1, 1))).toBe("Items must be distinct");
+    expect(validateFieldValue(uniqueField, listVal(0, 1))).toBe(
+      "Can't leave an empty slot before another item",
+    );
+    expect(validateFieldValue(uniqueField, listVal(999))).toBe("Must be 1 to 350");
+
+    // FIELD_RENDERERS.list renders the interactive OrderedListField instead of a read-only span.
+    cleanup();
+    const onChange = vi.fn();
+    render(
+      FIELD_RENDERERS.list({
+        field: uniqueField,
+        value: listVal(1, 1),
+        error: "Items must be distinct",
+        readOnly: false,
+        onChange,
+      }),
+    );
+    expect(screen.getByRole("alert").textContent).toBe("Items must be distinct");
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("works cleanly at 390 px width with reduced motion enabled", async () => {
+    document.documentElement.setAttribute("data-motion", "reduced");
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>(() => listVal(1, 2));
+      return (
+        <div style={{ width: "390px" }}>
+          <OrderedListField
+            field={SKILLS_FIELD}
+            value={val}
+            names={SKILLS}
+            readOnly={false}
+            onChange={setVal}
+          />
+        </div>
+      );
+    }
+
+    render(<Harness />);
+    const moveDown = screen.getByRole("button", { name: "Move item 1 down" });
+    moveDown.focus();
+    expect(document.activeElement).toBe(moveDown);
+    fireEvent.click(moveDown);
+
+    await waitFor(() => {
+      const items = screen.getAllByRole("listitem");
+      expect(
+        within(items[0] as HTMLElement).getByRole<HTMLInputElement>("combobox").value,
+      ).toContain("Guard");
+    });
+    // Zero native title attributes anywhere in the list editor.
+    expect(document.querySelectorAll("[title]")).toHaveLength(0);
+  });
+
+  it("supports pointer drag reorder via the drag handle", () => {
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>(() => listVal(1, 2, 3));
+      return (
+        <OrderedListField
+          field={SKILLS_FIELD}
+          value={val}
+          names={SKILLS}
+          readOnly={false}
+          onChange={setVal}
+        />
+      );
+    }
+
+    render(<Harness />);
+    const rows = screen.getAllByRole("listitem");
+    rows.forEach((row, i) => {
+      row.getBoundingClientRect = () => new DOMRect(0, i * 40, 300, 40);
+    });
+
+    const handle0 = screen.getByRole("button", { name: "Drag item 1 to reorder" });
+    fireEvent.pointerDown(handle0, { pointerId: 1, clientY: 15 });
+    fireEvent.pointerMove(handle0, { pointerId: 1, clientY: 95 });
+    fireEvent.pointerUp(handle0, { pointerId: 1, clientY: 95 });
+
+    const reordered = screen.getAllByRole("listitem");
+    expect(
+      within(reordered[2] as HTMLElement).getByRole<HTMLInputElement>("combobox").value,
+    ).toContain("Slash");
+  });
+});

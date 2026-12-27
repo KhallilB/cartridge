@@ -28,6 +28,7 @@ import { SlimAlert } from "../ui/SlimAlert";
 import { useMakeRoom } from "../ui/useMakeRoom";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { SaveFooter } from "./SaveFooter";
+import { type RestoredDraft, type ReturnFrame, rebaseRestoredDraft } from "./returnStack";
 import type { EditGuard } from "./useUnsavedEdits";
 import "./inspector.css";
 import {
@@ -90,6 +91,11 @@ export interface SchemaInspectorProps {
   readonly onReload?: () => void | Promise<void>;
   /** Missing where the game's maps can't be shown. */
   readonly onShowOnMap?: ((mapId: string, record: RecordRef) => void) | undefined;
+  /** Shown when jumped here from another record; restores the caller's unsaved edits. */
+  readonly backTarget?: { readonly label: string } | null;
+  readonly onBack?: () => void;
+  readonly restoredDraft?: RestoredDraft | null;
+  readonly onJumpRecord?: (target: RecordRef, frame: ReturnFrame, targetLabel?: string) => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
   /** Reports whether leaving this record would lose its own edits, or half-typed text on a suggestion. */
   readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
@@ -105,8 +111,17 @@ const CONFLICT = "Reload to see the latest version, then make your change again.
 
 export function SchemaInspector(p: SchemaInspectorProps) {
   const idKey = `${p.projectId}:${p.schema.id}:${p.record.id}:${p.rev}`;
+  const activeRestored =
+    p.restoredDraft &&
+    p.restoredDraft.schema_id === p.schema.id &&
+    p.restoredDraft.entity_id === p.record.id
+      ? p.restoredDraft
+      : null;
   const [prevKey, setPrevKey] = useState(idKey);
-  const [draft, setDraft] = useState(() => createDraft(p.record));
+  const [restoredToken, setRestoredToken] = useState<number | null>(activeRestored?.token ?? null);
+  const [draft, setDraft] = useState(() =>
+    activeRestored ? rebaseRestoredDraft(p.record, activeRestored) : createDraft(p.record),
+  );
   const [rawErrs, setRawErrs] = useState<Readonly<Record<string, string>>>({});
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
   const [discardEpoch, setDiscardEpoch] = useState(0);
@@ -126,14 +141,17 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     if (canFollow?.() ?? true) scrollPaneTo(formRef.current);
   }, [followAgent, canFollow, isAgentFocused, focusSeq]);
 
-  // Reset local draft synchronously on entity/revision change without useEffect mirroring.
-  if (prevKey !== idKey) {
+  // Reset local draft synchronously on entity/revision change or a fresh return-stack restore.
+  const tokenChanged = activeRestored !== null && activeRestored.token !== restoredToken;
+  if (prevKey !== idKey || tokenChanged) {
+    const entityChanged = prevKey !== idKey;
     setPrevKey(idKey);
-    setDraft(createDraft(p.record));
+    if (tokenChanged) setRestoredToken(activeRestored.token);
+    setDraft(tokenChanged ? rebaseRestoredDraft(p.record, activeRestored) : createDraft(p.record));
     setRawErrs({});
     setDiscardEpoch((n) => n + 1);
     setSaveState({ kind: "idle" });
-    if (Object.keys(savedFields).length > 0) setSavedAt(p.rev);
+    if (entityChanged && Object.keys(savedFields).length > 0) setSavedAt(p.rev);
     setSavedFields({});
   }
 
@@ -267,8 +285,27 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     else void save(p.client, preview.status === "ready" ? shown.edits : edited);
   });
 
-  const { onShowOnMap } = p;
+  const { onShowOnMap, onJumpRecord } = p;
   const mapId = p.outcome?.place?.map.id;
+  const linkableSchemas = useMemo(
+    () => (p.schemas ? new Set(p.schemas.map((s) => s.id)) : undefined),
+    [p.schemas],
+  );
+  const handleJump = onJumpRecord
+    ? (targetRef: RecordRef, targetLabel?: string) => {
+        onJumpRecord(
+          targetRef,
+          {
+            schema_id: p.schema.id,
+            entity_id: p.record.id,
+            title: p.title ?? p.schema.label,
+            rev: p.rev,
+            draft,
+          },
+          targetLabel,
+        );
+      }
+    : undefined;
 
   const notice =
     saveState.kind === "conflict" || saveState.kind === "error" ? (
@@ -298,6 +335,16 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       aria-busy={p.refreshing || undefined}
       data-agent-focused={isAgentFocused ? "true" : undefined}
     >
+      {p.backTarget && p.onBack && (
+        <div className="crt-inspector-return">
+          <ActionTooltip label={`Return to ${p.backTarget.label} and restore unsaved edits`}>
+            <Button type="button" variant="secondary" size="sm" onClick={p.onBack}>
+              <span aria-hidden="true">← </span>
+              <span className="crt-one-line">Back to {p.backTarget.label}</span>
+            </Button>
+          </ActionTooltip>
+        </div>
+      )}
       <header className="crt-inspector-bar">
         <div>
           <h3 className="wb-selection-heading crt-voice-names">{p.title ?? p.schema.label}</h3>
@@ -371,6 +418,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         savedAt={savedAt}
         onChange={onFieldChange}
         onRawError={onRawError}
+        onJump={handleJump}
+        linkableSchemas={linkableSchemas}
         epoch={discardEpoch}
       />
       {(editCap.editable || p.refreshing || notice) && (

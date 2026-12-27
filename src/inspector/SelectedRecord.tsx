@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AdjustmentStore } from "../approvals/adjustments";
 import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { EntitySchema } from "../ipc/types";
+import type { EntitySchema, RecordRef } from "../ipc/types";
 import type { RecordView } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
@@ -15,6 +15,7 @@ import {
 } from "./SchemaInspector";
 import { recordLabel } from "./model";
 import { readRecord } from "./readRecords";
+import type { RestoredDraft, ReturnFrame } from "./returnStack";
 import { useListedName } from "./useListedName";
 import type { EditGuard } from "./useUnsavedEdits";
 
@@ -62,12 +63,41 @@ export function SelectedRecord({
   readonly title: string | null;
 }) {
   const { id: projectId, head_rev: rev } = ready.project.project;
-  const entityKey = `${projectId}:${schema.id}:${entityId}`;
+  const rootKey = `${projectId}:${schema.id}:${entityId}`;
+  const [prevRootKey, setPrevRootKey] = useState(rootKey);
+  const [jumpStack, setJumpStack] = useState<readonly ReturnFrame[]>([]);
+  const [jumpedTarget, setJumpedTarget] = useState<{
+    readonly schemaId: string;
+    readonly entityId: string;
+    readonly title: string | null;
+  } | null>(null);
+  const [restoredDraft, setRestoredDraft] = useState<RestoredDraft | null>(null);
+  const tokenRef = useRef(0);
+
+  if (prevRootKey !== rootKey) {
+    setPrevRootKey(rootKey);
+    setJumpStack([]);
+    setJumpedTarget(null);
+    setRestoredDraft(null);
+  }
+
+  const activeSchema =
+    (jumpedTarget && ready.schemas.find((s) => s.id === jumpedTarget.schemaId)) || schema;
+  const activeEntityId = jumpedTarget ? jumpedTarget.entityId : entityId;
+  const activeTitle = jumpedTarget ? jumpedTarget.title : title;
+  const entityKey = `${projectId}:${activeSchema.id}:${activeEntityId}`;
+
+  const hasStashedDirty = jumpStack.some((frame) => frame.draft.dirtyFields.size > 0);
+  useEffect(() => {
+    onUnsavedChange("stashed", hasStashedDirty);
+    return () => onUnsavedChange("stashed", false);
+  }, [onUnsavedChange, hasStashedDirty]);
+
   const [load, setLoad] = useState<LoadState>({ status: "loading", entityKey });
   useEffect(() => {
     let active = true;
     setLoad({ status: "loading", entityKey });
-    void readRecord(client, projectId, schema.id, entityId, rev).then(
+    void readRecord(client, projectId, activeSchema.id, activeEntityId, rev).then(
       (view) => active && setLoad({ status: "ready", entityKey, rev, ...view }),
       (e) =>
         active && setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message }),
@@ -75,9 +105,9 @@ export function SelectedRecord({
     return () => {
       active = false;
     };
-  }, [client, entityId, entityKey, projectId, rev, schema.id]);
-  const listedName = useListedName(client, projectId, schema.id, entityId, rev);
-  const lists = schema.fields.flatMap((field) => field.display?.names ?? []);
+  }, [activeEntityId, activeSchema.id, client, entityKey, projectId, rev]);
+  const listedName = useListedName(client, projectId, activeSchema.id, activeEntityId, rev);
+  const lists = activeSchema.fields.flatMap((field) => field.display?.names ?? []);
   const names = useNames(client, projectId, rev, lists);
   // A record and its names change together, so the last pair stays until the next is complete.
   const [shown, setShown] = useState<{ readonly record: Loaded; readonly names: Names } | null>(
@@ -93,12 +123,44 @@ export function SelectedRecord({
       </SlimAlert>
     );
   if (shown?.record.entityKey !== entityKey) return <p className="wb-empty">Loading…</p>;
+
+  const topFrame = jumpStack.at(-1);
+  const handleJumpRecord = (target: RecordRef, frame: ReturnFrame, targetLabel?: string) => {
+    if (!ready.schemas.some((s) => s.id === target.schema_id)) return;
+    setJumpStack((prev) => [...prev, frame]);
+    setJumpedTarget({
+      schemaId: target.schema_id,
+      entityId: target.id,
+      title: targetLabel ?? null,
+    });
+    setRestoredDraft(null);
+  };
+  const handleBack = () => {
+    const top = jumpStack.at(-1);
+    if (!top) return;
+    const remaining = jumpStack.slice(0, -1);
+    tokenRef.current += 1;
+    setJumpStack(remaining);
+    setJumpedTarget(
+      remaining.length === 0 && top.schema_id === schema.id && top.entity_id === entityId
+        ? null
+        : { schemaId: top.schema_id, entityId: top.entity_id, title: top.title },
+    );
+    setRestoredDraft({
+      token: tokenRef.current,
+      schema_id: top.schema_id,
+      entity_id: top.entity_id,
+      rev: top.rev,
+      draft: top.draft,
+    });
+  };
+
   return (
     <SchemaInspector
       projectId={projectId}
       rev={shown.record.rev}
       refreshing={shown.record.rev !== rev}
-      schema={schema}
+      schema={activeSchema}
       schemas={ready.schemas}
       record={shown.record.record}
       limits={shown.record.limits}
@@ -108,7 +170,7 @@ export function SelectedRecord({
       shared={shown.record.shared}
       names={shown.names}
       ownNames={shown.record.names}
-      title={listedName ?? title ?? recordLabel(schema, shown.record.record)}
+      title={listedName ?? activeTitle ?? recordLabel(activeSchema, shown.record.record)}
       capabilities={ready.project.capabilities}
       client={client}
       proposals={ready.proposals}
@@ -117,6 +179,10 @@ export function SelectedRecord({
       followAgent={followAgent}
       canFollow={canFollow}
       onShowOnMap={onShowOnMap}
+      backTarget={topFrame ? { label: topFrame.title } : null}
+      onBack={topFrame ? handleBack : undefined}
+      restoredDraft={restoredDraft}
+      onJumpRecord={handleJumpRecord}
       onCommitted={onReload}
       onBeforeCommit={onBeforeCommit}
       onReload={onReload}

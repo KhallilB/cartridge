@@ -1,8 +1,15 @@
 import { Disclosure } from "@kb.ui/react";
 import { useEffect, useId, useRef, useState } from "react";
 import { type FieldValue, type RecordDetail, formatBytes, withLimit } from "../inspector/model";
-import type { DerivedValue, EntitySchema, FieldAvailability, FieldDescriptor } from "../ipc/types";
+import type {
+  DerivedValue,
+  EntitySchema,
+  FieldAvailability,
+  FieldDescriptor,
+  RecordRef,
+} from "../ipc/types";
 import { Glide } from "../ui/Glide";
+import { DerivedSection } from "./DerivedSection";
 import { MemberAccordion, type MemberSlotGroup, shouldUseMemberAccordion } from "./MemberAccordion";
 import { AvailabilityRow, SavedRow, ValueRow, type ValueSource, openControl } from "./ValueRow";
 import {
@@ -32,6 +39,8 @@ export interface ValueRowsProps {
   readonly limits: Readonly<Record<string, FieldLimit>>;
   readonly availability?: Readonly<Record<string, FieldAvailability>>;
   readonly derived?: readonly DerivedValue[];
+  readonly beforeDerived?: readonly DerivedValue[];
+  readonly afterDerived?: readonly DerivedValue[] | null;
   readonly names: ReadonlyMap<string, readonly NameEntry[]>;
   /** The record before and after, whose own names for what they hold come first. */
   readonly named?: readonly RecordDetail[];
@@ -50,6 +59,9 @@ export interface ValueRowsProps {
   readonly highlight: Highlight;
   /** Opens this value's control. Each new object opens it again. */
   readonly opening?: { readonly field: string } | null;
+  readonly onFocusField?: (field: string) => void;
+  readonly onJump?: (target: RecordRef, label?: string) => void;
+  readonly linkableSchemas?: ReadonlySet<string>;
   readonly onChange: (field: string, value: FieldValue) => void;
   /** Reports text that isn't a value yet, such as half an address. */
   readonly onRawError?: (field: string, error: string | null) => void;
@@ -153,10 +165,14 @@ export function ValueRows(p: ValueRowsProps) {
   const root = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState<boolean | null>(null);
   const [skipAnimation, setSkipAnimation] = useState(false);
-  const { opening = null } = p;
+  const [localOpening, setLocalOpening] = useState<{ readonly field: string } | null>(null);
+  const opening = p.opening ?? localOpening;
+  const focusField = p.onFocusField ?? ((field: string) => setLocalOpening({ field }));
   const [lastOpening, setLastOpening] = useState(opening);
   const availability = p.availability ?? NO_AVAILABILITY;
-  const derived = p.derived ?? NO_DERIVED;
+  const beforeDerived = p.beforeDerived ?? p.derived ?? NO_DERIVED;
+  const afterDerived = p.afterDerived ?? null;
+  const derived = afterDerived ?? beforeDerived;
   const present = p.schema.fields.filter(
     (f) => Object.hasOwn(p.values, f.name) || Object.hasOwn(availability, f.name),
   );
@@ -208,6 +224,8 @@ export function ValueRows(p: ValueRowsProps) {
         highlight={p.highlight}
         onChange={p.onChange}
         onRawError={p.onRawError}
+        onJump={p.onJump}
+        linkableSchemas={p.linkableSchemas}
       />
     );
   };
@@ -246,6 +264,16 @@ export function ValueRows(p: ValueRowsProps) {
       ? groups.findIndex((g) => g.title === memberSectionHeading)
       : -1;
 
+  const topBeforeDerived = useAccordion
+    ? beforeDerived.filter((d) => (d.member ?? null) === null)
+    : beforeDerived;
+  const topAfterDerived =
+    afterDerived !== null
+      ? useAccordion
+        ? afterDerived.filter((d) => (d.member ?? null) === null)
+        : afterDerived
+      : null;
+
   const accordionNode =
     useAccordion && p.schema.members ? (
       <MemberAccordion
@@ -259,6 +287,21 @@ export function ValueRows(p: ValueRowsProps) {
         source={p.source}
         opening={opening}
         renderRow={row}
+        renderDerived={(slot) => {
+          const slotBefore = beforeDerived.filter((d) => d.member === slot);
+          const slotAfter =
+            afterDerived !== null ? afterDerived.filter((d) => d.member === slot) : null;
+          if (slotBefore.length === 0 && (slotAfter?.length ?? 0) === 0) return null;
+          return (
+            <DerivedSection
+              before={slotBefore}
+              after={slotAfter}
+              onFocusField={focusField}
+              onJump={p.onJump}
+              linkableSchemas={p.linkableSchemas}
+            />
+          );
+        }}
       />
     ) : null;
 
@@ -289,6 +332,15 @@ export function ValueRows(p: ValueRowsProps) {
           )}
           {accordionNode}
         </section>
+      )}
+      {(topBeforeDerived.length > 0 || (topAfterDerived?.length ?? 0) > 0) && (
+        <DerivedSection
+          before={topBeforeDerived}
+          after={topAfterDerived}
+          onFocusField={focusField}
+          onJump={p.onJump}
+          linkableSchemas={p.linkableSchemas}
+        />
       )}
       {raw.length + editable.length > 0 && (
         <Disclosure className="crt-value-details" open={open} onOpenChange={setOpened}>

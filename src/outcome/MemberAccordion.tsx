@@ -23,6 +23,7 @@ export interface MemberAccordionProps {
   readonly source: ValueSource;
   readonly opening?: { readonly field: string } | null;
   readonly renderRow: (field: FieldDescriptor) => ReactNode;
+  readonly renderDerived?: (slot: number) => ReactNode;
 }
 
 /** True only when a declared member has >2 fields, multiple sub-groups, lists, or extra states. */
@@ -211,6 +212,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
                       </div>
                     );
                   })}
+                  {p.renderDerived?.(slot)}
                 </>
               )}
             </section>

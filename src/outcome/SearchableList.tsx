@@ -1,0 +1,121 @@
+import { Combobox, type ComboboxOption, type ComboboxProps } from "@kb.ui/react";
+import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+/** Longer name lists can be searched. */
+export const LONG_LIST = 15;
+
+export interface SearchableOption {
+  readonly value: string;
+  readonly label: string;
+  readonly detail?: string | null;
+  readonly disabled?: boolean;
+}
+
+const foldCase = (text: string) => text.trim().toLowerCase();
+
+export const formatSearchableLabel = (
+  option: Pick<SearchableOption, "label" | "detail">,
+): string => (option.detail ? `${option.label} — ${option.detail}` : option.label);
+
+/** Selects the current name, so typing starts a new search. A half-typed search is left alone. */
+const selectName = (input: EventTarget | null, name: string) => {
+  if (!(input instanceof HTMLInputElement) || input.value !== name) return;
+  if (input.selectionStart === input.selectionEnd) input.select();
+};
+
+/**
+ * Two keys Combobox gets wrong. Enter with nothing highlighted would submit the form, so it picks
+ * the exact name, or the only match. Escape on a closed list blanks it, so it drops a search or
+ * goes on to the panel.
+ */
+const fixKeys = (
+  event: KeyboardEvent<HTMLDivElement>,
+  name: string,
+  baseLabels: ReadonlyMap<string, string>,
+  dropSearch: () => void,
+) => {
+  const { target, currentTarget, key, repeat } = event;
+  if (!(target instanceof HTMLInputElement)) return;
+  const open = target.getAttribute("aria-expanded") === "true";
+  if (key === "Enter" && open && !target.getAttribute("aria-activedescendant")) {
+    event.preventDefault();
+    event.stopPropagation();
+    const list = document.getElementById(target.getAttribute("aria-controls") ?? "");
+    const matches = [...(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
+    const query = foldCase(target.value);
+    const exact = matches.filter((option) => {
+      const label = option.querySelector(".kb-combobox-option-label")?.textContent ?? "";
+      const base = baseLabels.get(label) ?? label;
+      return foldCase(label) === query || foldCase(base) === query;
+    });
+    const [match, ...others] = exact.length > 0 ? exact : matches;
+    if (others.length === 0) match?.click();
+  }
+  if (key !== "Escape" || open) return;
+  event.stopPropagation();
+  if (target.value !== name) {
+    event.preventDefault();
+    dropSearch();
+    return;
+  }
+  currentTarget.dispatchEvent(
+    new window.KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }),
+  );
+};
+
+export type SearchableListProps = Pick<ComboboxProps, "label" | "error" | "readOnly"> & {
+  readonly options: readonly SearchableOption[];
+  readonly value: string;
+  readonly onPick: (value: string) => void;
+};
+
+/** One choice from a searchable list, showing optional secondary detail metadata per option. */
+export function SearchableList({ options, value, onPick, ...rest }: SearchableListProps) {
+  const [search, setSearch] = useState<{ readonly over: string; readonly text: string } | null>(
+    null,
+  );
+  const { comboboxOptions, baseLabels } = useMemo(() => {
+    const mapped: ComboboxOption[] = [];
+    const byFormatted = new Map<string, string>();
+    for (const option of options) {
+      const formatted = formatSearchableLabel(option);
+      mapped.push({
+        value: option.value,
+        label: formatted,
+        ...(option.disabled !== undefined ? { disabled: option.disabled } : {}),
+      });
+      byFormatted.set(formatted, option.label);
+    }
+    return { comboboxOptions: mapped, baseLabels: byFormatted };
+  }, [options]);
+
+  const name = comboboxOptions.find((option) => option.value === value)?.label ?? "";
+  // Leaving, or a new value, drops the search. Otherwise a cleared box would look like no value.
+  if (search && search.over !== name) setSearch(null);
+  const hasPicked = useRef(false);
+  useLayoutEffect(() => {
+    if (hasPicked.current) selectName(document.activeElement, name);
+    hasPicked.current = false;
+  });
+  return (
+    <Combobox
+      {...rest}
+      options={comboboxOptions}
+      value={value}
+      onValueChange={(next) => {
+        // Clearing the search box is not a choice, and neither is the value it already has.
+        if (next === null) return;
+        hasPicked.current = true;
+        if (next !== value) onPick(next);
+      }}
+      container={document.body}
+      size="sm"
+      inputValue={search?.text ?? name}
+      onInputValueChange={(text) => setSearch({ over: name, text })}
+      onKeyDownCapture={(event) => fixKeys(event, name, baseLabels, () => setSearch(null))}
+      onBlur={() => setSearch(null)}
+      onFocus={(event) => selectName(event.target, name)}
+      onClick={(event) => selectName(event.target, name)}
+    />
+  );
+}

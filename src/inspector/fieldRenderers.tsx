@@ -1,7 +1,8 @@
 import { Input, NumberField, Select, type SurfaceState, Switch } from "@kb.ui/react";
 import { type ReactElement, useEffect, useRef, useState } from "react";
-import { formatFieldValue } from "../approvals/model";
-import type { FieldDescriptor, FieldType, ParseResult } from "../ipc/types";
+import type { FieldDescriptor, FieldType, ParseResult, RecordRef } from "../ipc/types";
+import { OrderedListField } from "../outcome/OrderedListField";
+import type { NameEntry } from "../outcome/model";
 import {
   type FieldValue,
   formatBytes,
@@ -17,10 +18,13 @@ export type FieldRendererProps = {
   readonly field: FieldDescriptor;
   readonly value: FieldValue;
   readonly base?: FieldValue;
+  readonly names?: readonly NameEntry[];
   readonly error?: string;
   readonly readOnly: boolean;
   readonly onChange: (next: FieldValue) => void;
   readonly onRawError?: (name: string, err: string | null) => void;
+  readonly onJump?: (target: RecordRef, label?: string) => void;
+  readonly linkableSchemas?: ReadonlySet<string>;
   readonly surfaceState?: SurfaceState;
 };
 export type FieldRenderer = (props: FieldRendererProps) => ReactElement;
@@ -226,11 +230,7 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
   i32: renderInt,
   scaled_int: (p) => <ScaledIntBox {...p} />,
   bitset: (p) => <BitsetField {...p} />,
-  list: ({ field, value }) => (
-    <span className="crt-list-summary crt-voice-reads" aria-label={field.label}>
-      {formatFieldValue(value)}
-    </span>
-  ),
+  list: (p) => <OrderedListField {...p} />,
   bool: ({ field, value, error, readOnly, onChange }) => (
     <Switch
       label={field.label}

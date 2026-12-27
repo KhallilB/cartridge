@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useRef, useState } from "react";
 import { type FieldValue, fieldValuesEqual, recordLabel } from "../inspector/model";
-import type { DerivedValue, EntitySchema, FieldAvailability } from "../ipc/types";
+import type { DerivedValue, EntitySchema, FieldAvailability, RecordRef } from "../ipc/types";
 import { useMakeRoom } from "../ui/useMakeRoom";
 import type { PartLinks } from "./Part";
 import { Result } from "./Result";
@@ -49,6 +49,9 @@ export interface RecordChangeProps
   readonly onHalfTyped?: (field: string | null) => void;
   /** For an owner that shows the values somewhere else too. */
   readonly highlight?: Highlight;
+  /** Opens a linked record while stashing the caller's unsaved edits. */
+  readonly onJump?: (target: RecordRef, label?: string) => void;
+  readonly linkableSchemas?: ReadonlySet<string>;
   /** What to show under the number of others who change too. */
   readonly others?: (shared: Shared) => ReactNode;
 }
@@ -181,6 +184,8 @@ export function RecordChange(p: RecordChangeProps) {
         limits={before.limits}
         availability={live.availability ?? NO_AVAILABILITY}
         derived={live.derived ?? NO_DERIVED}
+        beforeDerived={before.derived ?? NO_DERIVED}
+        afterDerived={split && failed === null && after ? (after.derived ?? NO_DERIVED) : null}
         names={p.names}
         named={after ? [before, after] : [before]}
         pictures={p.pictures}
@@ -196,6 +201,9 @@ export function RecordChange(p: RecordChangeProps) {
         saved={p.saved}
         highlight={highlight}
         opening={opening}
+        onFocusField={(field) => setOpening({ field })}
+        onJump={p.onJump}
+        linkableSchemas={p.linkableSchemas}
         onChange={p.onChange}
         onRawError={p.onRawError}
         epoch={p.epoch}

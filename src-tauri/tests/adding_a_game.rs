@@ -33,11 +33,12 @@ use tauri::test::{mock_builder, mock_context, noop_assets};
 use tauri::Manager;
 
 use boats::{boat_rom, BoatAdapter};
-use crew::{crew_rom, CrewAdapter, MORALE_REASON, SPARE_GEAR_REASON};
+use crew::{crew_rom, CrewAdapter, MORALE_REASON, SLOT0_CERTS_AT, SPARE_GEAR_REASON};
 use guild::{guild_rom, GuildAdapter, COINS_AT};
 use market::{market_rom, MarketAdapter, PRICES_AT};
 use racing::{
     racing_rom, RacingAdapter, FLAGS_AT, INITIAL_FLAGS, PIT_LIMITER_BIT, TRACK_GRIP_REASON,
+    WET_MAP_BIT,
 };
 
 struct Studio {
@@ -438,6 +439,8 @@ async fn crew_game_runs_declared_members_derived_values_and_three_states_end_to_
     assert_eq!(got["names"]["leader"], "Captain Vance");
     assert_eq!(got["names"]["crew_0_gear"], "Brass Compass");
     assert_eq!(got["names"]["crew_0_skills"], "Grapple, Patch Hull");
+    // Undeclared upper bits in the certs byte are masked out on read.
+    assert_eq!(got["record"]["fields"]["crew_0_certs"]["value"], 0b0011);
     assert_eq!(
         got["availability"]["crew_0_spare_gear"],
         json!({"state": "can_be_stored", "reason": SPARE_GEAR_REASON})
@@ -544,6 +547,28 @@ async fn crew_game_runs_declared_members_derived_values_and_three_states_end_to_
         100
     );
 
+    // Wrong variant on a newly grown slot surfaces TypeMismatch guidance, not UnknownField.
+    let bad_new_slot = studio
+        .call(
+            "change_preview",
+            json!({"edits": [{
+                "schema_id": "vessels",
+                "entity_id": "0",
+                "fields": {
+                    "crew_count": {"kind": "u8", "value": 3},
+                    "crew_2_role": {"kind": "bool", "value": true}
+                }
+            }]}),
+        )
+        .await;
+    assert!(
+        bad_new_slot["records"][0]["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("Member 3 role: send crew_2_role as")),
+        "expected TypeMismatch guidance, got {:?}",
+        bad_new_slot["records"][0]["error"]
+    );
+
     // 6. change_preview: edit scaled int, bitset, gapless skills, gear, leader, and grow crew_count 2 -> 3
     let fields = json!({
         "leader": {"kind": "u8", "value": 1},
@@ -611,6 +636,14 @@ async fn crew_game_runs_declared_members_derived_values_and_three_states_end_to_
     assert_eq!(saved["rev"], 1);
     assert_eq!(saved["record"], shown["after"]["record"]);
     assert_eq!(saved["derived"], shown["after"]["derived"]);
+    // Undeclared upper bits (0xA0) in slot 0's certs byte stay untouched after write.
+    let (_, _, saved_crew_rom, _) = studio
+        .person
+        .writer
+        .read_project_revision("p1", None)
+        .await
+        .expect("saved crew rom");
+    assert_eq!(saved_crew_rom[SLOT0_CERTS_AT], 0b1010_1011);
 
     // 8. rom_diff proves locate_fields names every changed field with empty unnamed list
     let diff = studio
@@ -721,7 +754,7 @@ async fn racing_game_runs_non_rpg_parts_signed_handling_bitfield_and_derived_bal
         .to_string();
     assert_eq!(err, expected_err);
 
-    // 6. change_preview: parts list, negative i8/i16/i32, 16-bit bitfield bool -> live derived lap balance
+    // 6. change_preview: parts list, negative i8/i16/i32, two 16-bit bitfield bools -> live derived lap balance
     let fields = json!({
         "parts": {"kind": "list", "value": [
             {"kind": "u16", "value": 3},
@@ -731,7 +764,8 @@ async fn racing_game_runs_non_rpg_parts_signed_handling_bitfield_and_derived_bal
         "camber": {"kind": "i8", "value": -2},
         "aero_bias": {"kind": "i16", "value": -50},
         "suspension_offset": {"kind": "i32", "value": -12_000},
-        "pit_limiter": {"kind": "bool", "value": true}
+        "pit_limiter": {"kind": "bool", "value": true},
+        "wet_map": {"kind": "bool", "value": true}
     });
     let preview = studio
         .call(
@@ -774,7 +808,7 @@ async fn racing_game_runs_non_rpg_parts_signed_handling_bitfield_and_derived_bal
         .expect("saved version");
     assert_eq!(rev, 1);
     let saved_flags = u16::from_le_bytes([saved_rom[FLAGS_AT], saved_rom[FLAGS_AT + 1]]);
-    assert_eq!(saved_flags, INITIAL_FLAGS | PIT_LIMITER_BIT);
+    assert_eq!(saved_flags, INITIAL_FLAGS | PIT_LIMITER_BIT | WET_MAP_BIT);
 
     // 8. rom_diff proves locate_fields names every changed field with empty unnamed list
     let diff = studio
@@ -795,6 +829,7 @@ async fn racing_game_runs_non_rpg_parts_signed_handling_bitfield_and_derived_bal
         "aero_bias",
         "suspension_offset",
         "pit_limiter",
+        "wet_map",
     ]
     .into_iter()
     .map(String::from)

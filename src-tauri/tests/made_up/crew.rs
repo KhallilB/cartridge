@@ -17,6 +17,7 @@ const GAME_CODE: &str = "CREW";
 const VESSEL_NAME: &str = "Kestrel";
 const VESSEL_AT: usize = 0xC0;
 const CREW_AT: usize = 0xD0;
+pub const SLOT0_CERTS_AT: usize = CREW_AT + 4;
 const SLOT_STRIDE: usize = 16;
 const MAX_CREW: usize = 4;
 
@@ -438,7 +439,7 @@ impl GameAdapter for CrewAdapter {
             let role = rom[at];
             let gear = rom[at + 1];
             let raw_prof = u32::from(u16::from_le_bytes([rom[at + 2], rom[at + 3]]));
-            let certs = u32::from(rom[at + 4]);
+            let certs = u32::from(rom[at + 4]) & CERT_MASK;
             let skills = read_skills(&rom[at + 5..at + 13]);
             fields.insert(format!("crew_{slot}_role"), FieldValue::U8(role));
             fields.insert(format!("crew_{slot}_gear"), FieldValue::U8(gear));
@@ -586,26 +587,44 @@ impl GameAdapter for CrewAdapter {
                 });
             }
             let at = slot_offset(slot);
-            match (suffix, value) {
-                ("role", FieldValue::U8(role)) if usize::from(*role) < ROLES.len() => {
+            match suffix {
+                "role" => {
+                    let FieldValue::U8(role) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "u8",
+                        });
+                    };
+                    if usize::from(*role) >= ROLES.len() {
+                        return Err(AdapterError::ConstraintViolation {
+                            field: field.clone(),
+                            message: format!("must be 0 to {}", ROLES.len() - 1),
+                        });
+                    }
                     by_offset.insert(at, vec![*role]);
                 }
-                ("role", FieldValue::U8(_)) => {
-                    return Err(AdapterError::ConstraintViolation {
-                        field: field.clone(),
-                        message: format!("must be 0 to {}", ROLES.len() - 1),
-                    });
-                }
-                ("gear", FieldValue::U8(gear)) if usize::from(*gear) < GEAR.len() => {
+                "gear" => {
+                    let FieldValue::U8(gear) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "u8",
+                        });
+                    };
+                    if usize::from(*gear) >= GEAR.len() {
+                        return Err(AdapterError::ConstraintViolation {
+                            field: field.clone(),
+                            message: format!("must be 0 to {}", GEAR.len() - 1),
+                        });
+                    }
                     by_offset.insert(at + 1, vec![*gear]);
                 }
-                ("gear", FieldValue::U8(_)) => {
-                    return Err(AdapterError::ConstraintViolation {
-                        field: field.clone(),
-                        message: format!("must be 0 to {}", GEAR.len() - 1),
-                    });
-                }
-                ("proficiency", FieldValue::ScaledInt(req)) => {
+                "proficiency" => {
+                    let FieldValue::ScaledInt(req) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "scaled_int",
+                        });
+                    };
                     let cur_raw = if slot < orig_count {
                         u32::from(u16::from_le_bytes([rom[at + 2], rom[at + 3]]))
                     } else {
@@ -614,7 +633,13 @@ impl GameAdapter for CrewAdapter {
                     let next_raw = resolve_proficiency(field, cur_raw, *req)?;
                     by_offset.insert(at + 2, next_raw.to_le_bytes().to_vec());
                 }
-                ("certs", FieldValue::Bitset(mask)) => {
+                "certs" => {
+                    let FieldValue::Bitset(mask) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "bitset",
+                        });
+                    };
                     if mask & !CERT_MASK != 0 {
                         return Err(AdapterError::ConstraintViolation {
                             field: field.clone(),
@@ -632,9 +657,17 @@ impl GameAdapter for CrewAdapter {
                             },
                         });
                     }
-                    by_offset.insert(at + 4, vec![*mask as u8]);
+                    let base = if slot < orig_count { rom[at + 4] } else { 0 };
+                    let merged = (base & !(CERT_MASK as u8)) | ((*mask & CERT_MASK) as u8);
+                    by_offset.insert(at + 4, vec![merged]);
                 }
-                ("skills", FieldValue::List(items)) => {
+                "skills" => {
+                    let FieldValue::List(items) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "list<u16>",
+                        });
+                    };
                     let encoded = encode_skills(field, items)?;
                     by_offset.insert(at + 5, encoded.to_vec());
                 }
@@ -866,12 +899,12 @@ pub fn crew_rom() -> Vec<u8> {
     rom[VESSEL_AT] = 0; // Captain Vance
     rom[VESSEL_AT + 1] = 2; // 2 active members (growable to 4)
 
-    // Slot 0: Helmsman, Brass Compass, raw proficiency 100 (display 12), Helm+Rigging, Grapple+Patch Hull.
+    // Slot 0: Helmsman, Brass Compass, raw proficiency 100 (display 12), Helm+Rigging (+ reserved upper bits 0xA0), Grapple+Patch Hull.
     let s0 = slot_offset(0);
     rom[s0] = 0;
     rom[s0 + 1] = 1;
     rom[s0 + 2..s0 + 4].copy_from_slice(&100u16.to_le_bytes());
-    rom[s0 + 4] = 0b0011;
+    rom[s0 + 4] = 0b1010_0011;
     rom[s0 + 5..s0 + 7].copy_from_slice(&1u16.to_le_bytes());
     rom[s0 + 7..s0 + 9].copy_from_slice(&2u16.to_le_bytes());
 

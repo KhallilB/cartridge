@@ -433,8 +433,14 @@ impl GameAdapter for RacingAdapter {
         let mut flags_touched = false;
 
         for (field, value) in &edit.changes {
-            match (field.as_str(), value) {
-                ("driver", FieldValue::Text(name)) => {
+            match field.as_str() {
+                "driver" => {
+                    let FieldValue::Text(name) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "text",
+                        });
+                    };
                     if !name.is_ascii() || name.len() > DRIVER_LEN {
                         return Err(AdapterError::ConstraintViolation {
                             field: field.clone(),
@@ -445,46 +451,82 @@ impl GameAdapter for RacingAdapter {
                     buf[..name.len()].copy_from_slice(name.as_bytes());
                     by_offset.insert(DRIVER_AT, buf.to_vec());
                 }
-                ("car", FieldValue::U8(car)) if usize::from(*car) < CARS.len() => {
+                "car" => {
+                    let FieldValue::U8(car) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "u8",
+                        });
+                    };
+                    if usize::from(*car) >= CARS.len() {
+                        return Err(AdapterError::ConstraintViolation {
+                            field: field.clone(),
+                            message: format!("must be 0 to {}", CARS.len() - 1),
+                        });
+                    }
                     by_offset.insert(CAR_AT, vec![*car]);
                 }
-                ("car", FieldValue::U8(_)) => {
-                    return Err(AdapterError::ConstraintViolation {
-                        field: field.clone(),
-                        message: format!("must be 0 to {}", CARS.len() - 1),
-                    });
-                }
-                ("parts", FieldValue::List(items)) => {
+                "parts" => {
+                    let FieldValue::List(items) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "list<u16>",
+                        });
+                    };
                     by_offset.insert(PARTS_AT, encode_parts(items)?.to_vec());
                 }
-                ("camber", FieldValue::I8(v)) if (-15..=15).contains(v) => {
+                "camber" => {
+                    let FieldValue::I8(v) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "i8",
+                        });
+                    };
+                    if !(-15..=15).contains(v) {
+                        return Err(AdapterError::ConstraintViolation {
+                            field: field.clone(),
+                            message: "must be -15 to 15".into(),
+                        });
+                    }
                     by_offset.insert(CAMBER_AT, v.to_le_bytes().to_vec());
                 }
-                ("camber", FieldValue::I8(_)) => {
-                    return Err(AdapterError::ConstraintViolation {
-                        field: field.clone(),
-                        message: "must be -15 to 15".into(),
-                    });
-                }
-                ("aero_bias", FieldValue::I16(v)) if (-400..=400).contains(v) => {
+                "aero_bias" => {
+                    let FieldValue::I16(v) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "i16",
+                        });
+                    };
+                    if !(-400..=400).contains(v) {
+                        return Err(AdapterError::ConstraintViolation {
+                            field: field.clone(),
+                            message: "must be -400 to 400".into(),
+                        });
+                    }
                     by_offset.insert(AERO_AT, v.to_le_bytes().to_vec());
                 }
-                ("aero_bias", FieldValue::I16(_)) => {
-                    return Err(AdapterError::ConstraintViolation {
-                        field: field.clone(),
-                        message: "must be -400 to 400".into(),
-                    });
-                }
-                ("suspension_offset", FieldValue::I32(v)) if (-100_000..=100_000).contains(v) => {
+                "suspension_offset" => {
+                    let FieldValue::I32(v) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "i32",
+                        });
+                    };
+                    if !(-100_000..=100_000).contains(v) {
+                        return Err(AdapterError::ConstraintViolation {
+                            field: field.clone(),
+                            message: "must be -100000 to 100000".into(),
+                        });
+                    }
                     by_offset.insert(SUSPENSION_AT, v.to_le_bytes().to_vec());
                 }
-                ("suspension_offset", FieldValue::I32(_)) => {
-                    return Err(AdapterError::ConstraintViolation {
-                        field: field.clone(),
-                        message: "must be -100000 to 100000".into(),
-                    });
-                }
-                ("pit_limiter", FieldValue::Bool(on)) => {
+                "pit_limiter" => {
+                    let FieldValue::Bool(on) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "bool",
+                        });
+                    };
                     if *on {
                         flags_word |= PIT_LIMITER_BIT;
                     } else {
@@ -492,7 +534,13 @@ impl GameAdapter for RacingAdapter {
                     }
                     flags_touched = true;
                 }
-                ("wet_map", FieldValue::Bool(on)) => {
+                "wet_map" => {
+                    let FieldValue::Bool(on) = value else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: field.clone(),
+                            expected: "bool",
+                        });
+                    };
                     if *on {
                         flags_word |= WET_MAP_BIT;
                     } else {
@@ -500,7 +548,7 @@ impl GameAdapter for RacingAdapter {
                     }
                     flags_touched = true;
                 }
-                ("track_grip", _) => {
+                "track_grip" => {
                     return Err(AdapterError::ConstraintViolation {
                         field: field.clone(),
                         message: TRACK_GRIP_REASON.into(),

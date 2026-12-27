@@ -677,6 +677,7 @@ export function MapViewer({
             onEmptyTwice={hasRoom ? onFill : undefined}
             canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
             onPick={(mark) => (mark ? onPick(mark) : goBack())}
+            canMoveSuggested={({ proposalId }) => !adjustments.decision(proposalId)}
             onMoveSuggested={(each, to) => {
               const proposal = proposals.find(({ id }) => id === each.proposalId);
               moveSuggested(adjustments, proposal, each, to);

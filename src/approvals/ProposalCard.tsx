@@ -32,6 +32,7 @@ import {
   patchesToShow,
   recordEditsIn,
 } from "./model";
+import { approveWords, nameOf, peopleIn } from "./people";
 import { ReviewedOnMap } from "./reviewedOnMap";
 import { SUBJECTS, severalRecords, summarize } from "./suggestionWords";
 import { useExpiry } from "./useExpiry";
@@ -48,6 +49,8 @@ import "./approvals.css";
 
 export interface ProposalCardProps {
   readonly proposal: ProposalSummary;
+  /** Goes before the title. */
+  readonly lead?: ReactNode;
   readonly projectId: string;
   readonly headRev: number;
   /** How many bytes the game has. */
@@ -163,7 +166,8 @@ export function ProposalCard(p: ProposalCardProps) {
   const { records, loading, failed, refused, edited, editsToSave } = suggestion;
   const inBytes = payload?.kind === "byte_patches" ? payload : null;
   const description = inBytes?.description ?? null;
-  const named = known ?? records[0]?.label;
+  const people = peopleIn(records);
+  const named = (records.length > 1 ? undefined : p.subject) ?? nameOf(people);
   const unnamed = payload ? SUBJECTS[payload.kind] : "this game";
   const subject = named ?? unnamed;
   const words = description?.whatChanges;
@@ -352,8 +356,7 @@ export function ProposalCard(p: ProposalCardProps) {
         ? "nothing saved yet"
         : "not saved";
   const outOfDate = open && !busy && !eligibility.eligible;
-  const places = records.map(({ preview: { before, after } }) => before.outcome ?? after?.outcome);
-  const onMap = places.find((outcome) => outcome?.place)?.place?.map.id;
+  const onMap = people.find(({ place }) => place)?.place?.map.id;
   const { onShowOnMap } = p;
   const hasResult = records.some(({ preview }) => preview.before.outcome);
   const made = {
@@ -385,6 +388,7 @@ export function ProposalCard(p: ProposalCardProps) {
       data-just-saved={(saved && wasWaiting) || undefined}
     >
       <div className="crt-inspector-bar">
+        {p.lead}
         <h4 className="crt-proposal-title crt-voice-names">{words ? <bdi>{words}</bdi> : title}</h4>
         <Badge appearance="plain" preserveCase>
           {word}
@@ -405,6 +409,7 @@ export function ProposalCard(p: ProposalCardProps) {
       ) : (
         <SuggestedRecordList
           suggestion={suggestion}
+          people={people}
           locked={!open || busy || !eligibility.eligible}
           waiting={busy}
           saved={saved}
@@ -510,7 +515,7 @@ export function ProposalCard(p: ProposalCardProps) {
                 asked = true;
               }}
             >
-              {edited ? "Approve with edits" : "Approve"}
+              {approveWords(people, edited)}
             </Button>
           </div>
         )}

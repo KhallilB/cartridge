@@ -51,6 +51,21 @@ function scrolledInCard(top: number, bottom: number) {
 }
 
 describe("showRow", () => {
+  it("goes by the buttons where the rest of a card's footer scrolls along", () => {
+    scrolledInCard(300, 336);
+    const foot = document.querySelector<HTMLElement>(".crt-proposal-foot") as HTMLElement;
+    foot.innerHTML = '<div class="crt-proposal-actions"></div>';
+    // It has no box of its own then.
+    foot.style.display = "contents";
+    foot.getBoundingClientRect = () => new DOMRect();
+    const buttons = foot.firstElementChild as HTMLElement;
+    buttons.getBoundingClientRect = () => new DOMRect(0, 450, 300, 50);
+    const pane = document.querySelector<HTMLElement>("#pane") as HTMLElement;
+    pane.scrollTop = 200;
+    showRow(document.querySelector("#row") as HTMLElement);
+    expect(pane.scrollTop).toBe(200);
+  });
+
   it.each([
     ["in plain sight", 300, 336, 0],
     ["just clear of the result", 168, 204, 0],

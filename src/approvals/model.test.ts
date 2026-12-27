@@ -4,6 +4,7 @@ import {
   KEPT_OLDER,
   buildRevertProposePayload,
   evaluateProposal,
+  formatFieldValue,
   heldOver,
   holdOn,
   newestOf,
@@ -371,5 +372,25 @@ describe("newestOf", () => {
     expect(wasHeld(older, [older, newer])).toBe(false);
     expect(wasHeld(older, [older, newer, staged])).toBe(true);
     expect(wasHeld(older, [older, newer, { ...staged, status: "pending" }])).toBe(false);
+  });
+});
+
+describe("formatFieldValue for new kinds", () => {
+  it("formats ScaledInt, Bitset, and List values cleanly", () => {
+    expect(formatFieldValue({ kind: "scaled_int", value: { display: 24, raw: 198 } })).toBe("24");
+    expect(formatFieldValue({ kind: "scaled_int", value: { display: null, raw: 300 } })).toBe(
+      "300 (raw)",
+    );
+    expect(formatFieldValue({ kind: "bitset", value: 0b101 })).toBe("0x5");
+    expect(
+      formatFieldValue({
+        kind: "list",
+        value: [
+          { kind: "u16", value: 10 },
+          { kind: "u16", value: 22 },
+        ],
+      }),
+    ).toBe("10, 22");
+    expect(formatFieldValue({ kind: "list", value: [] })).toBe("None");
   });
 });

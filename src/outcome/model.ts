@@ -1,7 +1,12 @@
 import { formatFieldValue } from "../approvals/model";
 import {
+  type DerivedListItem,
+  type DerivedValue,
+  type EnableStorageAction,
+  type FieldAvailability,
   type FieldValue,
   type RecordDetail,
+  type ValueOrigin,
   isCount,
   isNumberKind,
   isObj,
@@ -9,17 +14,22 @@ import {
   parseWireField,
   withListedName,
 } from "../inspector/model";
-import type { FieldDescriptor, ParseResult } from "../ipc/types";
+import type { FieldDescriptor, FieldLimit, ParseResult, RecordRef } from "../ipc/types";
+
+export type {
+  DerivedListItem,
+  DerivedValue,
+  EnableStorageAction,
+  FieldAvailability,
+  FieldLimit,
+  RecordRef,
+  ValueOrigin,
+};
 
 export interface NameEntry {
   readonly value: number;
   readonly name: string;
-}
-
-export interface FieldLimit {
-  readonly min: number | null;
-  readonly max: number | null;
-  readonly reason: string | null;
+  readonly detail?: string | null;
 }
 
 export interface OutcomePart {
@@ -40,11 +50,7 @@ export interface OutcomePiece {
   readonly picture: OutcomePicture | null;
   readonly title: OutcomePart;
   readonly details: readonly OutcomePart[];
-}
-
-export interface RecordRef {
-  readonly schema_id: string;
-  readonly id: string;
+  readonly summary?: string | null;
 }
 
 const DIRECTIONS = ["up", "down", "left", "right"] as const;
@@ -111,7 +117,10 @@ export interface PreviewRecord {
 
 /** Whether a value still exists after the change. Only a good After can say that it doesn't. */
 export const isStillThere = ({ after, error }: PreviewRecord, field: string): boolean =>
-  after === null || error !== null || Object.hasOwn(after.record.fields, field);
+  after === null ||
+  error !== null ||
+  Object.hasOwn(after.record.fields, field) ||
+  (after.availability !== undefined && Object.hasOwn(after.availability, field));
 
 /** True when this record allows only the value it has, so there is nothing to choose. */
 export const isOnlyChoice = (
@@ -129,7 +138,22 @@ export const numberIn = (value: FieldValue | undefined): number | null =>
   value && isNumberKind(value.kind) && typeof value.value === "number" ? value.value : null;
 
 /** The value in words: its name if it has one, and never a guess when its list lacks it. */
-export function shownValue(value: FieldValue | undefined, names?: readonly NameEntry[]): string {
+export function shownValue(
+  value: FieldValue | undefined,
+  names?: readonly NameEntry[],
+  field?: FieldDescriptor,
+): string {
+  if (value?.kind === "list") {
+    return value.value.length === 0
+      ? "None"
+      : value.value.map((item) => shownValue(item, names)).join(", ");
+  }
+  if (value?.kind === "bitset" && field?.field_type.kind === "bitset") {
+    const picked = field.field_type.bits
+      .filter((b) => ((value.value >>> b.bit) & 1) === 1)
+      .map((b) => b.label);
+    return picked.length > 0 ? picked.join(", ") : "None";
+  }
   const n = numberIn(value);
   if (n === null || !names) return formatFieldValue(value);
   return names.find((entry) => entry.value === n)?.name ?? `${n}, Unknown`;
@@ -144,15 +168,37 @@ export function namesFor(
   const list = lists?.get(display?.names ?? "");
   if (!list) return undefined;
   const own = records.flatMap(({ record, names }) => {
-    const value = numberIn(record.fields[name]);
+    const fieldVal = record.fields[name];
     const called = names[name];
-    return value === null || called === undefined ? [] : { value, name: called };
+    if (called === undefined) return [];
+    const value = numberIn(fieldVal);
+    if (value !== null) return [{ value, name: called }];
+    if (fieldVal?.kind === "list") {
+      const parts = called.split(", ");
+      if (parts.length === fieldVal.value.length) {
+        return fieldVal.value.flatMap((item, i) => {
+          const itemNum = numberIn(item);
+          const itemName = parts[i];
+          return itemNum === null || itemName === undefined
+            ? []
+            : [{ value: itemNum, name: itemName }];
+        });
+      }
+    }
+    return [];
   });
   const isListed = (entry: NameEntry) =>
     list.some(({ value, name }) => value === entry.value && name === entry.name);
   if (own.every(isListed)) return list;
-  const all = new Map([...list, ...own].map((entry) => [entry.value, entry.name]));
-  return [...all].map(([value, name]) => ({ value, name }));
+  const all = new Map<number, NameEntry>(list.map((entry) => [entry.value, entry]));
+  for (const entry of own) {
+    const existing = all.get(entry.value);
+    all.set(
+      entry.value,
+      existing?.detail !== undefined ? { ...existing, name: entry.name } : entry,
+    );
+  }
+  return [...all.values()];
 }
 
 export const partInWords = ({ label, text }: Pick<OutcomePart, "label" | "text">): string =>
@@ -191,10 +237,15 @@ export function each<T>(raw: unknown, parse: (item: unknown) => T | null): reado
   return items;
 }
 
-const readName = (raw: unknown): NameEntry | null =>
-  isObj(raw) && isCount(raw.value) && typeof raw.name === "string"
-    ? { value: raw.value, name: raw.name }
-    : null;
+const readName = (raw: unknown): NameEntry | null => {
+  if (!isObj(raw) || !isCount(raw.value) || typeof raw.name !== "string") return null;
+  if (raw.detail !== undefined && !isTextOrNull(raw.detail)) return null;
+  return {
+    value: raw.value,
+    name: raw.name,
+    ...(raw.detail !== undefined ? { detail: raw.detail } : {}),
+  };
+};
 
 function readPart(raw: unknown): OutcomePart | null {
   if (!isObj(raw) || typeof raw.text !== "string" || !isTextOrNull(raw.field)) return null;
@@ -214,7 +265,13 @@ function readPiece(raw: unknown): OutcomePiece | null {
   const title = readPart(raw.title);
   const details = each(raw.details, readPart);
   if (!title || !details || (raw.picture !== null && !picture)) return null;
-  return { picture, title, details };
+  if (raw.summary !== undefined && !isTextOrNull(raw.summary)) return null;
+  return {
+    picture,
+    title,
+    details,
+    ...(raw.summary !== undefined ? { summary: raw.summary } : {}),
+  };
 }
 
 export const readRef = (raw: unknown): RecordRef | null =>

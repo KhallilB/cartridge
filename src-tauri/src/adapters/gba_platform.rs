@@ -479,6 +479,27 @@ pub fn decode_gba_rom_ptr(ptr: u32) -> Option<usize> {
     (offset < GBA_ROM_MAX_SIZE).then_some(offset)
 }
 
+fn covering_span_end(spans: &[Range<usize>], idx: &mut usize, pos: usize) -> Option<usize> {
+    while let Some(span) = spans.get(*idx) {
+        if span.end <= pos {
+            *idx += 1;
+        } else {
+            break;
+        }
+    }
+    spans
+        .get(*idx)
+        .filter(|span| span.start <= pos)
+        .map(|span| span.end)
+}
+
+#[derive(Debug, Clone)]
+struct Slot {
+    offset: usize,
+    end: usize,
+    guarded: Range<usize>,
+}
+
 /// Fail-closed free-space allocator with a per-bundle region ledger verified against rev-0 and current ROM.
 #[derive(Debug, Clone)]
 pub struct AllocationSession<'a> {
@@ -486,6 +507,8 @@ pub struct AllocationSession<'a> {
     rom: &'a [u8],
     ranges: &'a [FreeSpaceRange],
     allocations: Vec<Range<usize>>,
+    guarded_allocations: Vec<Range<usize>>,
+    patched_sites: Vec<Range<usize>>,
 }
 
 impl<'a> AllocationSession<'a> {
@@ -495,6 +518,8 @@ impl<'a> AllocationSession<'a> {
             rom,
             ranges,
             allocations: Vec::new(),
+            guarded_allocations: Vec::new(),
+            patched_sites: Vec::new(),
         }
     }
 
@@ -514,6 +539,10 @@ impl<'a> AllocationSession<'a> {
         &self.allocations
     }
 
+    pub fn patched_sites(&self) -> &[Range<usize>] {
+        &self.patched_sites
+    }
+
     /// Checks whether an aligned span of `len` bytes can fit without mutating the ledger.
     pub fn can_allocate(&self, len: usize, align: usize) -> bool {
         self.find_slot(len, align).is_ok()
@@ -526,23 +555,30 @@ impl<'a> AllocationSession<'a> {
 
     /// Allocates an aligned span inside declared free-space ranges and records it in the ledger.
     pub fn allocate(&mut self, len: usize, align: usize) -> Result<usize, FreeSpaceError> {
-        let offset = self.find_slot(len, align)?;
-        let end = offset.checked_add(len).ok_or(FreeSpaceError::Exhausted {
-            requested: len,
-            align,
-        })?;
-        self.record_allocation(offset..end);
-        Ok(offset)
+        let slot = self.find_slot(len, align)?;
+        self.record_allocation(slot.offset..slot.end, slot.guarded);
+        Ok(slot.offset)
     }
 
-    fn record_allocation(&mut self, span: Range<usize>) {
+    fn record_allocation(&mut self, span: Range<usize>, guarded: Range<usize>) {
         let pos = self
             .allocations
             .partition_point(|existing| existing.start < span.start);
         self.allocations.insert(pos, span);
+        let gpos = self.guarded_allocations.partition_point(|existing| {
+            (existing.start, existing.end) < (guarded.start, guarded.end)
+        });
+        self.guarded_allocations.insert(gpos, guarded);
     }
 
-    fn find_slot(&self, len: usize, align: usize) -> Result<usize, FreeSpaceError> {
+    fn record_patched_site(&mut self, span: Range<usize>) {
+        let pos = self
+            .patched_sites
+            .partition_point(|existing| existing.start < span.start);
+        self.patched_sites.insert(pos, span);
+    }
+
+    fn find_slot(&self, len: usize, align: usize) -> Result<Slot, FreeSpaceError> {
         if self.ranges.is_empty() {
             return Err(FreeSpaceError::Unconfigured);
         }
@@ -564,8 +600,8 @@ impl<'a> AllocationSession<'a> {
         validate_free_space_ranges(self.ranges, self.rom.len())?;
 
         for &range in self.ranges {
-            if let Some(addr) = self.scan_range(range, len, align) {
-                return Ok(addr);
+            if let Some(slot) = self.scan_range(range, len, align) {
+                return Ok(slot);
             }
         }
         Err(FreeSpaceError::Exhausted {
@@ -574,7 +610,7 @@ impl<'a> AllocationSession<'a> {
         })
     }
 
-    fn scan_range(&self, range: FreeSpaceRange, len: usize, align: usize) -> Option<usize> {
+    fn scan_range(&self, range: FreeSpaceRange, len: usize, align: usize) -> Option<Slot> {
         let base_slice = self.base_rom.get(range.start..range.end)?;
         let rom_slice = self.rom.get(range.start..range.end)?;
         let compute_window = |run_start: usize| -> Option<(usize, usize)> {
@@ -589,24 +625,22 @@ impl<'a> AllocationSession<'a> {
         let mut alloc_idx = self
             .allocations
             .partition_point(|span| span.end <= range.start);
+        let mut site_idx = self
+            .patched_sites
+            .partition_point(|span| span.end <= range.start);
         let mut pos = range.start;
 
         while pos < range.end {
-            while let Some(span) = self.allocations.get(alloc_idx) {
-                if span.end <= pos {
-                    alloc_idx += 1;
-                } else {
-                    break;
-                }
-            }
-            if let Some(span) = self.allocations.get(alloc_idx) {
-                if span.start <= pos {
-                    pos = span.end.min(range.end);
-                    run_start = pos;
-                    let next = compute_window(run_start)?;
-                    (cand, target_end) = next;
-                    continue;
-                }
+            let obstacle_end = covering_span_end(&self.allocations, &mut alloc_idx, pos)
+                .into_iter()
+                .chain(covering_span_end(&self.patched_sites, &mut site_idx, pos))
+                .max();
+            if let Some(end) = obstacle_end {
+                pos = end.min(range.end);
+                run_start = pos;
+                let next = compute_window(run_start)?;
+                (cand, target_end) = next;
+                continue;
             }
 
             let rel = pos.checked_sub(range.start)?;
@@ -622,7 +656,13 @@ impl<'a> AllocationSession<'a> {
 
             let next_pos = pos.checked_add(1)?;
             if next_pos >= target_end {
-                return Some(cand);
+                let end = cand.checked_add(len)?;
+                let guarded_start = cand.checked_sub(range.guard_bytes)?;
+                return Some(Slot {
+                    offset: cand,
+                    end,
+                    guarded: guarded_start..target_end,
+                });
             }
             pos = next_pos;
         }
@@ -711,28 +751,48 @@ pub fn repoint_table(
         }
     }
 
-    // Probe before mutating the session ledger so overlap errors stay atomic.
-    let new_offset = session.find_slot(new_payload.len(), align)?;
-    let new_end = new_offset
-        .checked_add(new_payload.len())
-        .ok_or(FreeSpaceError::Exhausted {
-            requested: new_payload.len(),
-            align,
-        })?;
-    let allocation = new_offset..new_end;
+    // Reject cross-call pointer reuse or overlap with earlier allocations before probing.
     for &site in &sorted_sites {
-        let site_end = site.saturating_add(4);
-        if ranges_overlap(site..site_end, allocation.clone()) {
-            return Err(FreeSpaceError::PointerOverlapsAllocation { site, allocation });
+        let site_span = site..site.saturating_add(4);
+        for existing in &session.patched_sites {
+            if ranges_overlap(site_span.clone(), existing.clone()) {
+                return Err(FreeSpaceError::OverlappingPointerSites {
+                    first: existing.start,
+                    second: site,
+                });
+            }
+        }
+        for existing in &session.guarded_allocations {
+            if ranges_overlap(site_span.clone(), existing.clone()) {
+                return Err(FreeSpaceError::PointerOverlapsAllocation {
+                    site,
+                    allocation: existing.clone(),
+                });
+            }
         }
     }
 
-    let new_pointer = encode_gba_rom_ptr(new_offset).ok_or(FreeSpaceError::InvalidRange {
-        start: new_offset,
-        end: new_end,
+    // Probe before mutating the session ledger so overlap errors stay atomic.
+    let slot = session.find_slot(new_payload.len(), align)?;
+    for &site in &sorted_sites {
+        let site_span = site..site.saturating_add(4);
+        if ranges_overlap(site_span, slot.guarded.clone()) {
+            return Err(FreeSpaceError::PointerOverlapsAllocation {
+                site,
+                allocation: slot.guarded,
+            });
+        }
+    }
+
+    let new_pointer = encode_gba_rom_ptr(slot.offset).ok_or(FreeSpaceError::InvalidRange {
+        start: slot.offset,
+        end: slot.end,
         reason: "allocated offset exceeds GBA 32 MiB address space",
     })?;
-    session.record_allocation(allocation);
+    session.record_allocation(slot.offset..slot.end, slot.guarded);
+    for &site in &sorted_sites {
+        session.record_patched_site(site..site.saturating_add(4));
+    }
 
     let ptr_bytes = new_pointer.to_le_bytes();
     let mut patches = Vec::with_capacity(sorted_sites.len() + 1);
@@ -743,13 +803,13 @@ pub fn repoint_table(
         });
     }
     patches.push(BytePatch {
-        offset: new_offset,
+        offset: slot.offset,
         bytes: new_payload.to_vec(),
     });
     patches.sort_by_key(|p| p.offset);
 
     Ok(RepointPlan {
-        new_offset,
+        new_offset: slot.offset,
         new_pointer,
         patches,
     })
@@ -1148,8 +1208,7 @@ mod free_space {
         }];
         let mut session = AllocationSession::new(&base_rom, &rom, &ranges);
 
-        // Before 0x124 there are only 0x101..0x124 (35 bytes): cannot fit 16 + 8 + 16 = 40 bytes.
-        // After 0x124: run_start = 0x125; 0x125 + 16 = 0x135; align_up(0x135, 8) = 0x138.
+        // 0x101..0x124 (35 bytes) cannot fit 16+8+16, so placement lands after 0x124 at 0x138.
         let addr = session
             .allocate(8, 8)
             .expect("should allocate after obstacle with alignment and guard margin");
@@ -1236,11 +1295,7 @@ mod free_space {
     ) {
         let base_rom = vec![0xFFu8; 0x200];
         let rom = base_rom.clone();
-        // Range 0: 0x080..0x0E0 (96 bytes). With guard=16, fits two 16-byte allocs:
-        //   #1: [0x090..0x0A0) (guards 0x080..0x090 and 0x0A0..0x0B0)
-        //   #2: [0x0B0..0x0C0) (guards 0x0A0..0x0B0 and 0x0C0..0x0D0)
-        //   #3 would need [0x0D0..0x0E0) + guard 0x0E0..0x0F0 -> does not fit range 0!
-        // Range 1: 0x100..0x130 (48 bytes). Fits exactly one 16-byte alloc at [0x110..0x120).
+        // Range 0 fits two 16-byte allocs (0x090, 0x0B0) with 16-byte guards; #3 spills to range 1.
         let ranges = [
             FreeSpaceRange {
                 start: 0x080,
@@ -1410,5 +1465,231 @@ mod free_space {
         combined.sort_by_key(|p| p.offset);
         assert_sorted_non_overlapping(&combined);
         assert_eq!(session.allocations(), &[0x090..0x098, 0x0A8..0x0AC]);
+    }
+
+    #[test]
+    fn repoint_session_prevents_guard_invasion_and_cross_call_patch_collisions() {
+        // Mode 1: pointer site invading the new allocation's trailing guard fails atomically.
+        let old_ff: usize = 0x0000_FFFF;
+        let mut rom = vec![0xFFu8; 0x0001_0000];
+        rom[0x110..0x114].copy_from_slice(&(GBA_ROM_BASE_ADDR | old_ff as u32).to_le_bytes());
+        let guarded_ranges = [FreeSpaceRange {
+            start: 0x0F0,
+            end: 0x200,
+            fill_byte: 0xFF,
+            guard_bytes: 16,
+        }];
+        let mut session = AllocationSession::new(&rom, &rom, &guarded_ranges);
+        assert!(matches!(
+            repoint_table(&mut session, &[0x110], old_ff, &[0xAA, 0xBB], 4),
+            Err(FreeSpaceError::PointerOverlapsAllocation { site: 0x110, .. })
+        ));
+        assert!(session.allocations().is_empty());
+        assert!(session.patched_sites().is_empty());
+
+        // Mode 2: later allocate() skips previously patched pointer sites (with and without guard).
+        let unguarded_ranges = [FreeSpaceRange {
+            start: 0x100,
+            end: 0x200,
+            fill_byte: 0xFF,
+            guard_bytes: 0,
+        }];
+        let mut cross_session = AllocationSession::new(&rom, &rom, &unguarded_ranges);
+        let plan = repoint_table(&mut cross_session, &[0x110], old_ff, &[0xAA; 12], 4)
+            .expect("first repoint should fit before 0x110");
+        assert_eq!(plan.new_offset, 0x100);
+        let second = cross_session
+            .allocate(6, 4)
+            .expect("second alloc must skip patched site 0x110..0x114");
+        assert_eq!(second, 0x114);
+        assert_eq!(cross_session.allocations(), &[0x100..0x10C, 0x114..0x11A]);
+        assert_eq!(
+            cross_session.patched_sites(),
+            std::slice::from_ref(&(0x110..0x114))
+        );
+
+        let mut guarded_site_rom = vec![0xFFu8; 0x0001_0000];
+        guarded_site_rom[0x140..0x144]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR | old_ff as u32).to_le_bytes());
+        let guarded_site_ranges = [FreeSpaceRange {
+            start: 0x100,
+            end: 0x180,
+            fill_byte: 0xFF,
+            guard_bytes: 8,
+        }];
+        let mut gs_session =
+            AllocationSession::new(&guarded_site_rom, &guarded_site_rom, &guarded_site_ranges);
+        let p1 = repoint_table(&mut gs_session, &[0x140], old_ff, &[0xAA; 8], 4)
+            .expect("first repoint fits well before 0x140");
+        assert_eq!(p1.new_offset, 0x108);
+        assert_eq!(gs_session.allocate(0x22, 4), Ok(0x14C));
+
+        // Mode 3: reusing a pointer site across two repoint_table calls in one session fails closed.
+        let mut base = vec![0xFFu8; 0x200];
+        base[0x00..0x80].fill(0x00);
+        base[0x10..0x14].copy_from_slice(&(GBA_ROM_BASE_ADDR | 0x0040u32).to_le_bytes());
+        let normal_ranges = [FreeSpaceRange {
+            start: 0x080,
+            end: 0x180,
+            fill_byte: 0xFF,
+            guard_bytes: 16,
+        }];
+        let mut dup_session = AllocationSession::new(&base, &base, &normal_ranges);
+        repoint_table(&mut dup_session, &[0x10], 0x0040, &[1, 2, 3, 4], 4)
+            .expect("first repoint succeeds");
+        assert_eq!(
+            repoint_table(&mut dup_session, &[0x10], 0x0040, &[5, 6, 7, 8], 4),
+            Err(FreeSpaceError::OverlappingPointerSites {
+                first: 0x10,
+                second: 0x10,
+            })
+        );
+        assert_eq!(
+            dup_session.allocations(),
+            std::slice::from_ref(&(0x090..0x094))
+        );
+
+        // Mode 4a: later repoint_table site inside an earlier payload allocation fails atomically.
+        let old_08: usize = 0x0008_0808;
+        let mut overlap_rom = vec![0x08u8; 0x0008_0900];
+        overlap_rom[0x0020..0x0024]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR | old_08 as u32).to_le_bytes());
+        let overlap_ranges = [FreeSpaceRange {
+            start: 0x0010,
+            end: 0x0080,
+            fill_byte: 0x08,
+            guard_bytes: 0,
+        }];
+        let mut prev_alloc_session =
+            AllocationSession::new(&overlap_rom, &overlap_rom, &overlap_ranges);
+        assert_eq!(prev_alloc_session.allocate(0x20, 4), Ok(0x0010));
+        assert!(matches!(
+            repoint_table(&mut prev_alloc_session, &[0x0020], old_08, &[0xAB; 0x10], 4),
+            Err(FreeSpaceError::PointerOverlapsAllocation { site: 0x0020, .. })
+        ));
+        assert_eq!(
+            prev_alloc_session.allocations(),
+            std::slice::from_ref(&(0x0010..0x0030))
+        );
+
+        // Mode 4b: later repoint_table site invading an earlier allocation's guard fails atomically.
+        let mut prev_guard_session = AllocationSession::new(&rom, &rom, &guarded_ranges);
+        assert_eq!(prev_guard_session.allocate(2, 4), Ok(0x100));
+        assert!(matches!(
+            repoint_table(&mut prev_guard_session, &[0x110], old_ff, &[0xAB; 4], 4),
+            Err(FreeSpaceError::PointerOverlapsAllocation { site: 0x110, .. })
+        ));
+        assert_eq!(
+            prev_guard_session.allocations(),
+            std::slice::from_ref(&(0x100..0x102))
+        );
+    }
+
+    #[test]
+    fn free_space_boundary_edge_cases_fail_closed_and_pack_predictably() {
+        // Mismatched base_rom/rom lengths fail closed when a declared range exceeds either buffer.
+        let short = vec![0xFFu8; 0x100];
+        let long = vec![0xFFu8; 0x200];
+        let extended = [FreeSpaceRange {
+            start: 0x080,
+            end: 0x180,
+            fill_byte: 0xFF,
+            guard_bytes: 16,
+        }];
+        let mut expanded_session = AllocationSession::new(&short, &long, &extended);
+        assert!(matches!(
+            expanded_session.allocate(8, 4),
+            Err(FreeSpaceError::InvalidRange { .. })
+        ));
+        let mut truncated_session = AllocationSession::new(&long, &short, &extended);
+        assert!(matches!(
+            truncated_session.allocate(8, 4),
+            Err(FreeSpaceError::InvalidRange { .. })
+        ));
+
+        // guard_bytes == 0 packs tightly; huge guard_bytes fails with Exhausted without overflow.
+        let tight_ranges = [FreeSpaceRange {
+            start: 0x080,
+            end: 0x090,
+            fill_byte: 0xFF,
+            guard_bytes: 0,
+        }];
+        let mut tight = AllocationSession::new(&long, &long, &tight_ranges);
+        assert_eq!(tight.allocate(8, 4), Ok(0x080));
+        assert_eq!(tight.allocate(8, 4), Ok(0x088));
+        assert!(matches!(
+            tight.allocate(1, 1),
+            Err(FreeSpaceError::Exhausted { .. })
+        ));
+
+        let huge_guard = [FreeSpaceRange {
+            start: 0x080,
+            end: 0x180,
+            fill_byte: 0xFF,
+            guard_bytes: usize::MAX,
+        }];
+        let mut huge = AllocationSession::new(&long, &long, &huge_guard);
+        assert!(matches!(
+            huge.allocate(4, 4),
+            Err(FreeSpaceError::Exhausted { .. })
+        ));
+
+        // align > guard_bytes aligns up past the leading guard and honors trailing guard.
+        let align_ranges = [FreeSpaceRange {
+            start: 0x101,
+            end: 0x140,
+            fill_byte: 0xFF,
+            guard_bytes: 4,
+        }];
+        let mut align_session = AllocationSession::new(&long, &long, &align_ranges);
+        assert_eq!(align_session.allocate(8, 16), Ok(0x110));
+
+        // Empty new_payload fails closed without mutating the ledger.
+        let mut repoint_rom = vec![0xFFu8; 0x200];
+        repoint_rom[0x00..0x80].fill(0x00);
+        repoint_rom[0x10..0x14].copy_from_slice(&(GBA_ROM_BASE_ADDR | 0x0040u32).to_le_bytes());
+        let mut empty_payload_session =
+            AllocationSession::new(&repoint_rom, &repoint_rom, &extended);
+        assert!(matches!(
+            repoint_table(&mut empty_payload_session, &[0x10], 0x0040, &[], 4),
+            Err(FreeSpaceError::InvalidAllocation { len: 0, .. })
+        ));
+        assert!(empty_payload_session.allocations().is_empty());
+
+        // Unsorted ranges scan in declared priority order while keeping allocations() sorted.
+        let descending = [
+            FreeSpaceRange {
+                start: 0x140,
+                end: 0x170,
+                fill_byte: 0xFF,
+                guard_bytes: 8,
+            },
+            FreeSpaceRange {
+                start: 0x080,
+                end: 0x0B0,
+                fill_byte: 0xFF,
+                guard_bytes: 8,
+            },
+        ];
+        let mut prio = AllocationSession::new(&long, &long, &descending);
+        assert_eq!(prio.allocate(16, 4), Ok(0x148));
+        assert_eq!(prio.allocate(16, 4), Ok(0x088));
+        assert_eq!(prio.allocations(), &[0x088..0x098, 0x148..0x158]);
+
+        // Smaller later allocation fits into a leading gap before a high-alignment allocation.
+        let gap_ranges = [FreeSpaceRange {
+            start: 0x100,
+            end: 0x180,
+            fill_byte: 0xFF,
+            guard_bytes: 4,
+        }];
+        let mut gap = AllocationSession::new(&long, &long, &gap_ranges);
+        assert_eq!(gap.allocate(8, 64), Ok(0x140));
+        assert_eq!(gap.allocate(8, 4), Ok(0x104));
+        assert_eq!(gap.allocate(44, 4), Ok(0x110));
+        assert_eq!(
+            gap.allocations(),
+            &[0x104..0x10C, 0x110..0x13C, 0x140..0x148]
+        );
     }
 }

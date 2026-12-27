@@ -833,7 +833,7 @@ struct Links<'a> {
 }
 
 impl Gen3Adapter {
-    fn live_repointed_spans(&self, base_rom: &[u8], rom: &[u8]) -> Vec<Range<usize>> {
+    fn live_member_spans(&self, rom: &[u8]) -> Vec<Range<usize>> {
         let mut spans = Vec::new();
         for (schema_id, table) in &self.profile.tables.records {
             let Some(members) = table.members.as_ref() else {
@@ -843,17 +843,13 @@ impl Gen3Adapter {
                 let Ok((start, end)) = record_span(rom.len(), table, schema_id, idx) else {
                     continue;
                 };
-                let (Some(rec), Some(base_rec)) = (rom.get(start..end), base_rom.get(start..end))
-                else {
+                let Some(rec) = rom.get(start..end) else {
                     continue;
                 };
-                let (Ok(current), Ok(orig)) = (
-                    resolve_members(rom, rec, table, members, start),
-                    resolve_members(base_rom, base_rec, table, members, start),
-                ) else {
+                let Ok(current) = resolve_members(rom, rec, table, members, start) else {
                     continue;
                 };
-                if current.size > 0 && current.ptr != orig.ptr {
+                if current.size > 0 {
                     if let Some(span_end) = usize::from(current.size)
                         .checked_mul(current.layout.stride)
                         .and_then(|bytes| current.offset.checked_add(bytes))
@@ -868,7 +864,7 @@ impl Gen3Adapter {
 
     fn seeded_session<'a>(&'a self, base_rom: &'a [u8], rom: &'a [u8]) -> AllocationSession<'a> {
         let mut session = AllocationSession::new(base_rom, rom, &self.profile.free_space);
-        for span in self.live_repointed_spans(base_rom, rom) {
+        for span in self.live_member_spans(rom) {
             session.reserve_span(span);
         }
         session

@@ -660,7 +660,7 @@ fn fill_member_defaults(
                 members.fields.iter().any(|mf| {
                     mf.name == *name
                         && mf.kind == ProfileFieldKind::List
-                        && mf.empty_value.is_some_and(|e| e != 0)
+                        && (mf.min_len.unwrap_or(0) > 0 || mf.empty_value.is_some_and(|e| e != 0))
                 })
             })
     });
@@ -800,15 +800,13 @@ fn fill_member_defaults(
                 let item_len = mf.item_length.unwrap_or(2);
                 let empty_val = mf.empty_value.unwrap_or(0) as u32;
                 let base_off = entry_start.saturating_add(rel_off);
-                if up.default_fill != UpgradeDefaultFill::DefaultMoves {
-                    if empty_val != 0 {
-                        write_list_items(new_buf, base_off, item_len, max_len, empty_val, &[])?;
-                    }
-                    continue;
-                }
+                let learned = if up.default_fill == UpgradeDefaultFill::DefaultMoves {
+                    default_moves.as_deref()
+                } else {
+                    None
+                };
                 let min_len = mf.min_len.unwrap_or(0);
-                let items =
-                    build_default_list_items(mf, default_moves.as_deref(), min_len, max_len)?;
+                let items = build_default_list_items(mf, learned, min_len, max_len)?;
                 if !items.is_empty() || empty_val != 0 {
                     write_list_items(new_buf, base_off, item_len, max_len, empty_val, &items)?;
                 }

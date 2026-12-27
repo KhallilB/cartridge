@@ -444,6 +444,7 @@ export function MapEditor(p: MapEditorProps) {
                   field,
                   value,
                   answer.before.record.fields,
+                  schema,
                 ),
                 ...cleanMemberEditsOnOrderChange(schema, field, values[field], value),
               ];
@@ -462,6 +463,7 @@ export function MapEditor(p: MapEditorProps) {
                   field,
                   base,
                   answer.before.record.fields,
+                  schema,
                 ),
                 ...cleanMemberEditsOnOrderChange(schema, field, values[field], base),
               ];

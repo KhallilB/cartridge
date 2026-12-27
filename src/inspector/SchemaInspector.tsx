@@ -260,7 +260,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
 
   const onFieldChange = (name: string, next: FieldValue) => {
     if (!editCap.editable || locked) return;
-    const depClear = dependentFieldsToClear(availability, name, next, draft.baseline);
+    const depClear = dependentFieldsToClear(availability, name, next, draft.baseline, p.schema);
     const memberClear = cleanMemberEditsOnOrderChange(p.schema, name, draft.values[name], next);
     setDraft((prev) => updateDraftField(prev, name, next, availability, p.schema));
     dropRawErrors([...depClear, ...memberClear]);
@@ -273,6 +273,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       name,
       draft.baseline[name],
       draft.baseline,
+      p.schema,
     );
     const memberClear = cleanMemberEditsOnOrderChange(
       p.schema,

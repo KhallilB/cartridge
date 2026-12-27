@@ -161,9 +161,10 @@ export function dependentFieldsToClear(
   field: string,
   value: FieldValue | undefined,
   baseline: Readonly<Record<string, FieldValue>>,
+  schema?: EntitySchema,
 ): readonly string[] {
   if (!availability) return [];
-  const clear: string[] = [];
+  const clear = new Set<string>();
   for (const [depName, avail] of Object.entries(availability)) {
     const action = avail.state === "can_be_stored" ? avail.enable_action : null;
     if (
@@ -171,10 +172,28 @@ export function dependentFieldsToClear(
       !fieldValuesEqual(value, action.value) &&
       !Object.hasOwn(baseline, depName)
     ) {
-      clear.push(depName);
+      clear.add(depName);
+      // Also clear added-slot siblings (e.g. party_2_held_item) absent from baseline availability.
+      const memberSlot = schema?.fields.find((f) => f.name === depName)?.display?.member;
+      if (schema && memberSlot != null) {
+        const needle = `_${memberSlot}_`;
+        if (depName.includes(needle)) {
+          for (const sibling of schema.fields) {
+            const sibSlot = sibling.display?.member;
+            if (
+              sibSlot != null &&
+              sibSlot !== memberSlot &&
+              !Object.hasOwn(baseline, sibling.name) &&
+              depName.replace(needle, `_${sibSlot}_`) === sibling.name
+            ) {
+              clear.add(sibling.name);
+            }
+          }
+        }
+      }
     }
   }
-  return clear;
+  return [...clear];
 }
 
 function readOrderNumbers(val: FieldValue | undefined): readonly number[] | null {
@@ -225,7 +244,7 @@ function applyFieldCleanups(
   availability?: Readonly<Record<string, FieldAvailability>>,
   schema?: EntitySchema,
 ) {
-  for (const depName of dependentFieldsToClear(availability, name, val, baseline)) {
+  for (const depName of dependentFieldsToClear(availability, name, val, baseline, schema)) {
     delete values[depName];
     dirtyFields.delete(depName);
   }

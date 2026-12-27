@@ -442,7 +442,7 @@ export function MapEditor(p: MapEditorProps) {
                   value,
                   answer.before.record.fields,
                 ),
-                ...cleanMemberEditsOnOrderChange(schema, values[field], value),
+                ...cleanMemberEditsOnOrderChange(schema, field, values[field], value),
               ];
               store.dispatch({ type: "change", ref, field, value, base, clearFields });
               dropRawErrors(key, clearFields);
@@ -460,7 +460,7 @@ export function MapEditor(p: MapEditorProps) {
                   base,
                   answer.before.record.fields,
                 ),
-                ...cleanMemberEditsOnOrderChange(schema, values[field], base),
+                ...cleanMemberEditsOnOrderChange(schema, field, values[field], base),
               ];
               store.dispatch({ type: "clearField", ref, fields: clearFields });
               dropRawErrors(key, clearFields);

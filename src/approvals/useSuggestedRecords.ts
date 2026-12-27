@@ -292,7 +292,7 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
       const name = suggestion.subject ?? label;
       const clearFields = [
         ...dependentFieldsToClear(before.availability, field, value, before.record.fields),
-        ...cleanMemberEditsOnOrderChange(schema, values[field], value),
+        ...cleanMemberEditsOnOrderChange(schema, field, values[field], value),
       ];
       change(
         proposalId,
@@ -311,7 +311,7 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
       const clearFields = [
         field,
         ...dependentFieldsToClear(before.availability, field, old, before.record.fields),
-        ...cleanMemberEditsOnOrderChange(schema, values[field], old),
+        ...cleanMemberEditsOnOrderChange(schema, field, values[field], old),
       ];
       change(
         proposalId,

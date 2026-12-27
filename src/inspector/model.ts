@@ -3,6 +3,7 @@ import {
   isNumberKind,
   parseDerivedValue,
   parseFieldAvailability,
+  parseMemberCapabilities,
   parseWireField,
 } from "../ipc/contracts";
 import type {
@@ -48,6 +49,7 @@ export type RecordDetail = {
   readonly limits: Readonly<Record<string, FieldLimit>>;
   readonly availability?: Readonly<Record<string, FieldAvailability>>;
   readonly derived?: readonly DerivedValue[];
+  readonly member_capabilities?: MemberCapabilities;
 };
 export type InspectorDraft = {
   readonly baseline: Readonly<Record<string, FieldValue>>;
@@ -188,11 +190,12 @@ function readOrderNumbers(val: FieldValue | undefined): readonly number[] | null
 /** Member fields whose slot moved or was removed when `order_field` changes. */
 export function cleanMemberEditsOnOrderChange(
   schema: EntitySchema | undefined,
+  field: string,
   prevOrderVal: FieldValue | undefined,
   nextOrderVal: FieldValue | undefined,
 ): readonly string[] {
   const orderField = schema?.members?.order_field;
-  if (!schema || !orderField) return [];
+  if (!schema || !orderField || field !== orderField) return [];
   const prevOrder = readOrderNumbers(prevOrderVal);
   const nextOrder = readOrderNumbers(nextOrderVal);
   if (!prevOrder || !nextOrder) return [];
@@ -227,7 +230,7 @@ function applyFieldCleanups(
     dirtyFields.delete(depName);
   }
   if (schema?.members?.order_field === name) {
-    for (const memberField of cleanMemberEditsOnOrderChange(schema, prevOrderVal, val)) {
+    for (const memberField of cleanMemberEditsOnOrderChange(schema, name, prevOrderVal, val)) {
       if (Object.hasOwn(baseline, memberField) && baseline[memberField] !== undefined) {
         values[memberField] = baseline[memberField];
       } else {
@@ -715,6 +718,12 @@ export function parseRecordDetail(raw: unknown): ParseResult<RecordDetail> {
     }
     derived = parsedDerived;
   }
+  let member_capabilities: MemberCapabilities | undefined;
+  if (raw.member_capabilities !== undefined && raw.member_capabilities !== null) {
+    const p = parseMemberCapabilities(raw.member_capabilities);
+    if (!p.ok) return p;
+    member_capabilities = p.value;
+  }
   return {
     ok: true,
     value: {
@@ -723,6 +732,7 @@ export function parseRecordDetail(raw: unknown): ParseResult<RecordDetail> {
       limits,
       ...(availability !== undefined ? { availability } : {}),
       ...(derived !== undefined ? { derived } : {}),
+      ...(member_capabilities !== undefined ? { member_capabilities } : {}),
     },
   };
 }

@@ -658,14 +658,14 @@ impl FieldSpecRef<'_> {
         }
     }
 
-    fn declared_bit_mask(&self) -> u32 {
+    pub(crate) fn declared_bit_mask(&self) -> u32 {
         self.flags
             .iter()
             .filter(|f| f.bit < 32)
             .fold(0u32, |acc, f| acc | (1u32 << f.bit))
     }
 
-    fn empty_field_value(&self) -> Option<FieldValue> {
+    pub(crate) fn empty_field_value(&self) -> Option<FieldValue> {
         typed_scalar_value(self.item_kind?, self.empty_value?)
     }
 }
@@ -802,7 +802,7 @@ fn typed_scalar_value(kind: ProfileFieldKind, value: i64) -> Option<FieldValue> 
     }
 }
 
-fn read_le_word(slice: &[u8], name: &str) -> Result<u32, AdapterError> {
+pub(crate) fn read_le_word(slice: &[u8], name: &str) -> Result<u32, AdapterError> {
     match slice {
         [b0] => Ok(u32::from(*b0)),
         [b0, b1] => Ok(u32::from(u16::from_le_bytes([*b0, *b1]))),

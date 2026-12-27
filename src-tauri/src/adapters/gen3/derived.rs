@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
@@ -8,6 +8,111 @@ use crate::adapters::gen3_engine::{
     gba_ptr_to_offset, ProfileFieldKind, ProfileLoadError, TableDescriptor,
 };
 use crate::sdk::{DerivedListItem, DerivedValue, EntityRecord, FieldValue, ValueOrigin};
+
+/// Derives a per-selected-bit integer share computed as `total / popcount`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BitsetDivisionConfig {
+    pub id: String,
+    pub label: String,
+    pub field: String,
+    pub total: u16,
+    #[serde(default)]
+    pub truncate_u8: bool,
+    #[serde(default)]
+    pub group: Option<String>,
+    pub reason: String,
+}
+
+pub(crate) fn validate_bitset_divisions(
+    tid: &str,
+    table: &TableDescriptor,
+) -> Result<(), ProfileLoadError> {
+    let mut seen = BTreeSet::new();
+    for cfg in &table.bitset_divisions {
+        if cfg.id.trim().is_empty() || cfg.label.trim().is_empty() || cfg.reason.trim().is_empty() {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' bitset_divisions entry has empty id, label, or reason"
+            )));
+        }
+        if !seen.insert(cfg.id.as_str()) {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' duplicate bitset_divisions id '{}'",
+                cfg.id
+            )));
+        }
+        if cfg.total == 0 {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' bitset_divisions '{}' total must be > 0",
+                cfg.id
+            )));
+        }
+        let valid_field = table
+            .fields
+            .iter()
+            .any(|f| f.name == cfg.field && f.kind == ProfileFieldKind::Bitset);
+        if !valid_field {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' bitset_divisions '{}' field '{}' must be a bitset field",
+                cfg.id, cfg.field
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn derive_bitset_divisions(
+    table: &TableDescriptor,
+    record: &EntityRecord,
+) -> Vec<DerivedValue> {
+    let mut out = Vec::with_capacity(table.bitset_divisions.len());
+    for cfg in &table.bitset_divisions {
+        let Some(field) = table.fields.iter().find(|f| f.name == cfg.field) else {
+            continue;
+        };
+        let Some(FieldValue::Bitset(mask)) = record.fields.get(&cfg.field) else {
+            continue;
+        };
+        let selected: Vec<&str> = field
+            .flags
+            .iter()
+            .filter(|flag| flag.bit < 32 && (mask & (1u32 << flag.bit)) != 0)
+            .map(|flag| flag.label.as_str())
+            .collect();
+        let Some(count) = u16::try_from(selected.len()).ok().filter(|&n| n > 0) else {
+            continue;
+        };
+        let raw = cfg.total / count;
+        let per_stat = if cfg.truncate_u8 {
+            u16::from(raw as u8)
+        } else {
+            raw
+        };
+        let per_stat_text = per_stat.to_string();
+        let items = selected
+            .iter()
+            .map(|&text| DerivedListItem {
+                text: text.to_owned(),
+                detail: Some(per_stat_text.clone()),
+                target: None,
+            })
+            .collect();
+        out.push(DerivedValue {
+            id: cfg.id.clone(),
+            label: cfg.label.clone(),
+            value: format!("{per_stat} each ({})", selected.join(", ")),
+            items,
+            member: None,
+            group: cfg.group.clone(),
+            reason: cfg.reason.clone(),
+            decided_by: vec![ValueOrigin::Field {
+                field: field.name.clone(),
+                label: field.label.clone(),
+            }],
+        });
+    }
+    out
+}
 
 const GEN3_EOS: u8 = 0xFF;
 const LEARNSET_END: u16 = 0xFFFF;
@@ -311,6 +416,7 @@ pub(crate) fn declared_name_count(
     cfg.table
         .as_ref()
         .map(|t| t.count)
+        .or_else(|| cfg.lookup.as_ref().map(|l| l.count))
         .or_else(|| cfg.labels.as_ref().map(Vec::len))
 }
 
@@ -780,6 +886,7 @@ pub(crate) mod tests {
                     pointer_at: None,
                     text_len: None,
                 }),
+                lookup: None,
                 labels: None,
                 title_case: true,
                 zero_name: None,
@@ -796,6 +903,7 @@ pub(crate) mod tests {
                     pointer_at: None,
                     text_len: None,
                 }),
+                lookup: None,
                 labels: None,
                 title_case: true,
                 zero_name: None,
@@ -806,6 +914,7 @@ pub(crate) mod tests {
             "natures".into(),
             NameListConfig {
                 table: None,
+                lookup: None,
                 labels: Some((0..25).map(|n| format!("Style{n}")).collect()),
                 title_case: false,
                 zero_name: None,

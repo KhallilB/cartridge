@@ -7,7 +7,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::adapters::gen3::derived::{
-    declared_name_count, validate_derived, DerivedReader, LearnsetsReader, TableDerivedConfig,
+    declared_name_count, derive_bitset_divisions, validate_bitset_divisions, validate_derived,
+    BitsetDivisionConfig, DerivedReader, LearnsetsReader, TableDerivedConfig,
 };
 use crate::adapters::gen3::events::{
     list_map_events, read_map_event, validate_map_configs, verify_map_groups, MapEventsConfig,
@@ -32,6 +33,9 @@ use crate::adapters::gen3::outcome::{
     NoteConfig, OutcomeConfig,
 };
 use crate::adapters::gen3::pictures::{validate_picture_sets, PictureReader, PictureSetConfig};
+use crate::adapters::gen3::shape_check::{
+    check_table_shape, validate_shape_check, TableShapeCheck,
+};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
@@ -103,6 +107,9 @@ pub struct TableDescriptor {
     pub fields: Vec<ProfileField>,
     pub members: Option<MembersConfig>,
     pub derived: Option<TableDerivedConfig>,
+    #[serde(default)]
+    pub bitset_divisions: Vec<BitsetDivisionConfig>,
+    pub shape_check: Option<TableShapeCheck>,
     pub outcome: Option<OutcomeConfig>,
     #[serde(default)]
     pub notes: Vec<NoteConfig>,
@@ -259,6 +266,16 @@ impl Gen3Adapter {
         })
     }
 
+    fn table_enabled(&self, rom: &[u8], table_id: &str) -> bool {
+        let Some(table) = self.profile.tables.records.get(table_id) else {
+            return true;
+        };
+        let Some(check) = table.shape_check.as_ref() else {
+            return true;
+        };
+        check_table_shape(rom, table_id, table, check, &self.profile.name_lists).is_ok()
+    }
+
     fn maps_cfg(&self) -> Result<&MapTableConfig, AdapterError> {
         self.profile
             .tables
@@ -384,6 +401,12 @@ impl Gen3Adapter {
             }
         }
         for (table_id, table) in &self.profile.tables.records {
+            if let Some(check) = &table.shape_check {
+                if check_table_shape(rom, table_id, table, check, &self.profile.name_lists).is_err()
+                {
+                    continue;
+                }
+            }
             verify_table_integrity(rom, base_rom, table_id, table)
                 .map_err(|_| self.unreadable())?;
         }
@@ -495,6 +518,14 @@ impl GameAdapter for Gen3Adapter {
         &self.schemas
     }
 
+    fn schemas_for_rom(&self, rom: &[u8]) -> Vec<EntitySchema> {
+        self.schemas
+            .iter()
+            .filter(|schema| self.table_enabled(rom, &schema.id))
+            .cloned()
+            .collect()
+    }
+
     fn name_list(&self, rom: &[u8], list: &str) -> Result<Vec<NameEntry>, AdapterError> {
         let cfg = self
             .profile
@@ -522,7 +553,10 @@ impl GameAdapter for Gen3Adapter {
         schema_id: &str,
         id: &EntityId,
     ) -> Result<RecordView, AdapterError> {
-        self.view_with(rom, &self.field_links(rom, schema_id), schema_id, id)
+        if !self.table_enabled(rom, schema_id) {
+            return Err(AdapterError::UnknownSchema(schema_id.to_owned()));
+        }
+        self.view_with_unchecked(rom, &self.field_links(rom, schema_id), schema_id, id)
     }
 
     fn view_entities<'a>(
@@ -531,10 +565,16 @@ impl GameAdapter for Gen3Adapter {
         schema_id: &'a str,
         ids: &'a [EntityId],
     ) -> Box<dyn Iterator<Item = Result<RecordView, AdapterError>> + 'a> {
+        if !self.table_enabled(rom, schema_id) {
+            return Box::new(
+                ids.iter()
+                    .map(move |_| Err(AdapterError::UnknownSchema(schema_id.to_owned()))),
+            );
+        }
         let links = self.field_links(rom, schema_id);
         Box::new(
             ids.iter()
-                .map(move |id| self.view_with(rom, &links, schema_id, id)),
+                .map(move |id| self.view_with_unchecked(rom, &links, schema_id, id)),
         )
     }
 
@@ -560,8 +600,11 @@ impl GameAdapter for Gen3Adapter {
                 return Some(people.as_mut()?.notes((before, after), changes));
             }
             let (schema_id, table) = self.profile.tables.records.get_key_value(schema_id)?;
+            if !self.table_enabled(rom, schema_id) {
+                return None;
+            }
             let records = &*in_use.entry(schema_id).or_default();
-            let read = |id: &EntityId| self.read_entity(rom, schema_id, id).ok();
+            let read = |id: &EntityId| self.read_entity_unchecked(rom, schema_id, id).ok();
             let records = || &records.get_or_init(|| records_in_use(table, read))[..];
             let lists = &self.profile.name_lists;
             let learnsets_cell = &*learnsets_cache.entry(schema_id).or_default();
@@ -606,6 +649,9 @@ impl GameAdapter for Gen3Adapter {
             let names = self.map_names(rom, maps);
             return list_map_events(rom, maps, events, count, &names);
         }
+        if !self.table_enabled(rom, schema_id) {
+            return Err(AdapterError::UnknownSchema(schema_id.to_owned()));
+        }
         let table = self
             .profile
             .tables
@@ -641,67 +687,10 @@ impl GameAdapter for Gen3Adapter {
             let (maps, events, count) = self.map_events_ctx()?;
             return read_map_event(rom, maps, events, count, id);
         }
-        let table = self
-            .profile
-            .tables
-            .records
-            .get(schema_id)
-            .ok_or_else(|| AdapterError::UnknownSchema(schema_id.to_owned()))?;
-        let idx = parse_entity_index(schema_id, id, table.count)?;
-        let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
-        let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
-            offset: start,
-            len: table.record_size,
-            rom_len: rom.len(),
-        })?;
-
-        let mut fields = BTreeMap::new();
-        for f in &table.fields {
-            let val = read_profile_field(rec, f, rom.len(), start)?;
-            fields.insert(f.name.clone(), val);
+        if !self.table_enabled(rom, schema_id) {
+            return Err(AdapterError::UnknownSchema(schema_id.to_owned()));
         }
-
-        if let Some(members) = &table.members {
-            let info = resolve_members(rom, rec, table, members, start)?;
-            for slot in 0..info.size {
-                let entry_off = info
-                    .offset
-                    .checked_add(usize::from(slot).saturating_mul(info.layout.stride))
-                    .ok_or(AdapterError::OutOfBounds {
-                        offset: info.offset,
-                        len: info.layout.stride,
-                        rom_len: rom.len(),
-                    })?;
-                let entry_end =
-                    entry_off
-                        .checked_add(info.layout.stride)
-                        .ok_or(AdapterError::OutOfBounds {
-                            offset: entry_off,
-                            len: info.layout.stride,
-                            rom_len: rom.len(),
-                        })?;
-                let entry = rom
-                    .get(entry_off..entry_end)
-                    .ok_or(AdapterError::OutOfBounds {
-                        offset: entry_off,
-                        len: info.layout.stride,
-                        rom_len: rom.len(),
-                    })?;
-                for mf in &members.fields {
-                    let Some(&rel_off) = info.layout.fields.get(&mf.name) else {
-                        continue;
-                    };
-                    let val = mf.spec().read(entry, rel_off, rom.len(), entry_off)?;
-                    fields.insert(members.field_name(slot, &mf.name), val);
-                }
-            }
-        }
-
-        Ok(EntityRecord {
-            schema_id: schema_id.to_owned(),
-            id: id.clone(),
-            fields,
-        })
+        self.read_entity_unchecked(rom, schema_id, id)
     }
 
     fn locate_fields(
@@ -711,6 +700,9 @@ impl GameAdapter for Gen3Adapter {
     ) -> Result<Vec<FieldLocation>, AdapterError> {
         let mut out = Vec::new();
         for (schema_id, table) in &self.profile.tables.records {
+            if !self.table_enabled(rom, schema_id) {
+                continue;
+            }
             locate_record_fields(rom, schema_id, table, ranges, &mut out)?;
         }
         if let Some(maps) = &self.profile.tables.maps {
@@ -785,14 +777,87 @@ impl Gen3Adapter {
         }
     }
 
-    fn view_with(
+    fn read_entity_unchecked(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: &EntityId,
+    ) -> Result<EntityRecord, AdapterError> {
+        let table = self
+            .profile
+            .tables
+            .records
+            .get(schema_id)
+            .ok_or_else(|| AdapterError::UnknownSchema(schema_id.to_owned()))?;
+        let idx = parse_entity_index(schema_id, id, table.count)?;
+        let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
+        let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
+            offset: start,
+            len: table.record_size,
+            rom_len: rom.len(),
+        })?;
+
+        let mut fields = BTreeMap::new();
+        for f in &table.fields {
+            let val = read_profile_field(rec, f, rom.len(), start)?;
+            fields.insert(f.name.clone(), val);
+        }
+
+        if let Some(members) = &table.members {
+            let info = resolve_members(rom, rec, table, members, start)?;
+            for slot in 0..info.size {
+                let entry_off = info
+                    .offset
+                    .checked_add(usize::from(slot).saturating_mul(info.layout.stride))
+                    .ok_or(AdapterError::OutOfBounds {
+                        offset: info.offset,
+                        len: info.layout.stride,
+                        rom_len: rom.len(),
+                    })?;
+                let entry_end =
+                    entry_off
+                        .checked_add(info.layout.stride)
+                        .ok_or(AdapterError::OutOfBounds {
+                            offset: entry_off,
+                            len: info.layout.stride,
+                            rom_len: rom.len(),
+                        })?;
+                let entry = rom
+                    .get(entry_off..entry_end)
+                    .ok_or(AdapterError::OutOfBounds {
+                        offset: entry_off,
+                        len: info.layout.stride,
+                        rom_len: rom.len(),
+                    })?;
+                for mf in &members.fields {
+                    let Some(&rel_off) = info.layout.fields.get(&mf.name) else {
+                        continue;
+                    };
+                    let val = mf.spec().read(entry, rel_off, rom.len(), entry_off)?;
+                    fields.insert(members.field_name(slot, &mf.name), val);
+                }
+            }
+        }
+
+        Ok(EntityRecord {
+            schema_id: schema_id.to_owned(),
+            id: id.clone(),
+            fields,
+        })
+    }
+
+    fn view_with_unchecked(
         &self,
         rom: &[u8],
         links: &Links<'_>,
         schema_id: &str,
         id: &EntityId,
     ) -> Result<RecordView, AdapterError> {
-        let record = self.read_entity(rom, schema_id, id)?;
+        let record = if schema_id == "maps" || schema_id == "map_events" {
+            self.read_entity(rom, schema_id, id)?
+        } else {
+            self.read_entity_unchecked(rom, schema_id, id)?
+        };
         let table = self.profile.tables.records.get(schema_id);
         let members = table.and_then(|t| t.members.as_ref());
         let limits = if schema_id == "map_events" {
@@ -813,10 +878,11 @@ impl Gen3Adapter {
                 let availability = members.map_or_else(BTreeMap::new, |m| {
                     member_availability(rom, rec, table, m, start)
                 });
-                let derived = links
+                let mut derived = links
                     .derived
                     .as_ref()
                     .map_or_else(Vec::new, |reader| reader.of(rom, rec, start, &record));
+                derived.extend(derive_bitset_divisions(table, &record));
                 (availability, derived)
             }
             None => (BTreeMap::new(), Vec::new()),
@@ -865,6 +931,9 @@ impl Gen3Adapter {
                 field: "*".into(),
                 message: "These records can't be changed".into(),
             });
+        }
+        if !self.table_enabled(rom, &edit.schema_id) {
+            return Err(AdapterError::UnknownSchema(edit.schema_id.clone()));
         }
         let table = self
             .profile
@@ -1261,6 +1330,10 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
         if let Some(derived) = &t.derived {
             validate_derived(tid, t, derived, &profile.name_lists, rom_size)?;
         }
+        validate_bitset_divisions(tid, t)?;
+        if let Some(shape_check) = &t.shape_check {
+            validate_shape_check(tid, t, shape_check, &profile.name_lists, rom_size)?;
+        }
     }
     let area_names = profile
         .tables
@@ -1538,7 +1611,7 @@ pub(crate) fn check_int_bounds(
     })
 }
 
-fn decode_hex(hex: &str) -> Result<Vec<u8>, ProfileLoadError> {
+pub(crate) fn decode_hex(hex: &str) -> Result<Vec<u8>, ProfileLoadError> {
     if !hex.len().is_multiple_of(2) {
         return Err(ProfileLoadError(format!("odd-length hex: {hex}")));
     }
@@ -1587,7 +1660,41 @@ pub(crate) mod tests {
         assert_eq!(adapter.profile().tables.records["trainers"].count, 855);
 
         let schemas = adapter.schemas();
-        assert_eq!(schemas.len(), 3);
+        assert_eq!(schemas.len(), 4);
+        assert!(schemas.iter().any(|s| s.id == "facility_sets"));
+        let facility = schemas
+            .iter()
+            .find(|s| s.id == "facility_sets")
+            .expect("facility_sets schema");
+        assert!(matches!(
+            facility
+                .fields
+                .iter()
+                .find(|f| f.name == "ev_spread")
+                .map(|f| &f.field_type),
+            Some(crate::sdk::FieldType::Bitset {
+                bits,
+                min_selected: Some(1),
+                ..
+            }) if bits.len() == 6
+        ));
+        assert!(matches!(
+            facility
+                .fields
+                .iter()
+                .find(|f| f.name == "moves")
+                .map(|f| &f.field_type),
+            Some(crate::sdk::FieldType::List(spec))
+                if spec.min_len == 1 && spec.max_len == 4 && spec.gapless
+        ));
+        assert_eq!(
+            facility
+                .fields
+                .iter()
+                .find(|f| f.name == "held_item")
+                .and_then(|f| f.display.names.as_deref()),
+            Some("frontier_items")
+        );
         let trainers = schemas
             .iter()
             .find(|s| s.id == "trainers")
@@ -2374,10 +2481,14 @@ pub(crate) mod tests {
         let named: Vec<_> = fields
             .filter_map(|f| Some((f, f.display.names.as_ref()?)))
             .collect();
-        assert_eq!(named.len(), 24);
+        assert_eq!(named.len(), 28);
         for (field, list) in named {
             let list = &adapter.profile().name_lists[list];
-            let in_game = list.table.as_ref().map(|table| table.count);
+            let in_game = list
+                .table
+                .as_ref()
+                .map(|table| table.count)
+                .or_else(|| list.lookup.as_ref().map(|lookup| lookup.count));
             let count = in_game.or(list.labels.as_ref().map(Vec::len));
             let last = count.and_then(|count| i64::try_from(count - 1).ok());
             let max = match &field.field_type {

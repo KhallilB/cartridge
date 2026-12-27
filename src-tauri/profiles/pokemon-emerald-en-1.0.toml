@@ -188,6 +188,45 @@ unchanged = "trainer_pic"
 text = "Still the {name} picture."
 offer = "Use {name}"
 
+# gBattleFrontierMons (src/data/battle_frontier/battle_frontier_mons.h, 882 x 14 bytes)
+[tables.facility_sets]
+label = "Facility sets"
+offset = 0x5D97BC
+record_size = 14
+count = 882
+fields = [
+  { name = "species", label = "Species", short_label = "Species", kind = "u16", offset = 0, length = 2, min = 1, max = 411, names = "species", picture = "species", group = "Set" },
+  { name = "moves", label = "Moves", short_label = "Moves", kind = "list", offset = 2, item_kind = "u16", item_length = 2, min_len = 1, max_len = 4, item_min = 1, item_max = 354, empty_value = 0, gapless = true, names = "moves", group = "Set" },
+  { name = "held_item", label = "Held item", short_label = "Held item", kind = "u8", offset = 10, length = 1, min = 0, max = 62, names = "frontier_items", group = "Set" },
+  { name = "ev_spread", label = "EV spread", short_label = "EV spread", kind = "bitset", offset = 11, length = 1, min_selected = 1, group = "EV spread", flags = [
+    { bit = 0, label = "HP" },
+    { bit = 1, label = "Attack" },
+    { bit = 2, label = "Defense" },
+    { bit = 3, label = "Speed" },
+    { bit = 4, label = "Sp. Attack" },
+    { bit = 5, label = "Sp. Defense" },
+  ] },
+  { name = "nature", label = "Nature", short_label = "Nature", kind = "u8", offset = 12, length = 1, min = 0, max = 24, names = "natures", group = "Set" },
+]
+
+[tables.facility_sets.shape_check]
+check_fields = true
+required_name_lists = ["frontier_items"]
+
+[[tables.facility_sets.bitset_divisions]]
+id = "ev_breakdown"
+label = "EV breakdown"
+field = "ev_spread"
+total = 510
+truncate_u8 = true
+group = "EV spread"
+reason = "The game divides 510 across the selected stats and stores the result in one byte, so 1 stat wraps to 254."
+
+[tables.facility_sets.outcome]
+picture = "species"
+title = ["species"]
+title_field = "species"
+
 [tables.maps]
 label = "Maps"
 area_names = "map_areas"
@@ -264,6 +303,10 @@ table = { offset = 0x5839A0, stride = 44, count = 377, text_len = 14 }
 title_case = true
 zero_name = "None"
 detail = { table = { offset = 0x5839A0, stride = 44, count = 377, label_offset = 26, label_list = "item_pockets", number_offset = 16, number_length = 2 } }
+
+# gBattleFrontierHeldItems (63 x u16 item IDs mapping 0..=62 to gItems)
+[name_lists.frontier_items]
+lookup = { offset = 0x5CECB0, stride = 2, count = 63, id_length = 2, target_list = "items" }
 
 [name_lists.abilities]
 table = { offset = 0x31B6DB, stride = 13, count = 78 }

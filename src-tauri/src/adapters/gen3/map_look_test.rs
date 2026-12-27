@@ -98,6 +98,7 @@ pub(crate) fn ship() -> (Vec<u8>, Gen3Adapter) {
     let looks = ["A", "B", "C", "Diver", "D", "E", "F", "Cook"];
     let looks = NameListConfig {
         table: None,
+        lookup: None,
         labels: Some(looks.map(String::from).to_vec()),
         title_case: false,
         zero_name: None,

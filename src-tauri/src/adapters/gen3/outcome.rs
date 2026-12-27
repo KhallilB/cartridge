@@ -95,7 +95,7 @@ impl<'a> FieldNames<'a> {
         Self(open_links(
             fields,
             |field| field.display.names.as_deref(),
-            |list| NameReader::open(rom, lists.get(list)?).ok(),
+            |list| NameReader::open_in(rom, lists.get(list)?, lists).ok(),
         ))
     }
 

@@ -1,5 +1,7 @@
 pub mod derived;
 pub mod events;
+#[cfg(test)]
+mod facility_test;
 pub(crate) mod field_codec;
 pub(crate) mod locate;
 pub mod map;
@@ -10,3 +12,4 @@ pub mod members;
 pub mod names;
 pub mod outcome;
 pub mod pictures;
+pub mod shape_check;

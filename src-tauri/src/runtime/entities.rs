@@ -390,7 +390,7 @@ pub fn register_entity_commands(
                     project_id: r.project_id,
                     rev: game.rev,
                     profile_id: game.profile_id,
-                    schemas: game.adapter.schemas().to_vec(),
+                    schemas: game.adapter.schemas_for_rom(&game.rom),
                 })
             }
         },

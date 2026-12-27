@@ -345,8 +345,37 @@ describe("A suggestion that is replaced while you review it", () => {
     await isAt("4,4");
     document.documentElement.dataset.motion = "full";
     frames = [];
-    await replace(older, ["lower:1", { x: 8 }]);
-    await waitFor(() => expect(outlined()).toEqual(["8,4"]), { timeout: 3000 });
+    const waiting = new Map<number, FrameRequestCallback>();
+    let rafId = 0;
+    let now = performance.now();
+    const perfNow = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const raf = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((cb) => {
+      waiting.set(++rafId, cb);
+      return rafId;
+    });
+    const cancel = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => {
+      waiting.delete(id);
+    });
+    const step = () =>
+      act(() => {
+        const due = [...waiting.values()];
+        waiting.clear();
+        now += 16;
+        for (const run of due) run(now);
+      });
+    try {
+      await replace(older, ["lower:1", { x: 8 }]);
+      // Drive 16ms frames deterministically so slow CI hosts cannot skip spring steps.
+      for (let i = 0; i < 180 && outlined().join() !== "8,4"; i++) {
+        if (waiting.size === 0) await rest(10);
+        else step();
+      }
+    } finally {
+      perfNow.mockRestore();
+      raf.mockRestore();
+      cancel.mockRestore();
+    }
+    expect(outlined()).toEqual(["8,4"]);
     const reached = [...new Set(frames.flatMap(outlined))].map((at) => Number(at.split(",")[0]));
     // From the one square to the other, and only there while the newer one isn't under review yet.
     expect(reached.filter((x) => x > 4.2 && x < 7.8).length).toBeGreaterThan(2);

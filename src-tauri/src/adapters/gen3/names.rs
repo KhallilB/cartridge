@@ -219,6 +219,12 @@ fn validate_name_detail(
                     "name list '{id}' detail table is empty or exceeds rom_size {rom_size}"
                 )));
             }
+            if dt.count != entry_count {
+                return Err(ProfileLoadError(format!(
+                    "name list '{id}' detail table count {} does not match {entry_count}",
+                    dt.count
+                )));
+            }
             if dt.label_offset.is_none() && dt.number_offset.is_none() {
                 return Err(ProfileLoadError(format!(
                     "name list '{id}' detail table needs label_offset or number_offset"
@@ -918,7 +924,7 @@ detail = {{ labels = ["Neutral", "+Guard, -Power"] }}
         assert_eq!(shown(&degraded_items), ["None", "Salve", "Seed"]);
         assert!(degraded_items.iter().all(|e| e.detail.is_none()));
 
-        // Profile validation rejects invalid text_len, self-referential label_list, and mismatched detail labels.
+        // Profile validation rejects invalid text_len, self-referential label_list, and mismatched detail counts.
         assert!(Gen3Adapter::from_toml(&toml.replace("text_len = 14", "text_len = 45")).is_err());
         assert!(Gen3Adapter::from_toml(
             &toml.replace("label_list = \"types\"", "label_list = \"moves\"")
@@ -929,5 +935,17 @@ detail = {{ labels = ["Neutral", "+Guard, -Power"] }}
             "detail = { labels = [\"Neutral\"] }"
         ))
         .is_err());
+        for bad_count in [3usize, 5usize] {
+            let err = Gen3Adapter::from_toml(&toml.replace(
+                "offset = 0x0300, stride = 12, count = 4",
+                &format!("offset = 0x0300, stride = 12, count = {bad_count}"),
+            ))
+            .err()
+            .expect("mismatched detail.table.count must fail closed");
+            assert!(
+                err.to_string().contains("detail table count"),
+                "unexpected error for count {bad_count}: {err}"
+            );
+        }
     }
 }

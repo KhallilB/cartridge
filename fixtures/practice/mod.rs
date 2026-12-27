@@ -234,9 +234,12 @@ pub fn build_practice_game_with_map() -> (Vec<u8>, Gen3Adapter) {
                 stride: 8,
                 count: 1,
                 pointer_at: Some(4),
+                text_len: None,
             }),
             labels: None,
             title_case: true,
+            zero_name: None,
+            detail: None,
         },
     );
     profile.tables.maps = Some(MapTableConfig {

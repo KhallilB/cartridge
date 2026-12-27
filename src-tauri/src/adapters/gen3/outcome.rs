@@ -720,8 +720,7 @@ mod tests {
     fn gen3_unusual_custom_move_emits_non_blocking_outcome_note_while_gap_or_zero_moves_refused() {
         let (mut rom, adapter) = crate::adapters::gen3::derived::tests::derived_practice_fixture();
 
-        // Trainer 2 (flags=3, custom moves + item, party at 0x0900): species 1 (FOXPUP) learns moves 1..=6.
-        // Change species to 2 (CRAB), whose learnset only contains moves 3 (Pebble) and 5 (Shield).
+        // Switch trainer 2 (flags=3, party 0x0900) to species 2 (CRAB, learns moves 3 and 5).
         rom[0x0900 + 4..0x0900 + 6].copy_from_slice(&2u16.to_le_bytes());
         rom[0x0900 + 8..0x0900 + 10].copy_from_slice(&3u16.to_le_bytes());
         rom[0x0900 + 10..0x0900 + 12].copy_from_slice(&0u16.to_le_bytes());

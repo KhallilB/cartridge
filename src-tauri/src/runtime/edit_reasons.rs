@@ -1044,8 +1044,7 @@ mod tests {
             );
         }
 
-        // P1-1 & P3-2: trailing empty_value slots cannot bypass min_len (gapless=false and gapless=true without item_min),
-        // and what_to_send emits distinct sample entries when unique && min_len >= 2.
+        // Trailing empty_value slots cannot satisfy min_len, and unique lists emit distinct samples.
         let extra_schema = EntitySchema {
             id: "lists".into(),
             label: "Lists".into(),

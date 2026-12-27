@@ -571,7 +571,7 @@ pub(crate) fn member_limits(
     rec_start: usize,
     record: &EntityRecord,
     free_space: &[FreeSpaceRange],
-    base_rom: Option<&[u8]>,
+    session: Option<&AllocationSession<'_>>,
 ) -> BTreeMap<String, FieldLimit> {
     let Some(&FieldValue::U8(size)) = record.fields.get(&members.size_field) else {
         return BTreeMap::new();
@@ -599,7 +599,7 @@ pub(crate) fn member_limits(
         return BTreeMap::from([(members.size_field.clone(), limit)]);
     }
     let min = Some(i64::from(size.min(members.min_count)));
-    let Some(base) = base_rom else {
+    let Some(session) = session else {
         let limit = FieldLimit {
             min,
             max: Some(i64::from(size)),
@@ -615,7 +615,6 @@ pub(crate) fn member_limits(
         };
         return BTreeMap::from([(members.size_field.clone(), limit)]);
     };
-    let session = AllocationSession::new(base, rom, free_space);
     let mut max_fit = size;
     for candidate in (size.saturating_add(1))..=members.max_count {
         let fits = usize::from(candidate)

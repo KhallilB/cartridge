@@ -28,7 +28,7 @@ use crate::adapters::gen3::map_people::{
 };
 use crate::adapters::gen3::members::{
     build_member_fields, build_member_schema, count_member_ptrs, member_availability,
-    parse_member_field_name, resolve_members, validate_members, MembersConfig,
+    parse_member_field_name, resolve_members, validate_members, MembersConfig, ResolvedMembers,
 };
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
@@ -392,17 +392,28 @@ impl Gen3Adapter {
                 return Err(self.unreadable());
             }
         }
-        let mut free_space_ledger = Vec::new();
+        let mut in_place_ptr_counts: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut collected = Vec::with_capacity(self.profile.tables.records.len());
         for (table_id, table) in &self.profile.tables.records {
-            verify_table_integrity(
-                rom,
-                base_rom,
-                table_id,
-                table,
-                &self.profile.free_space,
-                &mut free_space_ledger,
-            )
-            .map_err(|_| self.unreadable())?;
+            let pairs =
+                collect_table_integrity(rom, base_rom, table_id, table, &mut in_place_ptr_counts)
+                    .map_err(|_| self.unreadable())?;
+            collected.push((table_id.as_str(), table, pairs));
+        }
+        if let Some(base) = base_rom {
+            let mut free_space_ledger = Vec::new();
+            for (table_id, table, pairs) in collected {
+                verify_table_integrity(
+                    base,
+                    table_id,
+                    table,
+                    pairs,
+                    &self.profile.free_space,
+                    &in_place_ptr_counts,
+                    &mut free_space_ledger,
+                )
+                .map_err(|_| self.unreadable())?;
+            }
         }
         if let Some(ref maps) = self.profile.tables.maps {
             verify_map_groups(rom, base_rom, maps).map_err(|_| self.unreadable())?;
@@ -784,8 +795,7 @@ impl GameAdapter for Gen3Adapter {
     ) -> Result<Vec<BytePatch>, AdapterError> {
         self.verify_rom_bytes(rom, base)
             .map_err(AdapterError::DowngradedToLayer1)?;
-        let mut session =
-            base.map(|prov| AllocationSession::new(prov.rom, rom, &self.profile.free_space));
+        let mut session = base.map(|prov| self.seeded_session(prov.rom, rom));
         let ptr_counts = self.member_ptr_counts(rom);
         self.stage_on_verified_rom(rom, edit, session.as_mut(), &ptr_counts)
     }
@@ -798,8 +808,7 @@ impl GameAdapter for Gen3Adapter {
     ) -> Result<Vec<Result<Vec<BytePatch>, AdapterError>>, AdapterError> {
         self.verify_rom_bytes(rom, base)
             .map_err(AdapterError::DowngradedToLayer1)?;
-        let mut session =
-            base.map(|prov| AllocationSession::new(prov.rom, rom, &self.profile.free_space));
+        let mut session = base.map(|prov| self.seeded_session(prov.rom, rom));
         let ptr_counts = self.member_ptr_counts(rom);
         let mut results = Vec::with_capacity(edits.len());
         for edit in edits {
@@ -818,11 +827,52 @@ struct Links<'a> {
     /// Only for the records that those people link to.
     fighters: Option<Fighters>,
     derived: Option<DerivedReader<'a>>,
-    base_rom: Option<&'a [u8]>,
+    alloc_session: Option<AllocationSession<'a>>,
     ptr_counts: BTreeMap<u32, usize>,
 }
 
 impl Gen3Adapter {
+    fn live_repointed_spans(&self, base_rom: &[u8], rom: &[u8]) -> Vec<Range<usize>> {
+        let mut spans = Vec::new();
+        for (schema_id, table) in &self.profile.tables.records {
+            let Some(members) = table.members.as_ref() else {
+                continue;
+            };
+            for idx in 0..table.count {
+                let Ok((start, end)) = record_span(rom.len(), table, schema_id, idx) else {
+                    continue;
+                };
+                let (Some(rec), Some(base_rec)) = (rom.get(start..end), base_rom.get(start..end))
+                else {
+                    continue;
+                };
+                let (Ok(current), Ok(orig)) = (
+                    resolve_members(rom, rec, table, members, start),
+                    resolve_members(base_rom, base_rec, table, members, start),
+                ) else {
+                    continue;
+                };
+                if current.size > 0 && current.ptr != orig.ptr {
+                    if let Some(span_end) = usize::from(current.size)
+                        .checked_mul(current.layout.stride)
+                        .and_then(|bytes| current.offset.checked_add(bytes))
+                    {
+                        spans.push(current.offset..span_end);
+                    }
+                }
+            }
+        }
+        spans
+    }
+
+    fn seeded_session<'a>(&'a self, base_rom: &'a [u8], rom: &'a [u8]) -> AllocationSession<'a> {
+        let mut session = AllocationSession::new(base_rom, rom, &self.profile.free_space);
+        for span in self.live_repointed_spans(base_rom, rom) {
+            session.reserve_span(span);
+        }
+        session
+    }
+
     fn member_ptr_counts(&self, rom: &[u8]) -> BTreeMap<u32, usize> {
         let mut counts = BTreeMap::new();
         for (schema_id, table) in &self.profile.tables.records {
@@ -864,13 +914,18 @@ impl Gen3Adapter {
         } else {
             BTreeMap::new()
         };
+        let alloc_session = if has_members {
+            base.map(|b| self.seeded_session(b.rom, rom))
+        } else {
+            None
+        };
         Links {
             names: FieldNames::open(rom, &self.profile.name_lists, fields),
             pictures: FieldPictures::open(rom, &self.profile.picture_sets, fields),
             people: is_people.then(|| self.map_people(rom)).flatten(),
             fighters: self.fighters(rom, schema_id),
             derived,
-            base_rom: base.map(|b| b.rom),
+            alloc_session,
             ptr_counts,
         }
     }
@@ -909,7 +964,7 @@ impl Gen3Adapter {
                     start,
                     &record,
                     &self.profile.free_space,
-                    links.base_rom,
+                    links.alloc_session.as_ref(),
                 )
             });
             let availability = members.map_or_else(BTreeMap::new, |m| {
@@ -920,7 +975,7 @@ impl Gen3Adapter {
                     m,
                     start,
                     &self.profile.free_space,
-                    links.base_rom,
+                    links.alloc_session.as_ref(),
                     &links.ptr_counts,
                 )
             });
@@ -1016,7 +1071,7 @@ impl Gen3Adapter {
             .as_ref()
             .zip(parsed_order.as_ref())
             .is_some_and(|((_, info), ord)| ord.is_changing(info.size));
-        let rewrite_members = is_upgrading || is_reordering;
+        let mut rewrite_members = is_upgrading || is_reordering;
         if let Some(ord) = &parsed_order {
             effective_member_size = ord.new_size();
         }
@@ -1069,6 +1124,14 @@ impl Gen3Adapter {
                     });
                 }
                 effective_member_size = new_size;
+                let ptr_is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
+                let has_member_edits = edit
+                    .changes
+                    .keys()
+                    .any(|k| parse_member_field_name(members, k).is_some());
+                if has_free_space && ptr_is_shared && new_size < info.size && has_member_edits {
+                    rewrite_members = true;
+                }
             }
         }
 
@@ -1249,7 +1312,7 @@ impl Gen3Adapter {
                     .filter(|o| o.is_changing(orig.size))
                     .map(|o| o.field.as_str())
                     .or(up.blamed_field)
-                    .unwrap_or(members.flags_field.as_str());
+                    .unwrap_or(members.size_field.as_str());
                 let ptr_is_shared = ptr_counts.get(&orig.ptr).copied().unwrap_or(0) > 1;
                 finalize_member_buffer(
                     rom,
@@ -1643,14 +1706,13 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
     schemas
 }
 
-fn verify_table_integrity(
+fn collect_table_integrity<'a>(
     rom: &[u8],
     base_rom: Option<&[u8]>,
     table_id: &str,
-    table: &TableDescriptor,
-    free_space: &[FreeSpaceRange],
-    free_space_ledger: &mut Vec<Range<usize>>,
-) -> Result<(), String> {
+    table: &'a TableDescriptor,
+    in_place_ptr_counts: &mut BTreeMap<u32, usize>,
+) -> Result<Vec<(usize, ResolvedMembers<'a>, ResolvedMembers<'a>)>, String> {
     let table_end = table
         .record_size
         .checked_mul(table.count)
@@ -1660,10 +1722,9 @@ fn verify_table_integrity(
         return Err(format!("table '{table_id}' exceeds ROM size"));
     }
     let Some(members) = table.members.as_ref() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let mut pairs = Vec::with_capacity(if base_rom.is_some() { table.count } else { 0 });
-    let mut in_place_ptr_counts: BTreeMap<u32, usize> = BTreeMap::new();
     for idx in 0..table.count {
         let start = idx
             .checked_mul(table.record_size)
@@ -1689,7 +1750,19 @@ fn verify_table_integrity(
             pairs.push((idx, current, orig));
         }
     }
-    let Some(base) = base_rom else {
+    Ok(pairs)
+}
+
+fn verify_table_integrity(
+    base: &[u8],
+    table_id: &str,
+    table: &TableDescriptor,
+    pairs: Vec<(usize, ResolvedMembers<'_>, ResolvedMembers<'_>)>,
+    free_space: &[FreeSpaceRange],
+    in_place_ptr_counts: &BTreeMap<u32, usize>,
+    free_space_ledger: &mut Vec<Range<usize>>,
+) -> Result<(), String> {
+    let Some(members) = table.members.as_ref() else {
         return Ok(());
     };
     for (idx, current, orig) in pairs {
@@ -4968,6 +5041,44 @@ names = "skills"
         let mut in_place_grow = base.clone();
         in_place_grow[t1] = 1;
         assert_downgraded(&adapter, &in_place_grow, prov, "in-place byte growth");
+
+        // 12) Cross-table shared rev-0 pointer flag divergence in place.
+        let mut cross_base = base.clone();
+        let t1_rec = cross_base[t1..t1 + 40].to_vec();
+        cross_base[0x0600..0x0628].copy_from_slice(&t1_rec);
+        let cross_sha = sha256_hex(&cross_base);
+        let mut cross_profile = adapter.profile().clone();
+        cross_profile.base_sha256 = cross_sha.clone();
+        let mut rivals_table = cross_profile.tables.records["trainers"].clone();
+        rivals_table.offset = 0x0600;
+        rivals_table.count = 1;
+        cross_profile
+            .tables
+            .records
+            .insert("rivals".into(), rivals_table);
+        let cross_adapter = Gen3Adapter::from_profile(cross_profile).expect("cross-table adapter");
+        let cross_prov = BaseProvenance {
+            sha256: &cross_sha,
+            rom: &cross_base,
+        };
+        assert!(matches!(
+            cross_adapter.match_rom_with_base(
+                &GbaPlatformAdapter::new()
+                    .probe_header(&cross_base)
+                    .expect("hdr"),
+                &cross_base,
+                Some(cross_prov),
+            ),
+            ProfileMatch::Matched { .. }
+        ));
+        let mut cross_mut = cross_base.clone();
+        cross_mut[t1] = 2;
+        assert_downgraded(
+            &cross_adapter,
+            &cross_mut,
+            cross_prov,
+            "cross-table shared rev-0 pointer flag divergence",
+        );
     }
 
     #[test]

@@ -560,6 +560,25 @@ impl<'a> AllocationSession<'a> {
         Ok(slot.offset)
     }
 
+    /// Reserves an already-live span so future allocations cannot overlap or erode its guard margin.
+    pub fn reserve_span(&mut self, span: Range<usize>) {
+        if span.start >= span.end {
+            return;
+        }
+        let guarded = self
+            .ranges
+            .iter()
+            .find(|r| span.start >= r.start && span.end <= r.end)
+            .map_or_else(
+                || span.clone(),
+                |r| {
+                    span.start.saturating_sub(r.guard_bytes).max(r.start)
+                        ..span.end.saturating_add(r.guard_bytes).min(r.end)
+                },
+            );
+        self.record_allocation(span, guarded);
+    }
+
     fn record_allocation(&mut self, span: Range<usize>, guarded: Range<usize>) {
         let pos = self
             .allocations

@@ -2520,4 +2520,157 @@ pub(crate) mod tests {
             "unexpected error: {err}"
         );
     }
+
+    #[test]
+    fn consecutive_repoints_reserve_live_spans_when_trailing_bytes_match_fill_byte() {
+        for guard_bytes in [0usize, 16usize] {
+            let fs = vec![FreeSpaceRange {
+                start: FREE_START,
+                end: FREE_END,
+                fill_byte: 0x00,
+                guard_bytes,
+            }];
+            let (mut rom, _sha, base_adapter) = upgrade_fixture(fs);
+            rom[FREE_START..FREE_END].fill(0x00);
+            let sha = crate::persistence::blobs::sha256_hex(&rom);
+            let mut profile = base_adapter.profile().clone();
+            profile.base_sha256 = sha.clone();
+            let adapter = Gen3Adapter::from_profile(profile).expect("adapter");
+            let base = base_prov(&rom, &sha);
+
+            // Rev 1: repoint trainer 1 with trailing 0x00 move padding (stride 16 * 2 = 32 bytes).
+            let edit1 = StagedEdit {
+                schema_id: "trainers".into(),
+                id: EntityId::from("1"),
+                changes: BTreeMap::from([
+                    ("party_has_moves".into(), FieldValue::Bool(true)),
+                    (
+                        "party_1_moves".into(),
+                        FieldValue::List(vec![FieldValue::U16(1)]),
+                    ),
+                ]),
+            };
+            let p1 = adapter
+                .stage_edit_with_base(&rom, &edit1, Some(base))
+                .expect("rev 1 repoint");
+            let rom1 = apply_patches(&rom, &p1);
+            let t1_after1 = adapter
+                .read_entity(&rom1, "trainers", &EntityId::from("1"))
+                .expect("read t1 after rev1");
+            let Some(&FieldValue::Pointer(ptr1)) = t1_after1.fields.get("party_ptr") else {
+                panic!("expected t1 pointer");
+            };
+            let off1 = (ptr1 - GBA_ROM_BASE_ADDR) as usize;
+
+            // Rev 2: repoint trainer 4; must not overlap t1's 32-byte span or violate guard_bytes.
+            let edit2 = StagedEdit {
+                schema_id: "trainers".into(),
+                id: EntityId::from("4"),
+                changes: BTreeMap::from([("party_has_moves".into(), FieldValue::Bool(true))]),
+            };
+            let p2 = adapter
+                .stage_edit_with_base(&rom1, &edit2, Some(base))
+                .expect("rev 2 repoint");
+            let rom2 = apply_patches(&rom1, &p2);
+            let t4_after2 = adapter
+                .read_entity(&rom2, "trainers", &EntityId::from("4"))
+                .expect("read t4 after rev2");
+            let Some(&FieldValue::Pointer(ptr4)) = t4_after2.fields.get("party_ptr") else {
+                panic!("expected t4 pointer");
+            };
+            let off4 = (ptr4 - GBA_ROM_BASE_ADDR) as usize;
+            assert!(
+                off4 >= off1 + 32 + guard_bytes,
+                "guard_bytes={guard_bytes}: rev2 offset 0x{off4:X} violated rev1 span 0x{off1:X}..0x{:X}",
+                off1 + 32
+            );
+            let header = GbaPlatformAdapter::new()
+                .probe_header(&rom2)
+                .expect("probe");
+            assert!(matches!(
+                adapter.match_rom_with_base(&header, &rom2, Some(base)),
+                crate::sdk::ProfileMatch::Matched { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn shared_pointer_direct_size_shrink_with_member_edit_copies_on_move() {
+        let (mut rom, _sha, base_adapter) = upgrade_fixture(default_free_space());
+        let shared_ptr = GBA_ROM_BASE_ADDR + 0x0800;
+        let t4_off = 0x0400 + 4 * 40;
+        rom[t4_off] = 0;
+        rom[t4_off + 32] = 2;
+        rom[t4_off + 36..t4_off + 40].copy_from_slice(&shared_ptr.to_le_bytes());
+        rom[0xBD] = compute_header_checksum(&rom);
+        let sha = crate::persistence::blobs::sha256_hex(&rom);
+        let mut profile = base_adapter.profile().clone();
+        profile.base_sha256 = sha.clone();
+        let adapter = Gen3Adapter::from_profile(profile).expect("adapter");
+        let base = base_prov(&rom, &sha);
+        let orig_shared_bytes = rom[0x0800..0x0810].to_vec();
+
+        let before = adapter
+            .read_entity(&rom, "trainers", &EntityId::from("1"))
+            .expect("before");
+        let edit = StagedEdit {
+            schema_id: "trainers".into(),
+            id: EntityId::from("1"),
+            changes: BTreeMap::from([
+                ("party_size".into(), FieldValue::U8(1)),
+                ("party_0_lvl".into(), FieldValue::U8(99)),
+            ]),
+        };
+        let patches = adapter
+            .stage_edit_with_base(&rom, &edit, Some(base))
+            .expect("stage shared shrink + member edit");
+        let after_rom = apply_patches(&rom, &patches);
+
+        // Shared rev-0 buffer and peer trainer 4 remain untouched.
+        assert_eq!(&after_rom[0x0800..0x0810], orig_shared_bytes.as_slice());
+        let peer = adapter
+            .read_entity(&after_rom, "trainers", &EntityId::from("4"))
+            .expect("peer");
+        assert_eq!(peer.fields.get("party_0_lvl"), Some(&FieldValue::U8(15)));
+
+        let after = adapter
+            .read_entity(&after_rom, "trainers", &EntityId::from("1"))
+            .expect("after");
+        assert_eq!(after.fields.get("party_size"), Some(&FieldValue::U8(1)));
+        assert_eq!(after.fields.get("party_0_lvl"), Some(&FieldValue::U8(99)));
+        assert_ne!(
+            after.fields.get("party_ptr"),
+            Some(&FieldValue::Pointer(shared_ptr))
+        );
+        let notes = adapter.notes(&after_rom, &before, &after);
+        assert!(
+            notes.iter().any(|n| n.text.contains("free space")),
+            "expected shared-pointer repoint note, got {notes:?}"
+        );
+    }
+
+    #[test]
+    fn profile_rejects_writable_member_ptr_or_flags_field() {
+        let (_rom, _sha, base_adapter) = upgrade_fixture(default_free_space());
+        for field_name in ["party_ptr", "party_flags"] {
+            let mut profile = base_adapter.profile().clone();
+            let field = profile
+                .tables
+                .records
+                .get_mut("trainers")
+                .expect("trainers")
+                .fields
+                .iter_mut()
+                .find(|f| f.name == field_name)
+                .expect("control field");
+            field.readonly = false;
+            let err = Gen3Adapter::from_profile(profile)
+                .err()
+                .unwrap_or_else(|| panic!("writable {field_name} must be rejected"));
+            assert!(
+                err.0.contains("readonly"),
+                "unexpected error for {field_name}: {err}"
+            );
+        }
+    }
 }

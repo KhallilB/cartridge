@@ -281,6 +281,12 @@ pub(crate) fn validate_members(
             "table '{tid}' members references missing/mismatched control fields"
         )));
     }
+    let is_readonly = |name: &str| table.fields.iter().any(|f| f.name == name && f.readonly);
+    if !is_readonly(&members.ptr_field) || !is_readonly(&members.flags_field) {
+        return Err(ProfileLoadError(format!(
+            "table '{tid}' members ptr_field and flags_field must be readonly"
+        )));
+    }
     if members.min_count == 0 || members.max_count == 0 || members.min_count > members.max_count {
         return Err(ProfileLoadError(format!(
             "table '{tid}' invalid member count bounds"
@@ -787,7 +793,7 @@ pub(crate) fn member_availability(
     members: &MembersConfig,
     rec_start: usize,
     free_space: &[FreeSpaceRange],
-    base_rom: Option<&[u8]>,
+    session: Option<&AllocationSession<'_>>,
     ptr_counts: &BTreeMap<u32, usize>,
 ) -> BTreeMap<String, FieldAvailability> {
     let Ok(info) = resolve_members(rom, rec, table, members, rec_start) else {
@@ -797,7 +803,6 @@ pub(crate) fn member_availability(
         return BTreeMap::new();
     }
     let is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
-    let session = base_rom.map(|base| AllocationSession::new(base, rom, free_space));
     let mut out = BTreeMap::new();
     for slot in 0..info.size {
         for mf in &members.fields {

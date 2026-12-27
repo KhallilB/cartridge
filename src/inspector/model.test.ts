@@ -4,7 +4,9 @@ import {
   type EntityRecord,
   buildChangedFields,
   buildEntityProposePayload,
+  cleanMemberEditsOnOrderChange,
   createDraft,
+  dependentFieldsToClear,
   fieldValuesEqual,
   parseEntityGetResponse,
   parseRecordDetail,
@@ -498,6 +500,410 @@ describe("inspector model", () => {
     if (detail.ok) {
       expect(detail.value.availability?.gear?.state).toBe("can_be_stored");
       expect(detail.value.derived?.[0]?.value).toBe("Steady");
+    }
+  });
+
+  it("validates member order_field bounds, duplicates, out-of-range slots, and count conflicts", () => {
+    const u8List = (...nums: number[]) => ({
+      kind: "list" as const,
+      value: nums.map((value) => ({ kind: "u8" as const, value })),
+    });
+    const crewSchema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        count_field: "crew_size",
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_size",
+          label: "Crew size",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 4, readonly: false },
+        },
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+        },
+      ],
+    };
+    const baseRecord: EntityRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        crew_size: { kind: "u8", value: 2 },
+        crew_order: u8List(0, 1),
+      },
+    };
+    const withOrder = (nums: number[]) =>
+      updateDraftField(createDraft(baseRecord), "crew_order", u8List(...nums));
+
+    // Valid reorder, shrink to min_count, and add with multiple 255 sentinels.
+    expect(validateDraft(crewSchema, withOrder([1, 0]))).toEqual({});
+    expect(validateDraft(crewSchema, withOrder([1]))).toEqual({});
+    expect(validateDraft(crewSchema, withOrder([0, 1, 255, 255]))).toEqual({});
+
+    // Below min_count and above max_count refused.
+    expect(validateDraft(crewSchema, withOrder([])).crew_order).toBeTruthy();
+    expect(validateDraft(crewSchema, withOrder([0, 1, 255, 255, 255])).crew_order).toBeTruthy();
+
+    // Dynamic count_field limit (e.g. full free space) caps growth with plain reason.
+    const fullSpaceLimits = {
+      crew_size: { min: 1, max: 2, reason: "Free space is full" },
+    };
+    const cappedErr = validateDraft(crewSchema, withOrder([0, 1, 255]), fullSpaceLimits).crew_order;
+    expect(cappedErr).toContain("Free space is full");
+
+    // Below min_count uses min_count wording rather than free-space reason when min is not binding.
+    const minTwoSchema: EntitySchema = {
+      ...crewSchema,
+      members: { ...crewSchema.members!, min_count: 2 },
+    };
+    const belowMinErr = validateDraft(minTwoSchema, withOrder([0]), {
+      crew_size: { min: 2, max: 2, reason: "Free space is full" },
+    }).crew_order;
+    expect(belowMinErr).toBe("Needs at least 2 members");
+    expect(belowMinErr).not.toContain("Free space is full");
+
+    // When record countLimit.min is stricter than schema min_count, include its reason.
+    const strictMinErr = validateDraft(crewSchema, withOrder([0]), {
+      crew_size: { min: 2, max: 4, reason: "Scenario requires 2 members" },
+    }).crew_order;
+    expect(strictMinErr).toContain("Needs at least 2 members");
+    expect(strictMinErr).toContain("Scenario requires 2 members");
+
+    // Duplicate existing source slot index refused.
+    expect(validateDraft(crewSchema, withOrder([0, 0])).crew_order).toMatch(/twice|duplicate/i);
+
+    // Out-of-range non-sentinel index (>= baselineCount = 2) refused.
+    expect(validateDraft(crewSchema, withOrder([0, 2])).crew_order).toBeTruthy();
+    expect(validateDraft(crewSchema, withOrder([0, 99])).crew_order).toBeTruthy();
+
+    // Conflicting order_field + count_field edits in one draft refused.
+    const conflicting = updateDraftField(withOrder([0, 1, 255]), "crew_size", {
+      kind: "u8",
+      value: 3,
+    });
+    expect(validateDraft(crewSchema, conflicting).crew_order).toMatch(/count|same time/i);
+
+    // Explicit can_add: false / can_remove: false guard.
+    const lockedGrowSchema: EntitySchema = {
+      ...crewSchema,
+      members: {
+        ...crewSchema.members!,
+        can_add: false,
+        can_remove: false,
+        resize_reason: "Fixed crew size",
+      },
+    };
+    expect(validateDraft(lockedGrowSchema, withOrder([0, 1, 255])).crew_order).toBe(
+      "Fixed crew size",
+    );
+    expect(validateDraft(lockedGrowSchema, withOrder([0])).crew_order).toBe("Fixed crew size");
+
+    // Same-length swap [0, 255] refused when can_add: false OR can_remove: false.
+    const noAddOnly: EntitySchema = {
+      ...crewSchema,
+      members: { ...crewSchema.members!, can_add: false, can_remove: true, can_reorder: true },
+    };
+    const noRemoveOnly: EntitySchema = {
+      ...crewSchema,
+      members: { ...crewSchema.members!, can_add: true, can_remove: false, can_reorder: true },
+    };
+    const noReorderOnly: EntitySchema = {
+      ...crewSchema,
+      members: { ...crewSchema.members!, can_add: true, can_remove: true, can_reorder: false },
+    };
+    const omittedCaps: EntitySchema = {
+      ...crewSchema,
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        count_field: "crew_size",
+        order_field: "crew_order",
+      },
+    };
+    expect(validateDraft(noAddOnly, withOrder([0, 255])).crew_order).toBeTruthy();
+    expect(validateDraft(noRemoveOnly, withOrder([0, 255])).crew_order).toBeTruthy();
+    expect(validateDraft(noReorderOnly, withOrder([1, 0])).crew_order).toMatch(/reorder/i);
+    expect(validateDraft(noReorderOnly, withOrder([0, 1, 255]))).toEqual({});
+    expect(validateDraft(omittedCaps, withOrder([0, 1, 255])).crew_order).toBeTruthy();
+    expect(validateDraft(omittedCaps, withOrder([0])).crew_order).toBeTruthy();
+    expect(validateDraft(omittedCaps, withOrder([1, 0])).crew_order).toBeTruthy();
+
+    // Per-record member_capabilities overrides permissive schema defaults with its resize_reason.
+    const lockedByRecord = {
+      can_add: false,
+      can_remove: false,
+      can_reorder: false,
+      resize_reason: "Shared crew cannot be copied when free space is full",
+    };
+    expect(
+      validateDraft(crewSchema, withOrder([0, 1, 255]), {}, {}, lockedByRecord).crew_order,
+    ).toBe("Shared crew cannot be copied when free space is full");
+    expect(validateDraft(crewSchema, withOrder([0]), {}, {}, lockedByRecord).crew_order).toBe(
+      "Shared crew cannot be copied when free space is full",
+    );
+    expect(validateDraft(crewSchema, withOrder([1, 0]), {}, {}, lockedByRecord).crew_order).toBe(
+      "Shared crew cannot be copied when free space is full",
+    );
+  });
+
+  it("allows editing a CanBeStored field in the same draft once its EnableStorageAction is staged", () => {
+    const schema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      fields: [
+        {
+          name: "has_gear",
+          label: "Has gear",
+          field_type: { kind: "bool" },
+          constraints: { min: null, max: null, readonly: false },
+        },
+        {
+          name: "crew_0_gear",
+          label: "Gear",
+          field_type: { kind: "u8" },
+          constraints: { min: 0, max: 50, readonly: false },
+        },
+      ],
+    };
+    const availability = {
+      crew_0_gear: {
+        state: "can_be_stored" as const,
+        reason: "Layout lacks gear.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Adds a gear slot to every member.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+    };
+    const base: EntityRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: { has_gear: { kind: "bool", value: false } },
+    };
+
+    // Without staging has_gear, editing crew_0_gear is refused and excluded.
+    const blocked = updateDraftField(createDraft(base), "crew_0_gear", { kind: "u8", value: 4 });
+    expect(validateDraft(schema, blocked, {}, availability).crew_0_gear).toBe("Layout lacks gear.");
+    expect(buildChangedFields(schema, blocked, availability)).toEqual({});
+
+    // Once has_gear is staged to true, editing crew_0_gear is valid and included.
+    const enabled = updateDraftField(blocked, "has_gear", { kind: "bool", value: true });
+    expect(validateDraft(schema, enabled, {}, availability)).toEqual({});
+    expect(buildChangedFields(schema, enabled, availability)).toEqual({
+      has_gear: { kind: "bool", value: true },
+      crew_0_gear: { kind: "u8", value: 4 },
+    });
+
+    // Reverting has_gear back to baseline clears dependent crew_0_gear from values and dirtyFields.
+    const reverted = updateDraftField(
+      enabled,
+      "has_gear",
+      { kind: "bool", value: false },
+      availability,
+    );
+    expect(reverted.dirtyFields.size).toBe(0);
+    expect(reverted.values.crew_0_gear).toBeUndefined();
+    expect(validateDraft(schema, reverted, {}, availability)).toEqual({});
+    expect(
+      dependentFieldsToClear(availability, "has_gear", { kind: "bool", value: false }, base.fields),
+    ).toEqual(["crew_0_gear"]);
+  });
+
+  it("clears moved or removed member edits on order_field change while keeping unmoved slots", () => {
+    const u8List = (...nums: number[]) => ({
+      kind: "list" as const,
+      value: nums.map((value) => ({ kind: "u8" as const, value })),
+    });
+    const field = (slot: number) => ({
+      name: `crew_${slot}_lvl`,
+      label: `Member ${slot + 1} level`,
+      field_type: { kind: "u8" as const },
+      constraints: { min: 1, max: 100, readonly: false },
+      display: {
+        short_label: "Level",
+        group: "Crew",
+        member: slot,
+        names: null,
+        picture: null,
+        technical: false,
+      },
+    });
+    const schema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+        },
+        field(0),
+        field(1),
+        field(2),
+      ],
+    };
+    const base: EntityRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        crew_order: u8List(0, 1, 2),
+        crew_0_lvl: { kind: "u8", value: 10 },
+        crew_1_lvl: { kind: "u8", value: 20 },
+        crew_2_lvl: { kind: "u8", value: 30 },
+      },
+    };
+
+    // (a) Edit slot 0 then reorder [1, 0, 2] -> slot 0 & 1 cleared, slot 2 kept.
+    let d = updateDraftField(
+      createDraft(base),
+      "crew_0_lvl",
+      { kind: "u8", value: 99 },
+      {},
+      schema,
+    );
+    d = updateDraftField(d, "crew_2_lvl", { kind: "u8", value: 44 }, {}, schema);
+    d = updateDraftField(d, "crew_order", u8List(1, 0, 2), {}, schema);
+    expect(buildChangedFields(schema, d)).toEqual({
+      crew_order: u8List(1, 0, 2),
+      crew_2_lvl: { kind: "u8", value: 44 },
+    });
+
+    // (b) Edit slot 0 & middle slot 1 then remove middle slot [0, 1, 2] -> [0, 2] -> slot 0 kept, slot 1 & 2 cleared.
+    let b = updateDraftField(
+      createDraft(base),
+      "crew_0_lvl",
+      { kind: "u8", value: 15 },
+      {},
+      schema,
+    );
+    b = updateDraftField(b, "crew_1_lvl", { kind: "u8", value: 88 }, {}, schema);
+    b = updateDraftField(b, "crew_order", u8List(0, 2), {}, schema);
+    expect(buildChangedFields(schema, b)).toEqual({
+      crew_0_lvl: { kind: "u8", value: 15 },
+      crew_order: u8List(0, 2),
+    });
+
+    // (c) Add slot -> edit new slot 2 -> move new slot [0, 1, 255] -> [0, 255, 1] -> new slot edit cleared.
+    const twoBase: EntityRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        crew_order: u8List(0, 1),
+        crew_0_lvl: { kind: "u8", value: 10 },
+        crew_1_lvl: { kind: "u8", value: 20 },
+      },
+    };
+    let c = updateDraftField(createDraft(twoBase), "crew_order", u8List(0, 1, 255), {}, schema);
+    c = updateDraftField(c, "crew_2_lvl", { kind: "u8", value: 77 }, {}, schema);
+    c = updateDraftField(c, "crew_order", u8List(0, 255, 1), {}, schema);
+    expect(c.values.crew_2_lvl).toBeUndefined();
+    expect(buildChangedFields(schema, c)).toEqual({
+      crew_order: u8List(0, 255, 1),
+    });
+
+    // (d) Edit slot 1 -> remove [0] -> re-add [0, 255] -> stale slot 1 edit never resurrects.
+    let r = updateDraftField(
+      createDraft(twoBase),
+      "crew_1_lvl",
+      { kind: "u8", value: 66 },
+      {},
+      schema,
+    );
+    r = updateDraftField(r, "crew_order", u8List(0), {}, schema);
+    r = updateDraftField(r, "crew_order", u8List(0, 255), {}, schema);
+    expect(buildChangedFields(schema, r)).toEqual({
+      crew_order: u8List(0, 255),
+    });
+
+    // Direct helper check on cleanMemberEditsOnOrderChange.
+    expect(
+      cleanMemberEditsOnOrderChange(schema, "crew_order", u8List(0, 1, 2), u8List(0, 2)),
+    ).toEqual(["crew_1_lvl", "crew_2_lvl"]);
+    // Non-order numeric lists (e.g. moves/items) must never clear member edits.
+    expect(
+      cleanMemberEditsOnOrderChange(schema, "crew_0_skills", u8List(1, 2), u8List(3, 4)),
+    ).toEqual([]);
+
+    // Explicit edit to a replacement sentinel slot matching the removed member's baseline stays dirty.
+    let rep = createDraft({
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        crew_order: u8List(0, 1),
+        crew_0_lvl: { kind: "u8", value: 12 },
+        crew_1_lvl: { kind: "u8", value: 18 },
+      },
+    });
+    rep = updateDraftField(rep, "crew_order", u8List(0, 255), {}, schema);
+    rep = updateDraftField(rep, "crew_1_lvl", { kind: "u8", value: 18 }, {}, schema);
+    expect(buildChangedFields(schema, rep)).toEqual({
+      crew_order: u8List(0, 255),
+      crew_1_lvl: { kind: "u8", value: 18 },
+    });
+  });
+
+  it("parses optional member_capabilities in parseRecordDetail", () => {
+    const parsed = parseRecordDetail({
+      record: { schema_id: "squads", id: "0", fields: {} },
+      names: {},
+      limits: {},
+      member_capabilities: {
+        can_add: false,
+        can_remove: false,
+        can_reorder: false,
+        resize_reason: "Not enough free space left in this game file to copy this shared group.",
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.member_capabilities).toEqual({
+        can_add: false,
+        can_remove: false,
+        can_reorder: false,
+        resize_reason: "Not enough free space left in this game file to copy this shared group.",
+      });
     }
   });
 

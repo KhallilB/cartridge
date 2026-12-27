@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use serde::Deserialize;
 
@@ -37,6 +38,25 @@ impl PictureSetConfig {
         match self {
             Self::CompressedTiles(set) => set.count,
             Self::ObjectSprites(set) => set.count,
+        }
+    }
+
+    pub(crate) fn reserved_spans(&self) -> [Option<Range<usize>>; 2] {
+        let span = |start: usize, count: usize, size: usize| {
+            count
+                .checked_mul(size)
+                .and_then(|len| start.checked_add(len))
+                .map(|end| start..end)
+        };
+        match self {
+            Self::CompressedTiles(set) => [
+                span(set.pictures, set.count, ENTRY_SIZE),
+                span(set.palettes, set.count, ENTRY_SIZE),
+            ],
+            Self::ObjectSprites(set) => [
+                span(set.sprites, set.count, ADDRESS_SIZE),
+                span(set.palettes, set.palette_count, ENTRY_SIZE),
+            ],
         }
     }
 }

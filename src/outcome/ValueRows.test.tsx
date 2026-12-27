@@ -388,4 +388,150 @@ describe("ValueRows", () => {
     const undo = screen.getByRole("button", { name: "Put certifications back to Helm" });
     expect(undo).toBeTruthy();
   });
+
+  it("shows Pending and Undo when EnableStorageAction is staged, and hides button when null or read-only", () => {
+    const hasGear: FieldDescriptor = {
+      name: "has_gear",
+      label: "Has gear",
+      field_type: { kind: "bool" },
+      constraints: { min: null, max: null, readonly: false },
+      display: { ...DISPLAY, technical: true },
+    };
+    const gear = u8("gear", "Gear", { short_label: "Gear", group: "Loadout" });
+    const badge = u8("badge", "Badge", { short_label: "Badge", group: "Loadout" });
+    const availability = {
+      gear: {
+        state: "can_be_stored" as const,
+        reason: "This layout does not store gear yet.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Adds a gear slot to every member.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+      badge: {
+        state: "can_be_stored" as const,
+        reason: "Free space is full.",
+        enable_action: null,
+      },
+    };
+    const onChange = show(
+      [KIND, hasGear, gear, badge],
+      { kind: num(1), has_gear: { kind: "bool", value: false } },
+      { availability },
+    );
+
+    // enable_action: null renders NO button, only the matte-stone reason.
+    const badgeRow = document.querySelector('[data-field="badge"]') as HTMLElement;
+    expect(within(badgeRow).getByText("Free space is full.")).toBeTruthy();
+    expect(within(badgeRow).queryByRole("button")).toBeNull();
+
+    // Clicking Enable gear stages has_gear=true, shows Pending + impact + Undo button.
+    const gearRow = document.querySelector('[data-field="gear"]') as HTMLElement;
+    expect(within(gearRow).getByText("Adds a gear slot to every member.")).toBeTruthy();
+    fireEvent.click(within(gearRow).getByRole("button", { name: "Enable gear" }));
+    expect(onChange).toHaveBeenLastCalledWith("has_gear", { kind: "bool", value: true });
+    expect(gearRow.getAttribute("data-staged")).toBe("true");
+    expect(within(gearRow).getByText("Pending")).toBeTruthy();
+
+    // Clicking Undo reverts has_gear back to baseline false.
+    fireEvent.click(within(gearRow).getByRole("button", { name: /Undo/i }));
+    expect(onChange).toHaveBeenLastCalledWith("has_gear", { kind: "bool", value: false });
+    expect(gearRow.hasAttribute("data-staged")).toBe(false);
+    expect(within(gearRow).getByRole("button", { name: "Enable gear" })).toBeTruthy();
+
+    // Read-only (locked without waiting, or saved) renders NO button even when enable_action exists.
+    cleanup();
+    show(
+      [KIND, hasGear, gear],
+      { kind: num(1), has_gear: { kind: "bool", value: false } },
+      { availability: { gear: availability.gear }, locked: true },
+    );
+    const lockedRow = document.querySelector('[data-field="gear"]') as HTMLElement;
+    expect(within(lockedRow).getByText("This layout does not store gear yet.")).toBeTruthy();
+    expect(within(lockedRow).queryByRole("button")).toBeNull();
+  });
+
+  it("shows Undo for non-bool EnableStorageAction even when action.field is absent from base, tags agent source, and uses clean aria-label", () => {
+    const modeField: FieldDescriptor = {
+      name: "layout_mode",
+      label: "Layout mode",
+      field_type: { kind: "u8" },
+      constraints: { min: 0, max: 3, readonly: false },
+      display: { ...DISPLAY, technical: true },
+    };
+    const moves = u8("custom_moves", "Custom moves", { short_label: "Moves", group: "Loadout" });
+    const gear = u8("gear", "Gear", { short_label: "Gear", group: "Loadout" });
+    const availability = {
+      custom_moves: {
+        state: "can_be_stored" as const,
+        reason: "Layout does not store custom moves.",
+        enable_action: {
+          label: "Store custom moves",
+          impact: "Upgrades layout to mode 2.",
+          field: "layout_mode",
+          value: { kind: "u8" as const, value: 2 },
+        },
+      },
+      gear: {
+        state: "can_be_stored" as const,
+        reason: "No gear slot.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Adds gear slot.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+    };
+    const hasGear: FieldDescriptor = {
+      name: "has_gear",
+      label: "Has gear",
+      field_type: { kind: "bool" },
+      constraints: { min: null, max: null, readonly: false },
+      display: { ...DISPLAY, technical: true },
+    };
+
+    // Case 1: AvailabilityRow with non-bool EnableStorageAction missing from base, source="agent".
+    show(
+      [KIND, modeField, hasGear, moves, gear],
+      { kind: num(1), has_gear: { kind: "bool", value: false } },
+      {
+        availability,
+        source: "agent",
+        values: {
+          kind: num(1),
+          has_gear: { kind: "bool", value: false },
+          layout_mode: { kind: "u8", value: 2 },
+        },
+      },
+    );
+    const movesRow = document.querySelector('[data-field="custom_moves"]') as HTMLElement;
+    expect(movesRow.getAttribute("data-staged")).toBe("true");
+    const pendingBadge = within(movesRow).getByText("Pending");
+    expect(pendingBadge.getAttribute("data-source")).toBe("agent");
+    const undoMoves = within(movesRow).getByRole("button", { name: "Cancel custom moves" });
+    expect(undoMoves).toBeTruthy();
+
+    // Case 2: Resolved storage upgrade banner with non-bool action.field absent from base, source="agent".
+    cleanup();
+    show(
+      [KIND, modeField, moves],
+      { kind: num(1) },
+      {
+        beforeAvailability: { custom_moves: availability.custom_moves },
+        availability: {},
+        source: "agent",
+        values: {
+          kind: num(1),
+          layout_mode: { kind: "u8", value: 2 },
+          custom_moves: num(10),
+        },
+      },
+    );
+    const bannerPending = screen.getByText("Pending");
+    expect(bannerPending.getAttribute("data-source")).toBe("agent");
+    expect(screen.getByRole("button", { name: "Cancel custom moves" })).toBeTruthy();
+  });
 });

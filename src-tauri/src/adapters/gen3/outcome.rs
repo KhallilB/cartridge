@@ -2,11 +2,14 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::adapters::gba_platform::{AllocationSession, FreeSpaceRange, DEFAULT_FREE_SPACE_ALIGN};
 use crate::adapters::gen3::derived::LearnsetsReader;
-use crate::adapters::gen3::members::MembersConfig;
+use crate::adapters::gen3::members::{resolve_members, MembersConfig};
 use crate::adapters::gen3::names::{NameListConfig, NameReader};
 use crate::adapters::gen3::pictures::{PictureReader, PictureSetConfig};
-use crate::adapters::gen3_engine::{find_field, ProfileLoadError, TableDescriptor};
+use crate::adapters::gen3_engine::{
+    find_field, read_profile_field, record_span, ProfileLoadError, TableDescriptor,
+};
 use crate::sdk::{
     EntityId, EntityRecord, FieldDescriptor, FieldLimit, FieldOffer, FieldValue, Outcome,
     OutcomeNote, OutcomePart, OutcomePicture, OutcomePiece,
@@ -287,12 +290,15 @@ fn members(
 }
 
 /// `in_use` and `learnsets` are computed lazily only when a note needs them.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn notes<'r>(
     rom: &[u8],
+    schema_id: &str,
     table: &TableDescriptor,
     lists: &BTreeMap<String, NameListConfig>,
     before: &EntityRecord,
     after: &EntityRecord,
+    changes: &[(&EntityRecord, &EntityRecord)],
     in_use: impl Fn() -> &'r [EntityRecord],
     learnsets: impl Fn() -> Option<&'r LearnsetsReader<'r>>,
 ) -> Vec<OutcomeNote> {
@@ -329,7 +335,102 @@ pub(crate) fn notes<'r>(
     };
     let mut out: Vec<OutcomeNote> = table.notes.iter().filter_map(note).collect();
     unusual_move_notes(rom, table, lists, before, after, learnsets, &mut out);
+    shared_pointer_repoint_notes(rom, schema_id, table, before, after, changes, &mut out);
     out
+}
+
+/// Warns before saving when repointing copies a shared member buffer for only the edited record.
+fn shared_pointer_repoint_notes(
+    rom: &[u8],
+    schema_id: &str,
+    table: &TableDescriptor,
+    before: &EntityRecord,
+    after: &EntityRecord,
+    changes: &[(&EntityRecord, &EntityRecord)],
+    out: &mut Vec<OutcomeNote>,
+) {
+    let Some(members) = table.members.as_ref() else {
+        return;
+    };
+    let (Some(&FieldValue::Pointer(orig_ptr)), Some(&FieldValue::Pointer(new_ptr))) = (
+        before.fields.get(&members.ptr_field),
+        after.fields.get(&members.ptr_field),
+    ) else {
+        return;
+    };
+    if orig_ptr == 0 || new_ptr == orig_ptr {
+        return;
+    }
+    let (Ok(ptr_f), Ok(size_f)) = (
+        find_field(table, &members.ptr_field),
+        find_field(table, &members.size_field),
+    ) else {
+        return;
+    };
+    let mut untouched_peers = 0usize;
+    for idx in 0..table.count {
+        if idx.to_string() == after.id.as_str() {
+            continue;
+        }
+        let Ok((start, end)) = record_span(rom.len(), table, schema_id, idx) else {
+            continue;
+        };
+        let Some(rec) = rom.get(start..end) else {
+            continue;
+        };
+        let Ok(FieldValue::U8(size)) = read_profile_field(rec, size_f, rom.len(), start) else {
+            continue;
+        };
+        if size == 0 {
+            continue;
+        }
+        if matches!(
+            read_profile_field(rec, ptr_f, rom.len(), start),
+            Ok(FieldValue::Pointer(ptr)) if ptr == orig_ptr
+        ) {
+            untouched_peers += 1;
+        }
+    }
+    let label = members.label.to_lowercase();
+    let order_field = members.order_field_name();
+    let note_field = if after.fields.contains_key(&order_field) {
+        order_field
+    } else {
+        members.size_field.clone()
+    };
+    if untouched_peers == 1 {
+        out.push(OutcomeNote {
+            field: note_field,
+            text: format!(
+                "Another record shares this {label}. Saving copies only this record into free space and leaves the other record unchanged."
+            ),
+            offer: None,
+        });
+    } else if untouched_peers > 1 {
+        out.push(OutcomeNote {
+            field: note_field,
+            text: format!(
+                "{untouched_peers} other records share this {label}. Saving copies only this record into free space and leaves them unchanged."
+            ),
+            offer: None,
+        });
+    } else {
+        let shared_in_batch = changes.iter().any(|(other_before, _)| {
+            other_before.schema_id == before.schema_id
+                && other_before.id != before.id
+                && other_before.fields.get(&members.ptr_field)
+                    == Some(&FieldValue::Pointer(orig_ptr))
+        });
+        if shared_in_batch {
+            out.push(OutcomeNote {
+                field: note_field,
+                text: format!(
+                    "Another record shared this {label}. Each upgraded record gets its own copy in free space."
+                ),
+                offer: None,
+            });
+        }
+    }
 }
 
 /// Non-blocking notes when a custom move falls outside the member's normal level-up learnset.
@@ -466,25 +567,90 @@ fn has_members(table: &TableDescriptor, record: &EntityRecord) -> bool {
     })
 }
 
-/// Growing a member buffer means moving it, which edits can't do. A full set uses the schema limit.
+/// Computes dynamic count limits for a member table using rev-0 free-space availability.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn member_limits(
+    rom: &[u8],
+    rec: &[u8],
+    table: &TableDescriptor,
     members: &MembersConfig,
+    rec_start: usize,
     record: &EntityRecord,
+    free_space: &[FreeSpaceRange],
+    session: Option<&AllocationSession<'_>>,
+    ptr_counts: &BTreeMap<u32, usize>,
 ) -> BTreeMap<String, FieldLimit> {
     let Some(&FieldValue::U8(size)) = record.fields.get(&members.size_field) else {
         return BTreeMap::new();
     };
-    if size >= members.max_count {
-        return BTreeMap::new();
+    if size == 0 {
+        let limit = FieldLimit {
+            min: Some(0),
+            max: Some(0),
+            reason: Some(format!("No {}", members.label.to_lowercase())),
+        };
+        return BTreeMap::from([(members.size_field.clone(), limit)]);
     }
+    if free_space.is_empty() {
+        if size >= members.max_count {
+            return BTreeMap::new();
+        }
+        let limit = FieldLimit {
+            min: Some(i64::from(size.min(members.min_count))),
+            max: Some(i64::from(size)),
+            reason: Some(match size {
+                1 => "1 of 1, can't grow yet".into(),
+                _ => format!("Can't grow past {size} yet"),
+            }),
+        };
+        return BTreeMap::from([(members.size_field.clone(), limit)]);
+    }
+    let min = Some(i64::from(size.min(members.min_count)));
+    let Some(session) = session else {
+        let limit = FieldLimit {
+            min,
+            max: Some(i64::from(size)),
+            reason: Some("Free space cannot be checked without the original game file".into()),
+        };
+        return BTreeMap::from([(members.size_field.clone(), limit)]);
+    };
+    let Ok(info) = resolve_members(rom, rec, table, members, rec_start) else {
+        let limit = FieldLimit {
+            min,
+            max: Some(i64::from(size)),
+            reason: Some("Not enough free space left in this game file".into()),
+        };
+        return BTreeMap::from([(members.size_field.clone(), limit)]);
+    };
+    let is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
+    let orig_bytes = usize::from(info.size).checked_mul(info.layout.stride);
+    if is_shared
+        && !orig_bytes.is_some_and(|bytes| session.can_allocate(bytes, DEFAULT_FREE_SPACE_ALIGN))
+    {
+        let limit = FieldLimit {
+            min: Some(i64::from(size)),
+            max: Some(i64::from(size)),
+            reason: Some(crate::adapters::gen3::members::SHARED_COPY_NO_FREE_SPACE.into()),
+        };
+        return BTreeMap::from([(members.size_field.clone(), limit)]);
+    }
+    let mut max_fit = size;
+    for candidate in (size.saturating_add(1))..=members.max_count {
+        let fits = usize::from(candidate)
+            .checked_mul(info.layout.stride)
+            .is_some_and(|bytes| session.can_allocate(bytes, DEFAULT_FREE_SPACE_ALIGN));
+        if fits {
+            max_fit = candidate;
+        } else {
+            break;
+        }
+    }
+    let reason = (max_fit < members.max_count)
+        .then(|| "Not enough free space left in this game file".into());
     let limit = FieldLimit {
-        min: Some(i64::from(size.min(members.min_count))),
-        max: Some(i64::from(size)),
-        reason: Some(match size {
-            0 => format!("No {}", members.label.to_lowercase()),
-            1 => "1 of 1, can't grow yet".into(),
-            _ => format!("Can't grow past {size} yet"),
-        }),
+        min,
+        max: Some(i64::from(max_fit)),
+        reason,
     };
     BTreeMap::from([(members.size_field.clone(), limit)])
 }

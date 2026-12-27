@@ -855,4 +855,82 @@ describe("Cross-record jump with return stack", () => {
     await settle();
     expect(onJumpedChange).toHaveBeenLastCalledWith(null);
   });
+
+  it("preserves edits on newly added sentinel member slots during rebaseRestoredDraft", () => {
+    const memberSchema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 3,
+        groups: [],
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_order",
+          label: "Order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 3,
+          },
+          constraints: { min: null, max: null, readonly: false },
+        },
+        {
+          name: "crew_0_lvl",
+          label: "Member 1 level",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 100, readonly: false },
+          display: { ...BASE_DISPLAY, member: 0 },
+        },
+        {
+          name: "crew_1_lvl",
+          label: "Member 2 level",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 100, readonly: false },
+          display: { ...BASE_DISPLAY, member: 1 },
+        },
+      ],
+    };
+    const record = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        crew_order: { kind: "list" as const, value: [{ kind: "u8" as const, value: 0 }] },
+        crew_0_lvl: { kind: "u8" as const, value: 12 },
+      },
+    };
+    const stashed = {
+      baseline: record.fields,
+      values: {
+        ...record.fields,
+        crew_order: {
+          kind: "list" as const,
+          value: [
+            { kind: "u8" as const, value: 0 },
+            { kind: "u8" as const, value: 255 },
+          ],
+        },
+        crew_1_lvl: { kind: "u8" as const, value: 42 },
+      },
+      dirtyFields: new Set(["crew_1_lvl", "crew_order"]),
+    };
+    const rebased = rebaseRestoredDraft(
+      record,
+      { token: 1, schema_id: "squads", entity_id: "0", rev: 1, draft: stashed },
+      {},
+      memberSchema,
+    );
+    expect(rebased.values.crew_1_lvl).toEqual({ kind: "u8", value: 42 });
+    expect([...rebased.dirtyFields].sort()).toEqual(["crew_1_lvl", "crew_order"]);
+  });
 });

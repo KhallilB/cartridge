@@ -883,6 +883,7 @@ impl GameAdapter for CrewAdapter {
             shared: None,
             availability,
             derived,
+            member_capabilities: None,
         })
     }
 }

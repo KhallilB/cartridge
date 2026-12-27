@@ -28,6 +28,7 @@ export interface RecordChangeProps
     | "source"
     | "only"
     | "locked"
+    | "onClearField"
     | "onRawError"
     | "epoch"
   > {
@@ -44,7 +45,7 @@ export interface RecordChangeProps
   readonly outdated?: boolean;
   /** The version these values were last saved as from here, once it is on screen. */
   readonly savedAt?: number;
-  readonly onChange: (field: string, value: FieldValue) => void;
+  readonly onChange?: (field: string, value: FieldValue) => void;
   /** A number box holds text that isn't a value yet, or null once none does. */
   readonly onHalfTyped?: (field: string | null) => void;
   /** For an owner that shows the values somewhere else too. */
@@ -84,7 +85,18 @@ export function RecordChange(p: RecordChangeProps) {
     outcome ? withTitles(outcome, recordName, nameMember) : null;
   const now = titled(before.outcome);
   const next = failed === null ? titled(after?.outcome) : null;
-  const namedAs = ((changed ? next : null) ?? now)?.members ?? [];
+  const split = changed && (after !== null || failed !== null);
+  const orderField = schema.members?.order_field ?? null;
+  const orderMatchesPreview =
+    orderField === null ||
+    fieldValuesEqual(preview.edits[orderField] ?? base[orderField], values[orderField]);
+  const memberOrderApplied = Boolean(
+    split && failed === null && error === null && next !== null && orderMatchesPreview,
+  );
+  const memberAfterReady = Boolean(
+    split && failed === null && error === null && after !== null && orderMatchesPreview,
+  );
+  const namedAs = ((memberOrderApplied ? next : null) ?? now)?.members ?? [];
 
   const links: PartLinks = {
     highlight,
@@ -96,7 +108,6 @@ export function RecordChange(p: RecordChangeProps) {
       return field && !fixed ? field.label : null;
     },
   };
-  const split = changed && (after !== null || failed !== null);
   // What holds for the record is said once, as it will be when that can be shown.
   const live = split && failed === null && after ? after : before;
   // Who else changes is known without an outcome. A problem is only mended by one that lacks it.
@@ -182,7 +193,9 @@ export function RecordChange(p: RecordChangeProps) {
         base={base}
         values={values}
         limits={before.limits}
+        memberCapabilities={before.member_capabilities}
         availability={live.availability ?? NO_AVAILABILITY}
+        beforeAvailability={before.availability ?? NO_AVAILABILITY}
         derived={live.derived ?? NO_DERIVED}
         beforeDerived={before.derived ?? NO_DERIVED}
         afterDerived={split && failed === null && after ? (after.derived ?? NO_DERIVED) : null}
@@ -193,11 +206,14 @@ export function RecordChange(p: RecordChangeProps) {
           isNumbered(text) && text !== nameMember(i) ? `${i + 1}. ${text}` : text,
         )}
         memberPieces={namedAs}
+        memberOrderApplied={memberOrderApplied}
+        memberAfterReady={memberAfterReady}
         notes={preview.notes}
         errors={errors}
         source={p.source}
         only={only}
         locked={locked}
+        waiting={waiting}
         saved={p.saved}
         highlight={highlight}
         opening={opening}
@@ -205,6 +221,7 @@ export function RecordChange(p: RecordChangeProps) {
         onJump={p.onJump}
         linkableSchemas={p.linkableSchemas}
         onChange={p.onChange}
+        onClearField={p.onClearField}
         onRawError={p.onRawError}
         epoch={p.epoch}
       />

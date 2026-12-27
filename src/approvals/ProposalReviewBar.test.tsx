@@ -606,4 +606,337 @@ describe("ProposalReviewBar", () => {
     const words = 'Restores the checkpoint "Before the boss" (v2) as a new version';
     expect(screen.getByRole("article").textContent).toContain(words);
   });
+
+  it("renders open editable ProposalCard suggesting one member field without mutation buttons or uninvolved slots", async () => {
+    const u8 = (value: number) => ({ kind: "u8" as const, value });
+    const orderList = (...nums: number[]) => ({
+      kind: "list" as const,
+      value: nums.map((value) => u8(value)),
+    });
+    const display = {
+      short_label: null,
+      group: "Crew",
+      member: null,
+      names: null,
+      picture: null,
+      technical: false,
+    };
+    const memberField = (slot: number, suffix: string, short_label: string) => ({
+      name: `crew_${slot}_${suffix}`,
+      label: `Member ${slot + 1} ${short_label.toLowerCase()}`,
+      field_type: { kind: "u8" as const },
+      constraints: { min: 1, max: 100, readonly: false },
+      display: { ...display, short_label, member: slot, member_group: "Basics" },
+    });
+    const crewSchema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+        groups: ["Basics"],
+      },
+      fields: [
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...display, group: null, technical: true },
+        },
+        memberField(0, "lvl", "Level"),
+        memberField(0, "hp", "HP"),
+        memberField(0, "atk", "Attack"),
+        memberField(1, "lvl", "Level"),
+        memberField(1, "hp", "HP"),
+        memberField(1, "atk", "Attack"),
+      ],
+    };
+    const baseFields = {
+      crew_order: orderList(0, 1),
+      crew_0_lvl: u8(10),
+      crew_0_hp: u8(30),
+      crew_0_atk: u8(12),
+      crew_1_lvl: u8(15),
+      crew_1_hp: u8(40),
+      crew_1_atk: u8(18),
+    };
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: vi.fn().mockResolvedValue([]),
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (name, params) => {
+        if (name !== "change_preview") return {};
+        const edits = (params.edits as { fields: Record<string, unknown> }[])[0]?.fields ?? {};
+        return {
+          project_id: params.project_id,
+          rev: params.rev,
+          records: [
+            {
+              schema_id: "squads",
+              entity_id: "0",
+              before: {
+                record: { schema_id: "squads", id: "0", fields: baseFields },
+                names: {},
+                limits: {},
+                outcome: {
+                  main: { picture: null, title: { text: "Deck Crew", field: null }, details: [] },
+                  members: [
+                    { picture: null, title: { text: "Helmsman", field: null }, details: [] },
+                    { picture: null, title: { text: "Navigator", field: null }, details: [] },
+                  ],
+                },
+              },
+              after: {
+                record: { schema_id: "squads", id: "0", fields: { ...baseFields, ...edits } },
+                names: {},
+                limits: {},
+                outcome: {
+                  main: { picture: null, title: { text: "Deck Crew", field: null }, details: [] },
+                  members: [
+                    { picture: null, title: { text: "Helmsman", field: null }, details: [] },
+                    { picture: null, title: { text: "Navigator", field: null }, details: [] },
+                  ],
+                },
+              },
+              notes: [],
+              error: null,
+            },
+          ],
+        };
+      },
+    };
+    const proposal = makeProposal({
+      patch_json: JSON.stringify({
+        kind: "byte_patches",
+        patches: [],
+        edits: [{ schema_id: "squads", id: "0", changes: { crew_1_lvl: u8(25) } }],
+      }),
+    });
+
+    render(
+      <ProposalCard
+        projectId="proj-1"
+        headRev={3}
+        schemas={[crewSchema]}
+        proposal={proposal}
+        client={client}
+        nowMs={1_900_000}
+      />,
+    );
+
+    const navTrigger = await screen.findByRole("button", { name: /2\. Navigator/ });
+    expect(navTrigger).toBeTruthy();
+    // Uninvolved slot 1 (Helmsman) must not render an empty accordion item.
+    expect(screen.queryByRole("button", { name: /1\. Helmsman/ })).toBeNull();
+    // Mutation controls must not be exposed when order_field is outside `only`.
+    expect(screen.queryByRole("button", { name: /Add member/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Move .* up/i })).toBeNull();
+    // Suggested field on slot 2 remains editable on the open card.
+    const lvlInput = screen.getByRole<HTMLInputElement>("textbox", { name: "Level" });
+    expect(lvlInput.value).toBe("25");
+    fireEvent.change(lvlInput, { target: { value: "30" } });
+    expect(lvlInput.value).toBe("30");
+  });
+
+  it("clears dependent can_be_stored edits/errors and moved member edits on ProposalCard", async () => {
+    const u8 = (value: number) => ({ kind: "u8" as const, value });
+    const orderList = (...nums: number[]) => ({
+      kind: "list" as const,
+      value: nums.map((value) => u8(value)),
+    });
+    const display = {
+      short_label: null,
+      group: "Crew",
+      member: null,
+      names: null,
+      picture: null,
+      technical: false,
+    };
+    const memberField = (
+      slot: number,
+      suffix: string,
+      short_label: string,
+      member_group: string,
+    ) => ({
+      name: `crew_${slot}_${suffix}`,
+      label: `Member ${slot + 1} ${short_label.toLowerCase()}`,
+      field_type: { kind: "u8" as const },
+      constraints: { min: 1, max: 50, readonly: false },
+      display: { ...display, short_label, member: slot, member_group },
+    });
+    const crewSchema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+        groups: ["Basics", "Loadout"],
+      },
+      fields: [
+        {
+          name: "has_gear",
+          label: "Has gear",
+          field_type: { kind: "bool" },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...display, group: null, technical: true },
+        },
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...display, group: null, technical: true },
+        },
+        memberField(0, "lvl", "Level", "Basics"),
+        memberField(0, "gear", "Gear", "Loadout"),
+        memberField(1, "lvl", "Level", "Basics"),
+        memberField(1, "gear", "Gear", "Loadout"),
+      ],
+    };
+    const baseFields = {
+      has_gear: { kind: "bool" as const, value: false },
+      crew_order: orderList(0, 1),
+      crew_0_lvl: u8(10),
+      crew_1_lvl: u8(15),
+    };
+    const avail = {
+      crew_0_gear: {
+        state: "can_be_stored" as const,
+        reason: "Layout lacks gear slot.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Adds a gear slot to every member.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+    };
+    const staged: Record<string, unknown>[] = [];
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: vi.fn().mockResolvedValue([]),
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (name, params) => {
+        if (name === "change_preview") {
+          const edits = (params.edits as { fields: Record<string, unknown> }[])[0]?.fields ?? {};
+          const upgraded = (edits.has_gear as { value?: boolean } | undefined)?.value === true;
+          return {
+            project_id: params.project_id,
+            rev: params.rev,
+            records: [
+              {
+                schema_id: "squads",
+                entity_id: "0",
+                before: {
+                  record: { schema_id: "squads", id: "0", fields: baseFields },
+                  names: {},
+                  limits: {},
+                  availability: avail,
+                  outcome: null,
+                },
+                after: {
+                  record: {
+                    schema_id: "squads",
+                    id: "0",
+                    fields: {
+                      ...baseFields,
+                      ...edits,
+                      ...(upgraded ? { crew_0_gear: u8(0) } : {}),
+                    },
+                  },
+                  names: {},
+                  limits: {},
+                  ...(upgraded ? {} : { availability: avail }),
+                  outcome: null,
+                },
+                notes: [],
+                error: null,
+              },
+            ],
+          };
+        }
+        if (name === "entity_propose") {
+          staged.push(params.fields as Record<string, unknown>);
+          return { id: "prop-new" };
+        }
+        if (name === "changes_commit") return { rev: 4 };
+        return {};
+      },
+    };
+    const proposal = makeProposal({
+      patch_json: JSON.stringify({
+        kind: "byte_patches",
+        patches: [],
+        edits: [
+          {
+            schema_id: "squads",
+            id: "0",
+            changes: {
+              crew_order: orderList(0, 1, 255),
+              crew_0_lvl: u8(12),
+              crew_0_gear: u8(5),
+            },
+          },
+        ],
+      }),
+    });
+
+    render(
+      <ProposalCard
+        projectId="proj-1"
+        headRev={3}
+        schemas={[crewSchema]}
+        proposal={proposal}
+        client={client}
+        nowMs={1_900_000}
+      />,
+    );
+
+    // Enable gear, enter invalid value into Gear (produces error), then Undo Enable gear -> clears both.
+    fireEvent.click(await screen.findByRole("button", { name: "Enable gear" }));
+    const gearInput = await screen.findByRole<HTMLInputElement>("textbox", { name: "Gear" });
+    fireEvent.change(gearInput, { target: { value: "99" } });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Approve/i }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /Undo enabling gear/i }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Enable gear" })).toBeTruthy());
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Approve/i }).disabled).toBe(
+      false,
+    );
+
+    // Reorder [0, 1, 255] -> [1, 0, 255]: Order changed badge has data-source="agent", and crew_0_lvl edit is cleared.
+    fireEvent.click(screen.getByRole("button", { name: /Move .*position 2\) up/i }));
+    const orderBadge = screen.getByText("Order changed");
+    expect(orderBadge.getAttribute("data-source")).toBe("agent");
+    fireEvent.click(screen.getByRole("button", { name: /Approve/i }));
+    await waitFor(() => expect(staged.length).toBe(1));
+    expect(staged[0]).toEqual({ crew_order: orderList(1, 0, 255) });
+  });
 });

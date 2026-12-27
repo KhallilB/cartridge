@@ -152,6 +152,33 @@ it("treats omitted after.availability as empty in readShown instead of keeping s
   expect(readShown(upgraded).editable.map((f) => f.name)).toContain("crew");
 });
 
+it("surfaces newly-appeared fields from after.record.fields without overwriting draft edits", () => {
+  const beforeFields: Values = { sails: num(1) };
+  const afterFields: Values = { sails: num(5), crew: num(0) };
+  const shown: ShownRecord = {
+    schema: SCHEMA,
+    preview: {
+      schema_id: "boats",
+      entity_id: "7",
+      before: {
+        ...view(beforeFields),
+        availability: { crew: { state: "can_be_stored", reason: "Needs upgrade." } },
+      },
+      after: view(afterFields),
+      notes: [],
+      error: null,
+      edits: { sails: num(5) },
+    },
+    values: { sails: num(5) },
+    names: new Map(),
+    errors: {},
+    failed: null,
+  };
+  const result = readShown(shown);
+  expect(result.values.crew).toEqual(num(0));
+  expect(result.editable.map((f) => f.name)).toContain("crew");
+});
+
 it("populates newly enabled fields from after.record.fields while preserving draft edits", () => {
   const baseShown = shownWith({ sails: num(5) });
   const upgraded: ShownRecord = {
@@ -173,4 +200,111 @@ it("populates newly enabled fields from after.record.fields while preserving dra
   const res = readShown(upgraded);
   expect(res.values).toEqual({ sails: num(7), crew: num(4) });
   expect(res.editable.map((f) => f.name)).toEqual(["sails", "crew"]);
+});
+
+it("shows preview defaults for replacement member slots instead of stale removed baseline values", () => {
+  const memberSchema: EntitySchema = {
+    id: "squads",
+    label: "Squads",
+    members: {
+      label: "Crew",
+      item_label: "Member",
+      min_count: 1,
+      max_count: 3,
+      groups: [],
+      order_field: "crew_order",
+      new_slot_sentinel: 255,
+      can_add: true,
+      can_remove: true,
+      can_reorder: true,
+    },
+    fields: [
+      {
+        name: "crew_order",
+        label: "Order",
+        field_type: {
+          kind: "list",
+          item_type: { kind: "u8" },
+          item_constraints: { min: 0, max: 255, readonly: false },
+          min_len: 1,
+          max_len: 3,
+        },
+        constraints: { min: null, max: null, readonly: false },
+      },
+      {
+        name: "crew_0_lvl",
+        label: "Member 1 level",
+        field_type: { kind: "u8" },
+        constraints: { min: 1, max: 100, readonly: false },
+        display: {
+          short_label: "Level",
+          group: "Crew",
+          member: 0,
+          technical: false,
+          names: null,
+          picture: null,
+        },
+      },
+      {
+        name: "crew_1_lvl",
+        label: "Member 2 level",
+        field_type: { kind: "u8" },
+        constraints: { min: 1, max: 100, readonly: false },
+        display: {
+          short_label: "Level",
+          group: "Crew",
+          member: 1,
+          technical: false,
+          names: null,
+          picture: null,
+        },
+      },
+    ],
+  };
+  const orderVal = (...xs: number[]): FieldValue => ({
+    kind: "list",
+    value: xs.map((v) => ({ kind: "u8", value: v })),
+  });
+  const replaced: ShownRecord = {
+    schema: memberSchema,
+    names: new Map(),
+    errors: {},
+    failed: null,
+    // Order cleanup kept baseline crew_1_lvl = 18 when order changed [0, 1] -> [0, 255].
+    values: { crew_order: orderVal(0, 255), crew_0_lvl: num(12), crew_1_lvl: num(18) },
+    preview: {
+      schema_id: "squads",
+      entity_id: "0",
+      edits: { crew_order: orderVal(0, 255) },
+      error: null,
+      notes: [],
+      before: {
+        record: {
+          schema_id: "squads",
+          id: "0",
+          fields: { crew_order: orderVal(0, 1), crew_0_lvl: num(12), crew_1_lvl: num(18) },
+        },
+        names: {},
+        limits: {},
+        outcome: null,
+      },
+      after: {
+        record: {
+          schema_id: "squads",
+          id: "0",
+          fields: { crew_order: orderVal(0, 255), crew_0_lvl: num(12), crew_1_lvl: num(1) },
+        },
+        names: {},
+        limits: {},
+        outcome: null,
+      },
+    },
+  };
+  expect(readShown(replaced).values.crew_1_lvl).toEqual(num(1));
+  // Explicit user edit to the replacement slot must still win over preview defaults.
+  const edited: ShownRecord = {
+    ...replaced,
+    values: { ...replaced.values, crew_1_lvl: num(5) },
+  };
+  expect(readShown(edited).values.crew_1_lvl).toEqual(num(5));
 });

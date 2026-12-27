@@ -2,19 +2,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
+use crate::adapters::gba_platform::{AllocationSession, FreeSpaceRange, DEFAULT_FREE_SPACE_ALIGN};
 use crate::adapters::gen3::field_codec::{
     validate_writable_overlaps, FieldSpecRef, ProfileBitFlag,
 };
 use crate::adapters::gen3::names::NameListConfig;
 use crate::adapters::gen3::pictures::PictureSetConfig;
 use crate::adapters::gen3_engine::{
-    find_field, gba_ptr_to_offset, read_profile_field, ProfileFieldKind, ProfileLoadError,
-    TableDescriptor,
+    find_field, gba_ptr_to_offset, read_profile_field, record_span, ProfileFieldKind,
+    ProfileLoadError, TableDescriptor,
 };
 use crate::sdk::{
-    AdapterError, FieldAvailability, FieldConstraints, FieldDescriptor, FieldDisplay, FieldValue,
-    MemberSchema,
+    AdapterError, EnableStorageAction, FieldAvailability, FieldConstraints, FieldDescriptor,
+    FieldDisplay, FieldType, FieldValue, ListFieldSpec, MemberCapabilities, MemberSchema,
 };
+
+pub(crate) const NEW_SLOT_SENTINEL: u8 = 255;
+pub(crate) const SHARED_COPY_NO_FREE_SPACE: &str =
+    "Not enough free space left in this game file to copy this shared group.";
 
 fn default_min_count() -> u8 {
     1
@@ -43,6 +48,30 @@ pub struct MembersConfig {
     pub outcome_primary: Option<MemberOutcomePrimary>,
     pub layouts: Vec<MemberLayout>,
     pub fields: Vec<MemberField>,
+    #[serde(default)]
+    pub upgrades: Vec<MemberLayoutUpgrade>,
+}
+
+/// How newly enabled member fields are initialized on untouched slots during an upgrade.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeDefaultFill {
+    #[default]
+    Zero,
+    DefaultMoves,
+}
+
+/// Declarative monotonic Bool field that turns on a bit in `flags_field` to upgrade layouts.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberLayoutUpgrade {
+    pub field: String,
+    pub label: String,
+    pub action_label: String,
+    pub bit: u8,
+    pub enables: Vec<String>,
+    #[serde(default)]
+    pub default_fill: UpgradeDefaultFill,
 }
 
 /// Primary detail line shown on each member in an outcome summary.
@@ -191,6 +220,10 @@ impl MembersConfig {
         format!("{}_{slot}_{field}", self.prefix)
     }
 
+    pub(crate) fn order_field_name(&self) -> String {
+        format!("{}_order", self.prefix)
+    }
+
     pub(crate) fn layout_for(&self, flags: u8) -> Option<&MemberLayout> {
         self.layouts.iter().find(|l| l.flags_value == flags)
     }
@@ -250,7 +283,13 @@ pub(crate) fn validate_members(
             "table '{tid}' members references missing/mismatched control fields"
         )));
     }
-    if members.max_count == 0 || members.min_count > members.max_count {
+    let is_readonly = |name: &str| table.fields.iter().any(|f| f.name == name && f.readonly);
+    if !is_readonly(&members.ptr_field) || !is_readonly(&members.flags_field) {
+        return Err(ProfileLoadError(format!(
+            "table '{tid}' members ptr_field and flags_field must be readonly"
+        )));
+    }
+    if members.min_count == 0 || members.max_count == 0 || members.min_count > members.max_count {
         return Err(ProfileLoadError(format!(
             "table '{tid}' invalid member count bounds"
         )));
@@ -420,6 +459,87 @@ pub(crate) fn validate_members(
             }
         }
     }
+    let order_name = members.order_field_name();
+    if base_names.contains(order_name.as_str())
+        || parse_member_field_name(members, &order_name).is_some()
+    {
+        return Err(ProfileLoadError(format!(
+            "table '{tid}' field collides with generated member order field '{order_name}'"
+        )));
+    }
+    let mut seen_upgrade_fields = BTreeSet::new();
+    let mut seen_upgrade_bits = BTreeSet::new();
+    for up in &members.upgrades {
+        if up.field.trim().is_empty()
+            || up.field != up.field.trim()
+            || up.label.trim().is_empty()
+            || up.action_label.trim().is_empty()
+        {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' member upgrade field, label, and action_label must be non-empty"
+            )));
+        }
+        if !seen_upgrade_fields.insert(up.field.as_str())
+            || base_names.contains(up.field.as_str())
+            || up.field == order_name
+            || parse_member_field_name(members, &up.field).is_some()
+        {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' duplicate or colliding member upgrade field '{}'",
+                up.field
+            )));
+        }
+        if up.bit >= 8
+            || ((1u8 << up.bit) & members.valid_flags_mask) == 0
+            || !seen_upgrade_bits.insert(up.bit)
+        {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' member upgrade '{}' uses invalid or duplicate bit {}",
+                up.field, up.bit
+            )));
+        }
+        if up.enables.is_empty() {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' member upgrade '{}' must enable at least one member field",
+                up.field
+            )));
+        }
+        let bit_mask = 1u8 << up.bit;
+        for name in &up.enables {
+            let Some(&(mf, _)) = field_map.get(name.as_str()) else {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' member upgrade '{}' references unknown field '{name}'",
+                    up.field
+                )));
+            };
+            if mf.missing_state == Some(MissingState::NotStored) {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' member upgrade '{}' cannot enable not_stored field '{name}'",
+                    up.field
+                )));
+            }
+        }
+        for layout in &members.layouts {
+            if (layout.flags_value & bit_mask) != 0 {
+                continue;
+            }
+            let target_flags = layout.flags_value | bit_mask;
+            let Some(target) = members.layout_for(target_flags) else {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' member upgrade '{}' missing target layout {target_flags}",
+                    up.field
+                )));
+            };
+            for name in &up.enables {
+                if layout.fields.contains_key(name) || !target.fields.contains_key(name) {
+                    return Err(ProfileLoadError(format!(
+                        "table '{tid}' member upgrade '{}' field '{name}' does not transition from layout {} to {target_flags}",
+                        up.field, layout.flags_value
+                    )));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -512,9 +632,71 @@ pub(crate) fn resolve_members<'a>(
     })
 }
 
-pub(crate) fn build_member_fields(members: &MembersConfig) -> Vec<FieldDescriptor> {
-    let mut fields = Vec::with_capacity(usize::from(members.max_count) * members.fields.len());
+pub(crate) fn build_member_fields(
+    members: &MembersConfig,
+    has_free_space: bool,
+) -> Vec<FieldDescriptor> {
+    let extra = usize::from(has_free_space);
+    let cap =
+        usize::from(members.max_count) * members.fields.len() + members.upgrades.len() + extra;
+    let mut fields = Vec::with_capacity(cap);
     let group = Some(members.group_name().to_owned());
+    if has_free_space {
+        fields.push(FieldDescriptor {
+            name: members.order_field_name(),
+            label: format!("{} order", members.label),
+            field_type: FieldType::List(ListFieldSpec {
+                item_type: Box::new(FieldType::U8),
+                item_constraints: FieldConstraints {
+                    min: Some(0),
+                    max: Some(i64::from(u8::MAX)),
+                    readonly: false,
+                },
+                min_len: usize::from(members.min_count),
+                max_len: usize::from(members.max_count),
+                empty_value: None,
+                gapless: false,
+                unique: false,
+            }),
+            constraints: FieldConstraints {
+                min: None,
+                max: None,
+                readonly: false,
+            },
+            display: FieldDisplay {
+                short_label: Some("Order".into()),
+                group: group.clone(),
+                member: None,
+                member_group: None,
+                names: None,
+                picture: None,
+                link_schema: None,
+                technical: true,
+            },
+        });
+    }
+    for upgrade in &members.upgrades {
+        fields.push(FieldDescriptor {
+            name: upgrade.field.clone(),
+            label: upgrade.label.clone(),
+            field_type: FieldType::Bool,
+            constraints: FieldConstraints {
+                min: None,
+                max: None,
+                readonly: false,
+            },
+            display: FieldDisplay {
+                short_label: None,
+                group: group.clone(),
+                member: None,
+                member_group: None,
+                names: None,
+                picture: None,
+                link_schema: None,
+                technical: true,
+            },
+        });
+    }
     for slot in 0..members.max_count {
         let slot_num = (usize::from(slot) + 1).to_string();
         for mf in &members.fields {
@@ -544,43 +726,216 @@ pub(crate) fn build_member_fields(members: &MembersConfig) -> Vec<FieldDescripto
     fields
 }
 
+/// Counts non-empty references to each member pointer in `table`.
+pub(crate) fn count_member_ptrs(
+    rom: &[u8],
+    schema_id: &str,
+    table: &TableDescriptor,
+    members: &MembersConfig,
+    counts: &mut BTreeMap<u32, usize>,
+) {
+    let (Ok(ptr_f), Ok(size_f)) = (
+        find_field(table, &members.ptr_field),
+        find_field(table, &members.size_field),
+    ) else {
+        return;
+    };
+    for idx in 0..table.count {
+        let Ok((start, end)) = record_span(rom.len(), table, schema_id, idx) else {
+            continue;
+        };
+        let Some(rec) = rom.get(start..end) else {
+            continue;
+        };
+        let Ok(FieldValue::U8(size)) = read_profile_field(rec, size_f, rom.len(), start) else {
+            continue;
+        };
+        if size == 0 {
+            continue;
+        }
+        let Ok(FieldValue::Pointer(ptr)) = read_profile_field(rec, ptr_f, rom.len(), start) else {
+            continue;
+        };
+        if ptr != 0 {
+            *counts.entry(ptr).or_insert(0) += 1;
+        }
+    }
+}
+
+fn upgrade_impact(
+    members: &MembersConfig,
+    upgrade: &MemberLayoutUpgrade,
+    needs_repoint: bool,
+    is_shared: bool,
+) -> String {
+    let group = members.label.to_lowercase();
+    let item = members.item_label.to_lowercase();
+    let fill = match upgrade.default_fill {
+        UpgradeDefaultFill::Zero => format!("leaves other {item}s empty"),
+        UpgradeDefaultFill::DefaultMoves => {
+            format!("fills untouched {item}s with default moves")
+        }
+    };
+    if !needs_repoint {
+        format!("Upgrades this {group} layout in place and {fill}.")
+    } else if is_shared {
+        format!(
+            "Copies only this {group} into free space (other records sharing it stay unchanged) and {fill}."
+        )
+    } else {
+        format!("Moves this {group} into free space and {fill}.")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn member_availability(
     rom: &[u8],
     rec: &[u8],
     table: &TableDescriptor,
     members: &MembersConfig,
     rec_start: usize,
+    free_space: &[FreeSpaceRange],
+    session: Option<&AllocationSession<'_>>,
+    ptr_counts: &BTreeMap<u32, usize>,
 ) -> BTreeMap<String, FieldAvailability> {
     let Ok(info) = resolve_members(rom, rec, table, members, rec_start) else {
         return BTreeMap::new();
     };
+    if info.size == 0 {
+        return BTreeMap::new();
+    }
+    let is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
     let mut out = BTreeMap::new();
     for slot in 0..info.size {
         for mf in &members.fields {
-            if !info.layout.fields.contains_key(&mf.name) {
+            if info.layout.fields.contains_key(&mf.name) {
+                continue;
+            }
+            if mf.missing_state == Some(MissingState::NotStored) {
                 out.insert(
                     members.field_name(slot, &mf.name),
                     mf.missing_availability(),
                 );
+                continue;
             }
+            let upgrade = members.upgrades.iter().find(|u| {
+                (info.flags & (1u8 << u.bit)) == 0 && u.enables.iter().any(|e| e == &mf.name)
+            });
+            let availability = match upgrade {
+                None => mf.missing_availability(),
+                Some(up) => {
+                    let target_flags = info.flags | (1u8 << up.bit);
+                    match members.layout_for(target_flags) {
+                        None => mf.missing_availability(),
+                        Some(target) => {
+                            let needs_repoint = is_shared || target.stride > info.layout.stride;
+                            let base_reason = mf.missing_reason_text();
+                            if !needs_repoint {
+                                FieldAvailability::CanBeStored {
+                                    reason: base_reason,
+                                    enable_action: Some(EnableStorageAction {
+                                        label: up.action_label.clone(),
+                                        impact: upgrade_impact(members, up, false, false),
+                                        field: up.field.clone(),
+                                        value: FieldValue::Bool(true),
+                                    }),
+                                }
+                            } else if free_space.is_empty() {
+                                FieldAvailability::CanBeStored {
+                                    reason: format!(
+                                        "{base_reason} No free space is declared in this profile."
+                                    ),
+                                    enable_action: None,
+                                }
+                            } else {
+                                let needed = usize::from(info.size).checked_mul(target.stride);
+                                let can_fit = session.as_ref().is_some_and(|s| {
+                                    needed.is_some_and(|n| {
+                                        s.can_allocate(n, DEFAULT_FREE_SPACE_ALIGN)
+                                    })
+                                });
+                                if can_fit {
+                                    FieldAvailability::CanBeStored {
+                                        reason: base_reason,
+                                        enable_action: Some(EnableStorageAction {
+                                            label: up.action_label.clone(),
+                                            impact: upgrade_impact(members, up, true, is_shared),
+                                            field: up.field.clone(),
+                                            value: FieldValue::Bool(true),
+                                        }),
+                                    }
+                                } else {
+                                    let reason = if session.is_none() {
+                                        base_reason
+                                    } else {
+                                        format!(
+                                            "{base_reason} Not enough free space left in this game file."
+                                        )
+                                    };
+                                    FieldAvailability::CanBeStored {
+                                        reason,
+                                        enable_action: None,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            out.insert(members.field_name(slot, &mf.name), availability);
         }
     }
     out
 }
 
-pub(crate) fn build_member_schema(members: &MembersConfig) -> MemberSchema {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn member_capabilities(
+    rom: &[u8],
+    rec: &[u8],
+    table: &TableDescriptor,
+    members: &MembersConfig,
+    rec_start: usize,
+    free_space: &[FreeSpaceRange],
+    session: Option<&AllocationSession<'_>>,
+    ptr_counts: &BTreeMap<u32, usize>,
+) -> Option<MemberCapabilities> {
+    if free_space.is_empty() {
+        return None;
+    }
+    let session = session?;
+    let info = resolve_members(rom, rec, table, members, rec_start).ok()?;
+    if info.size == 0 {
+        return None;
+    }
+    let is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
+    if !is_shared {
+        return None;
+    }
+    let orig_bytes = usize::from(info.size).checked_mul(info.layout.stride)?;
+    if session.can_allocate(orig_bytes, DEFAULT_FREE_SPACE_ALIGN) {
+        return None;
+    }
+    Some(MemberCapabilities {
+        can_add: false,
+        can_remove: false,
+        can_reorder: false,
+        resize_reason: Some(SHARED_COPY_NO_FREE_SPACE.into()),
+    })
+}
+
+pub(crate) fn build_member_schema(members: &MembersConfig, has_free_space: bool) -> MemberSchema {
     MemberSchema {
         label: members.label.clone(),
         item_label: members.item_label.clone(),
         min_count: members.min_count,
         max_count: members.max_count,
         count_field: Some(members.size_field.clone()),
-        order_field: None,
-        new_slot_sentinel: None,
+        order_field: has_free_space.then(|| members.order_field_name()),
+        new_slot_sentinel: has_free_space.then_some(NEW_SLOT_SENTINEL),
         groups: members.groups.clone(),
-        can_add: false,
-        can_remove: false,
-        can_reorder: false,
+        can_add: has_free_space,
+        can_remove: has_free_space,
+        can_reorder: has_free_space,
         resize_reason: None,
     }
 }

@@ -2,9 +2,10 @@ import { useSyncExternalStore } from "react";
 import type { AgentFocus } from "../approvals/model";
 import type { RecordEdit } from "../approvals/model";
 import type { FieldValue } from "../inspector/model";
+import type { EntitySchema } from "../ipc/types";
 import type { PreviewRecord, RecordRef } from "../outcome/model";
 import { type Camera, ZOOM_MIN, sameCamera } from "./camera";
-import { mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
+import { dropFields, mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
 import type { Square } from "./look";
 import { type Lit, type Place, moveTo, nearest, sameSquare, standsAt } from "./place";
 
@@ -119,6 +120,12 @@ export type MapAction =
       readonly value: FieldValue;
       /** What the game has, which is no change. */
       readonly base: FieldValue | undefined;
+      readonly clearFields?: readonly string[];
+    }
+  | {
+      readonly type: "clearField";
+      readonly ref: RecordRef;
+      readonly fields: readonly string[];
     }
   | { readonly type: "discard" }
   | {
@@ -127,7 +134,11 @@ export type MapAction =
       readonly saved: NonNullable<MapState["saved"]>;
     }
   /** A newer version was read, which may already have some of the changes. */
-  | { readonly type: "rebase"; readonly now: readonly PreviewRecord[] }
+  | {
+      readonly type: "rebase";
+      readonly now: readonly PreviewRecord[];
+      readonly schemas?: readonly EntitySchema[];
+    }
   | { readonly type: "place"; readonly key: string; readonly place: MapState["place"] }
   | { readonly type: "dragStart"; readonly key: string; readonly from: Square }
   | { readonly type: "dragTo"; readonly to: Square }
@@ -283,11 +294,15 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         drag: null,
         showing: "after",
       };
-    case "change":
+    case "change": {
+      const merged = mergeEdit(state.draft, action.ref, action.field, action.value, action.base);
       return withChange(
         state,
-        mergeEdit(state.draft, action.ref, action.field, action.value, action.base),
+        action.clearFields ? dropFields(merged, action.ref, action.clearFields) : merged,
       );
+    }
+    case "clearField":
+      return withChange(state, dropFields(state.draft, action.ref, action.fields));
     case "discard":
       return { ...state, draft: [], discards: state.discards + 1, drag: null, showing: "after" };
     case "saved":
@@ -296,7 +311,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         saved: action.saved,
       };
     case "rebase":
-      return withDraft(state, rebaseEdits(state.draft, action.now));
+      return withDraft(state, rebaseEdits(state.draft, action.now, action.schemas));
     case "place": {
       // Whoever was picked before can still report.
       if (action.key !== state.pick?.key) return state;

@@ -10,3 +10,4 @@ pub mod members;
 pub mod names;
 pub mod outcome;
 pub mod pictures;
+pub(crate) mod upgrades;

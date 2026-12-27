@@ -419,16 +419,26 @@ async fn a_value_two_records_share_is_suggested_on_one_of_them() {
 #[tokio::test]
 async fn bytes_that_make_the_game_unrecognised_are_refused() {
     let studio = Studio::open("bytes-game-code").await;
-    // The game code, and party flags, which have to stay as they were.
+    // The game code and a diverted party pointer make the game unrecognised; valid upgrade flags redirect to entity_propose.
     for patch in [
         part("Title", 0xAC, &[0x58]),
-        part("Held items", MAY_AT, &[2]),
+        part(
+            "Party pointer",
+            0x0400 + 36,
+            &(0x0800_0000u32 + MAY_PARTY_AT as u32).to_le_bytes(),
+        ),
     ] {
         assert_eq!(
             studio.refusal(json!({"patches": [patch]})).await,
             "After this, Cartridge couldn't read or change any of this game's records. Leave out the part that does it."
         );
     }
+    assert_eq!(
+        studio
+            .refusal(json!({"patches": [part("Held items", MAY_AT, &[2])]}))
+            .await,
+        "This changes Held items on MAY. Suggest it with entity_propose, so the person sees it before and after."
+    );
 }
 
 /// Another value this field can hold, or `None` when it has none here.

@@ -265,6 +265,70 @@ final class Easel {
     #expect(try light(calm: false, after: 0.05) < soon - 40)
     #expect(abs(soon - late) < 4)
   }
+
+  /// The game's lower edge catches a thin line of light above the shadow below it.
+  @Test func theGamesLowerEdgeCatchesLight() throws {
+    let look = Look.all[0]
+    let picture = look.picture()
+    let drawing = try draw(look)
+    let edge = Int(ceil(picture.hole.maxY - 0.5))
+    let across = (Int(picture.hole.minX) + 10)..<(Int(picture.hole.maxX) - 10)
+    func average(_ row: Int) -> Double {
+      Double(across.reduce(0) { $0 + Int(drawing.bytes[(row * drawing.width + $1) * 4]) }) / Double(across.count)
+    }
+    #expect(average(edge) > average(edge + 1) + 12, "\(average(edge)) vs \(average(edge + 1))")
+  }
+
+  /// A smaller frame stretched to the screen lines up with a full one instead of shifting off-centre.
+  @Test func aSmallFrameLinesUpWithAFullOne() throws {
+    let look = Look.all[1]
+    let picture = look.picture()
+    let box = look.screen.layout().keys[0].drawn.insetBy(dx: -8, dy: -8)
+    func centre(_ drawing: Drawing) -> (x: Double, y: Double) {
+      var (wx, wy, total) = (0.0, 0.0, 0.0)
+      for y in Int(box.minY)..<Int(box.maxY) {
+        for x in Int(box.minX)..<Int(box.maxX) {
+          let w = max(0, Double(drawing.bytes[(y * drawing.width + x) * 4]) - 80)
+          wx += Double(x) * w
+          wy += Double(y) * w
+          total += w
+        }
+      }
+      return (wx / total, wy / total)
+    }
+    let full = centre(try Easel(size: picture.size, ratio: 1).rest(picture))
+    let small = try Easel(size: picture.size, ratio: 1)
+    try small.draw(picture, .fresh(scale: 0.5))
+    try small.draw(picture, .moving(scale: 0.5))
+    try small.draw(picture, .moving(scale: 0.5))
+    let stretched = centre(small.drawing())
+    #expect(abs(stretched.x - full.x) < 0.3 && abs(stretched.y - full.y) < 0.3, "\(stretched) vs \(full)")
+  }
+
+  /// Mixing by halves settles all the way to the new picture, leaving no ghost of the old one.
+  @Test func mixingByHalvesLeavesNothingOfTheOldPicture() throws {
+    let look = Look.all[1]
+    let (held, rest) = (look.picture(), Look.all[0].picture())
+    let (fromHeld, fromRest) = try (Easel(size: held.size, ratio: 1), Easel(size: held.size, ratio: 1))
+    try fromHeld.draw(held, .fresh())
+    try fromRest.draw(rest, .fresh())
+    for _ in 0..<16 {
+      try fromHeld.draw(rest, .moving(scale: 1))
+      try fromRest.draw(rest, .moving(scale: 1))
+    }
+    let (a, b) = (fromHeld.drawing(), fromRest.drawing())
+    let box = look.screen.layout().keys[0].drawn
+    var left = 0
+    for y in Int(box.minY)..<Int(box.maxY) {
+      for x in Int(box.minX)..<Int(box.maxX) {
+        let i = (y * a.width + x) * 4
+        if a.bytes[i] != b.bytes[i] || a.bytes[i + 1] != b.bytes[i + 1] || a.bytes[i + 2] != b.bytes[i + 2] {
+          left += 1
+        }
+      }
+    }
+    #expect(left < 50, "\(left) pixels on A still differ after 16 moving frames")
+  }
 }
 
 extension ControllerScene {

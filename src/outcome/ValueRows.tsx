@@ -1,13 +1,22 @@
 import { Disclosure } from "@kb.ui/react";
 import { useEffect, useId, useRef, useState } from "react";
 import { type FieldValue, type RecordDetail, formatBytes, withLimit } from "../inspector/model";
-import type { EntitySchema, FieldDescriptor } from "../ipc/types";
+import type {
+  DerivedValue,
+  EntitySchema,
+  FieldAvailability,
+  FieldDescriptor,
+  RecordRef,
+} from "../ipc/types";
 import { Glide } from "../ui/Glide";
-import { SavedRow, ValueRow, type ValueSource, openControl } from "./ValueRow";
+import { DerivedSection } from "./DerivedSection";
+import { MemberAccordion, type MemberSlotGroup, shouldUseMemberAccordion } from "./MemberAccordion";
+import { AvailabilityRow, SavedRow, ValueRow, type ValueSource, openControl } from "./ValueRow";
 import {
   type FieldLimit,
   type NameEntry,
   type OutcomeNote,
+  type OutcomePiece,
   isOnlyChoice,
   memberName,
   namesFor,
@@ -20,17 +29,25 @@ import "./outcome.css";
 
 export type { ValueSource } from "./ValueRow";
 
+const NO_AVAILABILITY: Readonly<Record<string, FieldAvailability>> = {};
+const NO_DERIVED: readonly DerivedValue[] = [];
+
 export interface ValueRowsProps {
   readonly schema: EntitySchema;
   readonly base: Readonly<Record<string, FieldValue>>;
   readonly values: Readonly<Record<string, FieldValue>>;
   readonly limits: Readonly<Record<string, FieldLimit>>;
+  readonly availability?: Readonly<Record<string, FieldAvailability>>;
+  readonly derived?: readonly DerivedValue[];
+  readonly beforeDerived?: readonly DerivedValue[];
+  readonly afterDerived?: readonly DerivedValue[] | null;
   readonly names: ReadonlyMap<string, readonly NameEntry[]>;
   /** The record before and after, whose own names for what they hold come first. */
   readonly named?: readonly RecordDetail[];
   /** Where pictures are read from. Without it, a pictured value is chosen from a list. */
   readonly pictures?: PictureSource;
   readonly memberTitles: readonly string[];
+  readonly memberPieces?: readonly OutcomePiece[];
   readonly notes: readonly OutcomeNote[];
   readonly errors: Readonly<Record<string, string>>;
   readonly source: ValueSource;
@@ -42,6 +59,9 @@ export interface ValueRowsProps {
   readonly highlight: Highlight;
   /** Opens this value's control. Each new object opens it again. */
   readonly opening?: { readonly field: string } | null;
+  readonly onFocusField?: (field: string) => void;
+  readonly onJump?: (target: RecordRef, label?: string) => void;
+  readonly linkableSchemas?: ReadonlySet<string>;
   readonly onChange: (field: string, value: FieldValue) => void;
   /** Reports text that isn't a value yet, such as half an address. */
   readonly onRawError?: (field: string, error: string | null) => void;
@@ -59,9 +79,9 @@ interface Group {
 /** Enough to recognise a long run of bytes; the Bytes panel shows the rest. */
 const SHOWN_BYTES = 16;
 
-/** The short label needs its group's heading above it to make sense. */
+/** The short label needs a group or member heading above it to make sense. */
 const rowLabel = ({ label, display }: FieldDescriptor) =>
-  (display?.group ? display.short_label : null) ?? label;
+  (display?.group || display?.member != null ? display.short_label : null) ?? label;
 
 /** The number itself, with its name when no control above shows it. */
 function rawValue(value: FieldValue | undefined, names?: readonly NameEntry[]): string {
@@ -72,13 +92,58 @@ function rawValue(value: FieldValue | undefined, names?: readonly NameEntry[]): 
   return `${start} … (${value.value.length.toLocaleString("en-US")} bytes)`;
 }
 
+const isUnavailable = (
+  avail?: FieldAvailability,
+): avail is Exclude<FieldAvailability, { readonly state: "stored" }> =>
+  avail !== undefined && avail.state !== "stored";
+
+/** Collects visible member fields per slot in profile order. */
+function collectMemberSlots(
+  p: ValueRowsProps,
+  present: readonly FieldDescriptor[],
+  availability: Readonly<Record<string, FieldAvailability>>,
+): readonly MemberSlotGroup[] {
+  const bySlot = new Map<number, { fixed: string[]; fields: FieldDescriptor[] }>();
+  for (const field of present) {
+    const { technical = false, member = null } = field.display ?? {};
+    if (member === null) continue;
+    const unavailable = isUnavailable(availability[field.name]);
+    if (
+      p.only ? !p.only.has(field.name) : technical || (field.constraints.readonly && !unavailable)
+    )
+      continue;
+    const entry = bySlot.get(member) ?? { fixed: [], fields: [] };
+    bySlot.set(member, entry);
+    const limit = p.limits[field.name];
+    const value = p.values[field.name];
+    if (!unavailable && isOnlyChoice(limit, p.base[field.name], value)) {
+      entry.fixed.push(limit?.reason ?? `${rowLabel(field)} ${value?.value}`);
+    } else {
+      entry.fields.push(field);
+    }
+  }
+  return [...bySlot.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([slot, { fixed, fields }]) => ({ slot, fixed, fields }));
+}
+
 /** Splits fields into groups, both in the order the profile lists them. */
-function groupFields(p: ValueRowsProps, present: readonly FieldDescriptor[]): readonly Group[] {
+function groupFields(
+  p: ValueRowsProps,
+  present: readonly FieldDescriptor[],
+  availability: Readonly<Record<string, FieldAvailability>>,
+  skipMembers: boolean,
+): readonly Group[] {
   const groups = new Map<string, Group>();
   const members = new Set(present.flatMap((f) => f.display?.member ?? []));
   for (const field of present) {
     const { technical = false, group = null, member: slot = null } = field.display ?? {};
-    if (p.only ? !p.only.has(field.name) : technical || field.constraints.readonly) continue;
+    if (skipMembers && slot !== null) continue;
+    const unavailable = isUnavailable(availability[field.name]);
+    if (
+      p.only ? !p.only.has(field.name) : technical || (field.constraints.readonly && !unavailable)
+    )
+      continue;
     const member = members.size > 1 ? slot : null;
     const key = JSON.stringify([group, member]);
     const title = member === null ? group : (p.memberTitles[member] ?? memberName(group, member));
@@ -87,7 +152,7 @@ function groupFields(p: ValueRowsProps, present: readonly FieldDescriptor[]): re
 
     const limit = p.limits[field.name];
     const value = p.values[field.name]?.value;
-    if (isOnlyChoice(limit, p.base[field.name], p.values[field.name]))
+    if (!unavailable && isOnlyChoice(limit, p.base[field.name], p.values[field.name]))
       found.fixed.push(limit?.reason ?? `${rowLabel(field)} ${value}`);
     else found.fields.push(field);
   }
@@ -100,17 +165,48 @@ export function ValueRows(p: ValueRowsProps) {
   const root = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState<boolean | null>(null);
   const [skipAnimation, setSkipAnimation] = useState(false);
-  const { opening = null } = p;
+  const [localOpening, setLocalOpening] = useState<{ readonly field: string } | null>(null);
+  const opening = p.opening ?? localOpening;
+  const focusField = p.onFocusField ?? ((field: string) => setLocalOpening({ field }));
   const [lastOpening, setLastOpening] = useState(opening);
-  const present = p.schema.fields.filter((f) => Object.hasOwn(p.values, f.name));
-  const groups = groupFields(p, present);
+  const availability = p.availability ?? NO_AVAILABILITY;
+  const beforeDerived = p.beforeDerived ?? p.derived ?? NO_DERIVED;
+  const afterDerived = p.afterDerived ?? null;
+  const accordionDerived =
+    afterDerived !== null ? [...beforeDerived, ...afterDerived] : beforeDerived;
+  const present = p.schema.fields.filter(
+    (f) => Object.hasOwn(p.values, f.name) || Object.hasOwn(availability, f.name),
+  );
+  const memberSlots = collectMemberSlots(p, present, availability);
+  const useAccordion = shouldUseMemberAccordion(
+    p.schema.members,
+    memberSlots,
+    availability,
+    accordionDerived,
+  );
+  const groups = groupFields(p, present, availability, useAccordion);
   const namesOf = (field: FieldDescriptor) => namesFor(field, p.names, p.named ?? []);
 
   const row = (field: FieldDescriptor) => {
+    const avail = availability[field.name];
+    const limited = { ...withLimit(field, p.limits[field.name]), label: rowLabel(field) };
+    if (isUnavailable(avail)) {
+      return (
+        <AvailabilityRow
+          key={field.name}
+          field={limited}
+          availability={avail}
+          value={p.values[field.name]}
+          names={namesOf(field)}
+          locked={p.locked}
+          onEnable={p.saved ? undefined : p.onChange}
+        />
+      );
+    }
     const value = p.values[field.name];
     if (!value) return null;
     const shared = {
-      field: { ...withLimit(field, p.limits[field.name]), label: rowLabel(field) },
+      field: limited,
       base: p.base[field.name],
       value,
       names: namesOf(field),
@@ -129,13 +225,19 @@ export function ValueRows(p: ValueRowsProps) {
         highlight={p.highlight}
         onChange={p.onChange}
         onRawError={p.onRawError}
+        onJump={p.onJump}
+        linkableSchemas={p.linkableSchemas}
       />
     );
   };
 
-  const details = p.only ? [] : present;
-  const editable = details.filter((f) => f.display?.technical && !f.constraints.readonly);
-  const raw = details.filter((f) => f.constraints.readonly || namesOf(f));
+  const details = p.only ? [] : present.filter((f) => Object.hasOwn(p.values, f.name));
+  const editable = details.filter(
+    (f) => f.display?.technical && !f.constraints.readonly && !isUnavailable(availability[f.name]),
+  );
+  const raw = details.filter(
+    (f) => (f.constraints.readonly && !isUnavailable(availability[f.name])) || namesOf(f),
+  );
   if (opening !== lastOpening) {
     setLastOpening(opening);
     if (editable.some((f) => f.name === opening?.field)) {
@@ -145,17 +247,60 @@ export function ValueRows(p: ValueRowsProps) {
   }
   useEffect(() => {
     if (!opening) return;
-    // By the next frame Technical details has its full height, so its row can be scrolled to.
+    // By the next frame Technical details or an accordion panel has its full height.
     const frame = requestAnimationFrame(() => {
       const rows = root.current?.querySelectorAll<HTMLElement>("[data-field]") ?? [];
-      const row = [...rows].find(({ dataset }) => dataset.field === opening.field);
-      if (row) openControl(row);
+      const found = [...rows].find(({ dataset }) => dataset.field === opening.field);
+      if (found) openControl(found);
       setSkipAnimation(false);
     });
     return () => cancelAnimationFrame(frame);
   }, [opening]);
   // An error must stay in sight, and a record with nothing else to show starts open.
-  const open = editable.some((f) => p.errors[f.name]) || (opened ?? groups.length === 0);
+  const hasVisibleContent = groups.length > 0 || useAccordion;
+  const open = editable.some((f) => p.errors[f.name]) || (opened ?? !hasVisibleContent);
+  const memberSectionHeading = p.schema.members?.label;
+  const mergedWithGroup =
+    useAccordion && memberSectionHeading
+      ? groups.findIndex((g) => g.title === memberSectionHeading)
+      : -1;
+
+  const renderedSlots = useAccordion ? new Set(memberSlots.map((s) => s.slot)) : null;
+  const isTopDerived = (d: DerivedValue) =>
+    renderedSlots === null || d.member == null || !renderedSlots.has(d.member);
+  const topBeforeDerived = beforeDerived.filter(isTopDerived);
+  const topAfterDerived = afterDerived !== null ? afterDerived.filter(isTopDerived) : null;
+
+  const accordionNode =
+    useAccordion && p.schema.members ? (
+      <MemberAccordion
+        members={p.schema.members}
+        slots={memberSlots}
+        memberTitles={p.memberTitles}
+        memberPieces={p.memberPieces}
+        pictures={p.pictures}
+        base={p.base}
+        values={p.values}
+        source={p.source}
+        opening={opening}
+        renderRow={row}
+        renderDerived={(slot) => {
+          const slotBefore = beforeDerived.filter((d) => d.member === slot);
+          const slotAfter =
+            afterDerived !== null ? afterDerived.filter((d) => d.member === slot) : null;
+          if (slotBefore.length === 0 && (slotAfter?.length ?? 0) === 0) return null;
+          return (
+            <DerivedSection
+              before={slotBefore}
+              after={slotAfter}
+              onFocusField={focusField}
+              onJump={p.onJump}
+              linkableSchemas={p.linkableSchemas}
+            />
+          );
+        }}
+      />
+    ) : null;
 
   return (
     <div ref={root} className="crt-values">
@@ -172,8 +317,28 @@ export function ValueRows(p: ValueRowsProps) {
             </div>
           )}
           {fields.map(row)}
+          {mergedWithGroup === i && accordionNode}
         </div>
       ))}
+      {accordionNode && mergedWithGroup === -1 && (
+        <section aria-labelledby={memberSectionHeading ? `${id}-members` : undefined}>
+          {memberSectionHeading && (
+            <div id={`${id}-members`} className="crt-value-heading">
+              <h4>{memberSectionHeading}</h4>
+            </div>
+          )}
+          {accordionNode}
+        </section>
+      )}
+      {(topBeforeDerived.length > 0 || (topAfterDerived?.length ?? 0) > 0) && (
+        <DerivedSection
+          before={topBeforeDerived}
+          after={topAfterDerived}
+          onFocusField={focusField}
+          onJump={p.onJump}
+          linkableSchemas={p.linkableSchemas}
+        />
+      )}
       {raw.length + editable.length > 0 && (
         <Disclosure className="crt-value-details" open={open} onOpenChange={setOpened}>
           <Disclosure.Trigger>Technical details</Disclosure.Trigger>

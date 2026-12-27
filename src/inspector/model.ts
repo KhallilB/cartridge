@@ -1,17 +1,36 @@
+import {
+  NUMBER_RANGE,
+  isNumberKind,
+  parseDerivedValue,
+  parseFieldAvailability,
+  parseWireField,
+} from "../ipc/contracts";
 import type {
   CapabilityDescriptor,
+  DerivedListItem,
+  DerivedValue,
+  EnableStorageAction,
   EntitySchema,
+  FieldAvailability,
   FieldDescriptor,
-  NumberKind,
+  FieldLimit,
+  FieldValue,
   ParseResult,
+  ScaledIntSpec,
+  ScaledIntValue,
+  ValueOrigin,
 } from "../ipc/types";
-import type { FieldLimit } from "../outcome/model";
 
-export type FieldValue =
-  | { readonly kind: NumberKind | "pointer"; readonly value: number }
-  | { readonly kind: "bool"; readonly value: boolean }
-  | { readonly kind: "text" | "enum" | "entity_ref"; readonly value: string }
-  | { readonly kind: "bytes"; readonly value: readonly number[] };
+export { isNumberKind, NUMBER_RANGE, parseWireField };
+export type {
+  DerivedListItem,
+  DerivedValue,
+  EnableStorageAction,
+  FieldAvailability,
+  FieldValue,
+  ScaledIntValue,
+  ValueOrigin,
+};
 
 export type EntityRecord = {
   readonly schema_id: string;
@@ -25,6 +44,8 @@ export type RecordDetail = {
   readonly record: EntityRecord;
   readonly names: Readonly<Record<string, string>>;
   readonly limits: Readonly<Record<string, FieldLimit>>;
+  readonly availability?: Readonly<Record<string, FieldAvailability>>;
+  readonly derived?: readonly DerivedValue[];
 };
 export type InspectorDraft = {
   readonly baseline: Readonly<Record<string, FieldValue>>;
@@ -33,16 +54,7 @@ export type InspectorDraft = {
 };
 export type EditCapability = { readonly editable: boolean; readonly reason: string | null };
 
-/** What each kind of number can hold. */
-const NUMBER_RANGE: Readonly<Record<NumberKind, { readonly min: number; readonly max: number }>> = {
-  u8: { min: 0, max: 255 },
-  u16: { min: 0, max: 65535 },
-  u32: { min: 0, max: 4294967295 },
-  i8: { min: -128, max: 127 },
-  i16: { min: -32768, max: 32767 },
-};
 const MAX_POINTER = 4294967295;
-export const isNumberKind = (kind: string): kind is NumberKind => Object.hasOwn(NUMBER_RANGE, kind);
 const PTR_RE = /^(?:0x)?([0-9a-fA-F]{1,8})$/;
 const HEX_RE = /^[0-9a-fA-F]*$/;
 export const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -97,13 +109,41 @@ export const withLimit = (f: FieldDescriptor, limit?: FieldLimit): FieldDescript
       }
     : f;
 
-export const fieldValuesEqual = (a?: FieldValue, b?: FieldValue): boolean =>
-  !!a &&
-  !!b &&
-  a.kind === b.kind &&
-  (a.kind === "bytes" && b.kind === "bytes"
-    ? a.value.length === b.value.length && a.value.every((v, i) => v === b.value[i])
-    : a.value === b.value);
+export const scaledRawToDisplay = (raw: number, spec: ScaledIntSpec): number | null => {
+  if (!isWhole(raw) || raw < 0 || raw > spec.raw_max || spec.raw_max <= 0) return null;
+  return Number((BigInt(raw) * BigInt(spec.display_max)) / BigInt(spec.raw_max));
+};
+
+export const scaledDisplayToRaw = (display: number, spec: ScaledIntSpec): number =>
+  Number(
+    (BigInt(display) * BigInt(spec.raw_max) + BigInt(spec.display_max) - 1n) /
+      BigInt(spec.display_max),
+  );
+
+function scaledValuesEqual(a: ScaledIntValue, b: ScaledIntValue): boolean {
+  const [ad, ar] = [a.display ?? null, a.raw ?? null];
+  const [bd, br] = [b.display ?? null, b.raw ?? null];
+  if (ar !== null && br !== null) {
+    return ad !== null && bd !== null ? ar === br && ad === bd : ar === br;
+  }
+  return ad !== null && bd !== null && ad === bd;
+}
+
+export function fieldValuesEqual(a?: FieldValue, b?: FieldValue): boolean {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === "bytes" && b.kind === "bytes") {
+    return a.value.length === b.value.length && a.value.every((v, i) => v === b.value[i]);
+  }
+  if (a.kind === "scaled_int" && b.kind === "scaled_int") {
+    return scaledValuesEqual(a.value, b.value);
+  }
+  if (a.kind === "list" && b.kind === "list") {
+    return (
+      a.value.length === b.value.length && a.value.every((v, i) => fieldValuesEqual(v, b.value[i]))
+    );
+  }
+  return a.value === b.value;
+}
 
 export const createDraft = (r: EntityRecord): InspectorDraft => ({
   baseline: r.fields,
@@ -162,7 +202,12 @@ export function validateFieldValue(
   f: FieldDescriptor,
   v?: FieldValue,
   base?: FieldValue,
+  availability?: FieldAvailability,
 ): string | null {
+  if (availability && availability.state !== "stored") {
+    if (base && v && fieldValuesEqual(base, v)) return null;
+    return availability.reason || "This can't be changed";
+  }
   const ft = f.field_type;
   if (!v || v.kind !== ft.kind) return "This is the wrong kind of value";
   if (f.constraints.readonly && base)
@@ -181,6 +226,73 @@ export function validateFieldValue(
   } else if (ft.kind === "bytes" && v.kind === "bytes") {
     if (v.value.length !== ft.len) return `Needs ${ft.len} bytes`;
     if (v.value.some((x) => !inRange(x, 255))) return "Each byte must be 0 to 255";
+  } else if (ft.kind === "scaled_int" && v.kind === "scaled_int") {
+    if (base && fieldValuesEqual(base, v)) return null;
+    const d = v.value.display ?? null;
+    const r = v.value.raw ?? null;
+    if (d === null && r === null) return "Must provide a display or raw value";
+    if (r !== null && !inRange(r, ft.raw_max)) return `Raw value must be 0 to ${ft.raw_max}`;
+    const effectiveDisplay = d ?? (r !== null ? scaledRawToDisplay(r, ft) : null);
+    if (effectiveDisplay !== null) {
+      const min = Math.max(0, f.constraints.min ?? 0);
+      const max = Math.min(ft.display_max, f.constraints.max ?? ft.display_max);
+      if (!inRange(effectiveDisplay, max, min)) return `Must be ${min} to ${max}`;
+    }
+    if (d !== null && r !== null && scaledRawToDisplay(r, ft) !== d) {
+      return "Display and raw disagree; send only display";
+    }
+  } else if (ft.kind === "bitset" && v.kind === "bitset") {
+    if (!inRange(v.value, MAX_POINTER)) return "Must be a whole number";
+    const declaredMask = ft.bits.reduce((m, b) => (m | (1 << b.bit)) >>> 0, 0);
+    const undeclaredDiff =
+      base?.kind === "bitset"
+        ? ((v.value ^ base.value) & ~declaredMask) >>> 0 !== 0
+        : (v.value & ~declaredMask) >>> 0 !== 0;
+    if (undeclaredDiff) return "Can't change undeclared flags";
+    const selected = ft.bits.filter((b) => ((v.value >>> b.bit) & 1) === 1).length;
+    if (ft.min_selected != null && selected < ft.min_selected) {
+      return `Choose at least ${ft.min_selected}`;
+    }
+    if (ft.max_selected != null && selected > ft.max_selected) {
+      return `Choose at most ${ft.max_selected}`;
+    }
+  } else if (ft.kind === "list" && v.kind === "list") {
+    if (ft.item_type.kind === "list" || v.value.some((item) => item.kind === "list")) {
+      return "Nested lists aren't allowed";
+    }
+    const empty = ft.empty_value ?? null;
+    const nonEmpty = empty ? v.value.filter((item) => !fieldValuesEqual(item, empty)) : v.value;
+    if (nonEmpty.length < ft.min_len) {
+      return `Needs at least ${ft.min_len} ${ft.min_len === 1 ? "item" : "items"}`;
+    }
+    if (v.value.length > ft.max_len) {
+      return `Can have at most ${ft.max_len} ${ft.max_len === 1 ? "item" : "items"}`;
+    }
+    if (ft.gapless && empty) {
+      let seenEmpty = false;
+      for (const item of v.value) {
+        if (fieldValuesEqual(item, empty)) seenEmpty = true;
+        else if (seenEmpty) return "Can't leave an empty slot before another item";
+      }
+    }
+    if (ft.unique) {
+      for (let i = 0; i < nonEmpty.length; i++) {
+        for (let j = i + 1; j < nonEmpty.length; j++) {
+          if (fieldValuesEqual(nonEmpty[i], nonEmpty[j])) return "Items must be distinct";
+        }
+      }
+    }
+    const itemDesc: FieldDescriptor = {
+      name: f.name,
+      label: f.label,
+      field_type: ft.item_type,
+      constraints: ft.item_constraints,
+    };
+    for (const item of v.value) {
+      if (empty && fieldValuesEqual(item, empty)) continue;
+      const itemErr = validateFieldValue(itemDesc, item);
+      if (itemErr) return itemErr;
+    }
   }
   return null;
 }
@@ -190,14 +302,16 @@ export function validateDraft(
   s: EntitySchema,
   d: InspectorDraft,
   limits: Readonly<Record<string, FieldLimit>> = {},
+  availability: Readonly<Record<string, FieldAvailability>> = {},
 ): Readonly<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const f of s.fields) {
     const value = d.values[f.name];
     const base = d.baseline[f.name];
+    if (value === undefined && base === undefined) continue;
     if (fieldValuesEqual(base, value)) continue;
     const limit = limits[f.name];
-    const err = validateFieldValue(withLimit(f, limit), value, base);
+    const err = validateFieldValue(withLimit(f, limit), value, base, availability[f.name]);
     if (err) out[f.name] = limit?.reason ? `${err}. ${limit.reason}` : err;
   }
   return out;
@@ -206,12 +320,15 @@ export function validateDraft(
 export function buildChangedFields(
   s: EntitySchema,
   d: InspectorDraft,
+  availability: Readonly<Record<string, FieldAvailability>> = {},
 ): Readonly<Record<string, FieldValue>> {
   const fields: Record<string, FieldValue> = {};
   for (const f of s.fields) {
     const v = d.values[f.name];
+    const avail = availability[f.name];
     if (
       !f.constraints.readonly &&
+      (!avail || avail.state === "stored") &&
       d.dirtyFields.has(f.name) &&
       v &&
       !fieldValuesEqual(d.baseline[f.name], v)
@@ -244,30 +361,6 @@ export const resolveEditCapability = (caps: readonly CapabilityDescriptor[]): Ed
     ? { editable: true, reason: null }
     : { editable: false, reason: cap?.reason ?? "Cartridge can only read this game's records" };
 };
-
-export function parseWireField(raw: unknown): ParseResult<FieldValue> {
-  if (!isObj(raw) || typeof raw.kind !== "string")
-    return { ok: false, error: "invalid FieldValue" };
-  if (isNumberKind(raw.kind) || raw.kind === "pointer") {
-    const { min, max } =
-      raw.kind === "pointer" ? { min: 0, max: MAX_POINTER } : NUMBER_RANGE[raw.kind];
-    return inRange(raw.value, max, min)
-      ? { ok: true, value: { kind: raw.kind, value: raw.value } }
-      : { ok: false, error: `invalid ${raw.kind}` };
-  }
-  if (raw.kind === "bool" && typeof raw.value === "boolean")
-    return { ok: true, value: { kind: "bool", value: raw.value } };
-  if (
-    (raw.kind === "text" || raw.kind === "enum" || raw.kind === "entity_ref") &&
-    typeof raw.value === "string"
-  ) {
-    return { ok: true, value: { kind: raw.kind, value: raw.value } };
-  }
-  if (raw.kind === "bytes" && Array.isArray(raw.value) && raw.value.every((n) => inRange(n, 255))) {
-    return { ok: true, value: { kind: "bytes", value: raw.value } };
-  }
-  return { ok: false, error: `invalid ${raw.kind}` };
-}
 
 function parseEntityRecord(raw: unknown): ParseResult<EntityRecord> {
   if (
@@ -322,7 +415,38 @@ export function parseRecordDetail(raw: unknown): ParseResult<RecordDetail> {
       return { ok: false, error: `invalid limit for ${field}` };
     limits[field] = { min: limit.min, max: limit.max, reason: limit.reason };
   }
-  return { ok: true, value: { record: record.value, names: names.value, limits } };
+  let availability: Readonly<Record<string, FieldAvailability>> | undefined;
+  if (raw.availability !== undefined && raw.availability !== null) {
+    if (!isObj(raw.availability)) return { ok: false, error: "invalid availability" };
+    const parsedAvail: Record<string, FieldAvailability> = {};
+    for (const [field, entry] of Object.entries(raw.availability)) {
+      const p = parseFieldAvailability(entry);
+      if (!p.ok) return p;
+      parsedAvail[field] = p.value;
+    }
+    availability = parsedAvail;
+  }
+  let derived: readonly DerivedValue[] | undefined;
+  if (raw.derived !== undefined && raw.derived !== null) {
+    if (!Array.isArray(raw.derived)) return { ok: false, error: "invalid derived" };
+    const parsedDerived: DerivedValue[] = [];
+    for (const item of raw.derived) {
+      const p = parseDerivedValue(item);
+      if (!p.ok) return p;
+      parsedDerived.push(p.value);
+    }
+    derived = parsedDerived;
+  }
+  return {
+    ok: true,
+    value: {
+      record: record.value,
+      names: names.value,
+      limits,
+      ...(availability !== undefined ? { availability } : {}),
+      ...(derived !== undefined ? { derived } : {}),
+    },
+  };
 }
 
 export function parseEntityGetResponse(

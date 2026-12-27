@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseRecordView } from "./model";
+import type { FieldDescriptor } from "../ipc/types";
+import { namesFor, parseNameList, parseRecordView, shownValue } from "./model";
 
 describe("parseRecordView", () => {
   const view = (detail: object) => ({
@@ -88,5 +89,91 @@ describe("parseRecordView for someone on a map", () => {
     const nulls = { place: null, linked: null, link_problem: null };
     for (const parsed of [view({}), view(nulls, { shared: null })])
       expect(parsed.ok && parsed.value).toStrictEqual(plain);
+  });
+
+  it("reads OutcomePiece.summary, NameEntry.detail, and resolves names for List and I32 fields", () => {
+    const withSummary = parseRecordView({
+      ...plain,
+      outcome: {
+        main: { ...main, summary: "Custom gear" },
+        members: [{ ...main, summary: "4 custom skills" }],
+      },
+    });
+    expect(withSummary.ok).toBe(true);
+    if (withSummary.ok) {
+      expect(withSummary.value.outcome?.main.summary).toBe("Custom gear");
+      expect(withSummary.value.outcome?.members[0]?.summary).toBe("4 custom skills");
+    }
+
+    const nameList = parseNameList({
+      project_id: "p1",
+      rev: 0,
+      list: "skills",
+      names: [
+        { value: 1, name: "Dash", detail: "Light · 40" },
+        { value: 2, name: "Brace", detail: null },
+      ],
+    });
+    expect(nameList.ok).toBe(true);
+    if (nameList.ok) {
+      expect(nameList.value.names[0]?.detail).toBe("Light · 40");
+    }
+
+    const listField: FieldDescriptor = {
+      name: "skills",
+      label: "Skills",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "u16" },
+        item_constraints: { min: 1, max: 100, readonly: false },
+        min_len: 1,
+        max_len: 4,
+      },
+      constraints: { min: null, max: null, readonly: false },
+      display: {
+        short_label: "Skills",
+        group: "Crew",
+        member: 0,
+        names: "skills",
+        picture: null,
+        technical: false,
+      },
+    };
+    const lists = new Map([["skills", [{ value: 1, name: "Dash", detail: "Light · 40" }]]]);
+    const resolved = namesFor(listField, lists, [
+      {
+        record: {
+          schema_id: "squads",
+          id: "0",
+          fields: {
+            skills: {
+              kind: "list",
+              value: [
+                { kind: "u16", value: 1 },
+                { kind: "u16", value: 9 },
+              ],
+            },
+          },
+        },
+        names: { skills: "Dash, Grapple" },
+        limits: {},
+      },
+    ]);
+    expect(resolved).toEqual([
+      { value: 1, name: "Dash", detail: "Light · 40" },
+      { value: 9, name: "Grapple" },
+    ]);
+    expect(
+      shownValue(
+        {
+          kind: "list",
+          value: [
+            { kind: "u16", value: 1 },
+            { kind: "u16", value: 9 },
+          ],
+        },
+        resolved,
+      ),
+    ).toBe("Dash, Grapple");
   });
 });

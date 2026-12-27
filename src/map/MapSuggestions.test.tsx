@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { pointedAt } from "../approvals/pointedAt";
 import type { StudioClient } from "../ipc/client";
 import type { PreviewRecord } from "../outcome/model";
 import { stubStageSize } from "../testing/fakeStage";
@@ -372,6 +373,106 @@ describe("What the agent suggests on the map", () => {
         "The agent suggests bringing MOSS WARDEN here, to 4 across, 5 down (2 suggestions).",
       ),
     );
+  });
+});
+
+describe("Pointing at a suggestion's card", () => {
+  const cardOf = async (name: RegExp) =>
+    within(screen.getByRole("main", { name: "Agent chat" })).findByRole("group", { name });
+  const isLit = (el: Element) => el.hasAttribute("data-lit");
+
+  it("lights the person when the card is pointed at, and the reverse", async () => {
+    const { client } = await start();
+    await act(async () => {
+      const edits = ["lower:1", "lower:2"].map((entity_id, i) => ({
+        ...{ schema_id: "people", entity_id },
+        fields: { x: { kind: "u8", value: 4 + 6 * i } },
+      }));
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: 0, edits };
+      await client.invokeCommand("entity_batch_propose", asked);
+    });
+    await waitFor(() => expect(outlined().all).toEqual(["10,3", "4,4"]));
+    const [one, two] = [await cardOf(/lower:1/), await cardOf(/lower:2/)];
+    await waitFor(() => expect(wide()).toEqual([]));
+    fireEvent.pointerOver(within(two).getByRole("textbox", { name: "Across" }));
+    await rest();
+    // The whole suggestion is bright, and only the one it is about stands out.
+    expect([outlined().bright.sort(), wide()]).toEqual([["10,3", "4,4"], ["10,3"]]);
+    fireEvent.pointerLeave(two.closest("article") as HTMLElement);
+    await rest();
+    expect([outlined().bright, wide()]).toEqual([[], []]);
+    act(() => within(one).getByRole("textbox", { name: "Across" }).focus());
+    await rest();
+    expect(wide()).toEqual(["4,4"]);
+    // The keyboard is still there after the pointer went over another card.
+    fireEvent.pointerOver(within(two).getByRole("textbox", { name: "Across" }));
+    await rest();
+    expect(wide()).toEqual(["10,3"]);
+    fireEvent.pointerLeave(two.closest("article") as HTMLElement);
+    await rest();
+    expect(wide()).toEqual(["4,4"]);
+
+    expect([isLit(one), isLit(two)]).toEqual([false, false]);
+    point(10, 3);
+    expect([isLit(one), isLit(two)]).toEqual([false, true]);
+    // On the person as much as on their outline.
+    point(2, 4);
+    expect([isLit(one), isLit(two)]).toEqual([true, false]);
+    fireEvent.pointerLeave(canvas());
+    expect([isLit(one), isLit(two)]).toEqual([false, false]);
+  });
+
+  it("widens the outline also from a card about one record, until that goes away", async () => {
+    const { suggest, own } = await start();
+    const id = await suggest("lower:1", { x: 4 });
+    await waitFor(() => expect(outlined().all).toEqual(["4,4"]));
+    fireEvent.pointerOver(await screen.findByRole("textbox", { name: "Across" }));
+    await rest();
+    expect(wide()).toEqual(["4,4"]);
+    // A card that goes away tells of no pointer leaving it.
+    await own("changes_reject", id);
+    await waitFor(() => expect(pointedAt.get("card")).toEqual([]));
+  });
+
+  it("lights the whole card for someone who is folded away in it", async () => {
+    const { client } = await start();
+    const at = { "hold:1": 4, "lower:1": 4, "lower:2": 10, "lower:3": 6 };
+    await act(async () => {
+      const edits = Object.entries(at).map(([entity_id, value]) => ({
+        ...{ schema_id: "people", entity_id },
+        fields: { x: { kind: "u8", value } },
+      }));
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: 0, edits };
+      await client.invokeCommand("entity_batch_propose", asked);
+    });
+    await waitFor(() => expect(outlined().all).toEqual(["10,3", "4,4", "6,3"]));
+    const card = screen.getByRole("article");
+    const lit = () => [isLit(card), card.querySelectorAll("[data-lit]").length];
+    const more = await screen.findByRole("button", { name: "Show 1 more person" });
+    point(6, 3);
+    expect(lit()).toEqual([true, 0]);
+    point(4, 4);
+    expect(lit()).toEqual([false, 1]);
+    fireEvent.click(more);
+    point(6, 3);
+    expect(lit()).toEqual([false, 1]);
+    // Folded again it is still there, out of sight.
+    fireEvent.click(more);
+    point(4, 4);
+    point(6, 3);
+    expect(lit()).toEqual([true, 0]);
+  });
+
+  it("lights the whole card when it is about one record, until the map goes", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 4 });
+    await waitFor(() => expect(outlined().all).toEqual(["4,4"]));
+    const card = screen.getByRole("article");
+    point(4, 4);
+    expect(isLit(card)).toBe(true);
+    // The map goes, and with it whoever is pointed at there.
+    cleanup();
+    expect(pointedAt.get("map")).toEqual([]);
   });
 });
 

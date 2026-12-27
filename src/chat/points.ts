@@ -1,5 +1,6 @@
 import type { EntitySchema } from "../ipc/types";
-import { MOST_POINTS, type MapPoint, pointMark } from "../map/points";
+import { type MapLook, isOn, refKey } from "../map/look";
+import { MOST_POINTS, type MapPoint, pointMark, spotInWords } from "../map/points";
 import { type Attachment, attachmentLabel, plainName } from "./context";
 
 const NUMBERS = Array.from({ length: MOST_POINTS }, (_, i) => i + 1);
@@ -22,12 +23,79 @@ export const freeNumber = (text: string, points: readonly MapPoint[]) => {
 
 /** What the agent gets for a point. */
 export function pointToSend(point: MapPoint, schemas: readonly EntitySchema[]): Attachment {
-  const { n, mapId, mapName, at, name, record } = point;
-  if (!record) return { kind: "place", n, mapId, mapName, ...at };
+  const { n, mapId, mapName, at, to, name, record } = point;
+  if (!record) return { kind: "place", n, mapId, mapName, ...at, ...(to ? { to } : {}) };
   const { schema_id: schemaId, id: entityId } = record;
   const schemaLabel = schemas.find(({ id }) => id === schemaId)?.label ?? schemaId;
   const label = name ?? "";
   return { kind: "entity", n, schemaId, schemaLabel, entityId, label, at: { ...at, mapName } };
+}
+
+export interface CheckedPoints {
+  readonly attachments: readonly Attachment[];
+  readonly refreshed: readonly MapPoint[];
+  readonly warnings: readonly string[];
+}
+
+/** Verifies every point against fresh map data: refreshes moved/renamed people and warns on gone ones. */
+export async function checkPoints(
+  points: readonly MapPoint[],
+  schemas: readonly EntitySchema[],
+  readMap: (mapId: string) => Promise<MapLook>,
+): Promise<CheckedPoints> {
+  const attachments: Attachment[] = [];
+  const refreshed: MapPoint[] = [];
+  const warnings: string[] = [];
+  const looks = new Map<string, MapLook | null>();
+  const mapIds = [...new Set(points.map(({ mapId }) => mapId))];
+  await Promise.all(
+    mapIds.map(async (mapId) => {
+      try {
+        looks.set(mapId, await readMap(mapId));
+      } catch {
+        looks.set(mapId, null);
+      }
+    }),
+  );
+  for (const point of points) {
+    const look = looks.get(point.mapId) ?? null;
+    const label = point.name !== null ? plainName(point.name) : spotInWords(point);
+    if (!look) {
+      warnings.push(
+        `${pointMark(point.n)} ${label} on ${plainName(point.mapName)} wasn't sent because that map is gone.`,
+      );
+      continue;
+    }
+    if (point.record) {
+      const target = refKey(point.record);
+      const found = look.marks.find((mark) => mark.record && refKey(mark.record) === target);
+      if (!found) {
+        warnings.push(
+          `${pointMark(point.n)} ${label} isn't on ${plainName(look.name)} any more, so it wasn't sent.`,
+        );
+        continue;
+      }
+      const fresh: MapPoint = {
+        ...point,
+        mapName: look.name,
+        at: { x: found.x, y: found.y },
+        name: found.name,
+      };
+      refreshed.push(fresh);
+      attachments.push(pointToSend(fresh, schemas));
+      continue;
+    }
+    if (!isOn(look, point.at) || (point.to && !isOn(look, point.to))) {
+      warnings.push(
+        `${pointMark(point.n)} ${spotInWords(point)} isn't on ${plainName(look.name)} any more, so it wasn't sent.`,
+      );
+      continue;
+    }
+    const fresh: MapPoint = { ...point, mapName: look.name };
+    refreshed.push(fresh);
+    attachments.push(pointToSend(fresh, schemas));
+  }
+  return { attachments, refreshed, warnings };
 }
 
 /** The points of a second message under numbers that the first one doesn't have, and its text with
@@ -41,8 +109,11 @@ export function renumber(first: string, text: string, points: readonly MapPoint[
     const n = first.includes(mark) ? freeNumber(taken, []) : point.n;
     if (n === null) {
       const who = point.name === null ? "" : `${plainName(point.name)}, `;
-      const { mapId, mapName, at } = point;
-      said.set(mark, `(${who}${attachmentLabel({ kind: "place", mapId, mapName, ...at })})`);
+      const { mapId, mapName, at, to } = point;
+      said.set(
+        mark,
+        `(${who}${attachmentLabel({ kind: "place", mapId, mapName, ...at, ...(to ? { to } : {}) })})`,
+      );
       continue;
     }
     kept.push({ ...point, n });

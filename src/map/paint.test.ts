@@ -54,6 +54,8 @@ interface Options {
   readonly dim?: Readonly<{ rect: Rect; by: number }>;
   readonly suggested?: readonly Suggested[];
   readonly points?: readonly PaintedPoint[];
+  readonly draftArea?: Rect;
+  readonly cursor?: Square;
 }
 type Call = readonly [what: string, args: readonly unknown[], style: Record<string, unknown>];
 
@@ -85,6 +87,8 @@ function draw(zoom: number, options: Options = {}) {
     past: options.past,
     suggested: options.suggested,
     points: options.points,
+    draftArea: options.draftArea,
+    cursor: options.cursor,
   });
   return (...names: string[]) => calls.filter(([name]) => names.includes(name));
 }
@@ -801,4 +805,31 @@ it("puts two on one square side by side, over whatever is suggested there", () =
     "fillText",
   );
   expect(calls.slice(-2).map(([name]) => name)).toEqual(["fillText", "fillText"]);
+});
+
+it("draws area points with a dashed frame, live draft areas, keyboard cursor, and lit halos", () => {
+  const area = {
+    n: 3,
+    rect: { x: 3 * 16, y: 4 * 16, w: 3 * 16, h: 2 * 16 },
+    isSomeone: false,
+    isArea: true,
+    nth: 0,
+    of: 1,
+  };
+  const plain = draw(2, { points: [area] });
+  expect(plain("strokeRect").filter(isDashed)).toHaveLength(2);
+  expect(plain("fillText").map(([, [text]]) => text)).toEqual(["3"]);
+  // Lit area draws a wider dashed stroke plus an extra halo arc around the badge.
+  const lit = draw(2, { points: [{ ...area, isLit: true }] });
+  const plainWidth = Number(plain("strokeRect").filter(isDashed).at(-1)?.[2].lineWidth);
+  const litWidth = Number(lit("strokeRect").filter(isDashed).at(-1)?.[2].lineWidth);
+  expect(litWidth).toBeGreaterThan(plainWidth);
+  expect(lit("arc").length).toBeGreaterThan(plain("arc").length);
+  // Live draft area and keyboard cursor both draw cleanly.
+  const preview = draw(2, {
+    draftArea: { x: 16, y: 16, w: 32, h: 32 },
+    cursor: { x: 2, y: 2 },
+  });
+  expect(preview("strokeRect").filter(isDashed)).toHaveLength(2);
+  expect(preview("moveTo")).toHaveLength(2);
 });

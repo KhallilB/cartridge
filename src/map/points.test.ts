@@ -1,7 +1,14 @@
 import { expect, it } from "vitest";
 import { createDraftStore, mapPoints } from "../chat/draft";
 import type { MapLook, MapMark, Square } from "./look";
-import { type LastPoint, pointAt, pointMark, spotInWords } from "./points";
+import {
+  type LastPoint,
+  normalizeArea,
+  pointArea,
+  pointAt,
+  pointMark,
+  spotInWords,
+} from "./points";
 
 const mark = (name: string, x: number, y: number, id: string | null = name): MapMark => ({
   kind: id ? "person" : "door",
@@ -114,4 +121,25 @@ it("takes over where someone stands in a newer version, and leaves the others wh
   // Gone, they stay where they were last.
   points.follow(lookOf("deck", []));
   expect(points.get().map(({ at }) => at.x)).toEqual([4, 0]);
+});
+
+it("normalizes an area whichever way you drag, deduplicates it, and treats one square as a single point", () => {
+  expect(normalizeArea({ x: 8, y: 9 }, { x: 3, y: 4 })).toEqual({
+    at: { x: 3, y: 4 },
+    to: { x: 8, y: 9 },
+  });
+  expect(normalizeArea({ x: 4, y: 4 }, { x: 4, y: 4 })).toEqual({
+    at: { x: 4, y: 4 },
+    to: null,
+  });
+  const { points, all } = start();
+  let last: LastPoint | null = null;
+  last = pointArea(points, DECK, { x: 6, y: 5 }, { x: 1, y: 2 }, [], last, true);
+  expect(all()).toEqual(["① 1 across, 2 down to 6 across, 5 down"]);
+  // Same corners in opposite order do not create a duplicate area point.
+  last = pointArea(points, DECK, { x: 1, y: 2 }, { x: 6, y: 5 }, [], last, true);
+  expect(all()).toHaveLength(1);
+  // Start and end on the same square fall back to a single point (person if present).
+  last = pointArea(points, DECK, CROWD, CROWD, [ANN, BOB], last, true);
+  expect(all()).toEqual(["① 1 across, 2 down to 6 across, 5 down", "② ANN"]);
 });

@@ -37,6 +37,7 @@ import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { AgentNote, AgentStatus, SuggestedStatus } from "./AgentNote";
+import { MapContextMenu, type MapMenuTarget } from "./MapContextMenu";
 import { HeldNotice, MapEditor, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
 import { MapReview, WaitingFor } from "./MapReview";
@@ -57,7 +58,7 @@ import { mapLayout } from "./mapLayout";
 import { METATILE_PX } from "./mapModel";
 import { type MapStore, type Pick, escapeStep, useMapState } from "./mapStore";
 import { isDrawnAlike, sidesOf } from "./place";
-import { type LastPoint, type MapPoint, type MapPoints, pointAt } from "./points";
+import { type LastPoint, type MapPoint, type MapPoints, pointArea, pointAt } from "./points";
 import { useMapView } from "./useMapLook";
 import {
   type MapSuggestion,
@@ -177,6 +178,11 @@ export interface MapViewerProps {
   /** Where what you point at goes. Without it there is no Point. */
   readonly points?: MapPoints;
   readonly pointsBack?: PointNoteProps["back"];
+  /** Moves focus to the chat message box after picking from "Ask about this"; absent without built-in agent. */
+  readonly askAbout?: {
+    readonly run: () => void;
+    readonly focusRef: RefObject<HTMLTextAreaElement | null>;
+  };
   /** The pane the agent asked for after what it points to. */
   readonly agentWants?: AgentPane | null;
   /** Opens that, or what it points to off the map. `onShow` runs once nothing is in the way. */
@@ -204,6 +210,7 @@ export function MapViewer({
   adjustments: shared,
   points,
   pointsBack,
+  askAbout,
   agentWants = null,
   onBackElsewhere,
 }: MapViewerProps) {
@@ -230,6 +237,8 @@ export function MapViewer({
     points?.isFull ?? (() => false),
   );
   const [lastPoint, setLastPoint] = useState<LastPoint | null>(null);
+  const [cursorNote, setCursorNote] = useState<string | null>(null);
+  const [menuTarget, setMenuTarget] = useState<MapMenuTarget | null>(null);
   const reviewedId = review?.proposalId ?? null;
   /** Why the last review ended by itself, for as long as who was picked then still is. */
   const [ended, setEnded] = useState<{ readonly why: string; readonly at: string } | null>(null);
@@ -431,6 +440,34 @@ export function MapViewer({
     const known = keys.flatMap((key) => read.marks.find((mark) => markKey(mark) === key) ?? []);
     setLastPoint(pointAt(points, read, at, known, lastPoint, byPointer));
   };
+  /** Marks a normalized area, or falls back to a single point when start and end match. */
+  const onPointArea = (from: Square, to: Square, under: readonly MapMark[], byPointer: boolean) => {
+    if (byPointer) points?.focus();
+    if (!points || !read) return;
+    const keys = under.map(markKey);
+    const known = keys.flatMap((key) => read.marks.find((mark) => markKey(mark) === key) ?? []);
+    setLastPoint(pointArea(points, read, from, to, known, lastPoint, byPointer));
+  };
+  const onMenu = askAbout
+    ? (mark: MapMark, x: number, y: number, opener: HTMLElement) =>
+        setMenuTarget({ mark, x, y, opener })
+    : undefined;
+  const onAskAbout = (mark: MapMark) => {
+    if (!askAbout || mapId === null) return;
+    store.dispatch({ type: "stopPointing" });
+    const key = markKey(mark);
+    if (key === pickedKey) {
+      edits.onStay();
+      if (isReviewing) store.dispatch({ type: "closeReview" });
+      askAbout.run();
+      return;
+    }
+    edits.onLeave(() => {
+      store.dispatch({ type: "discard" });
+      store.dispatch({ type: "pick", pick: { mapId, key } });
+      askAbout.run();
+    }, askAbout.focusRef);
+  };
   const onPick = (mark: MapMark, bring = false) => {
     if (pointing) return onPoint(mark, [mark], false);
     const key = markKey(mark);
@@ -455,6 +492,7 @@ export function MapViewer({
     return step?.type === "clearPick" && !picked ? null : step;
   };
   const stepBack = () => {
+    if (stage.current?.cancelPointArea()) return true;
     const step = nextStep();
     if (step?.type === "clearPick") goBack();
     else if (step) store.dispatch(step);
@@ -740,6 +778,7 @@ export function MapViewer({
           points={allPoints}
           isFull={isPointsFull}
           last={lastPoint?.n ?? null}
+          cursorNote={cursorNote}
         />
       )}
       {points && (
@@ -802,6 +841,9 @@ export function MapViewer({
                 moveSuggested(adjustments, proposal, each, to);
               }}
               onPointed={() => points?.focus()}
+              onArea={onPointArea}
+              onCursor={setCursorNote}
+              onMenu={onMenu}
               onSquare={(x, y, under) => {
                 if (pointing) return onPoint({ x, y }, under, true);
                 // Empty ground keeps the pick, so a double click there can mean something else.
@@ -893,7 +935,12 @@ export function MapViewer({
               </div>
               {isPickShown && <WaitingFor suggested={waitingFor} onReview={openReview} />}
               {shown && !picked && (
-                <MapPeople look={shown} mapNames={mapNames} onPick={(mark) => onPick(mark, true)} />
+                <MapPeople
+                  look={shown}
+                  mapNames={mapNames}
+                  onPick={(mark) => onPick(mark, true)}
+                  onMenu={onMenu}
+                />
               )}
               {canShow && shown && picked.record && (
                 <MapEditor
@@ -945,6 +992,14 @@ export function MapViewer({
           canSave={false}
           statusRef={heldStatus}
           onDiscard={() => store.dispatch({ type: "discard" })}
+        />
+      )}
+      {askAbout && (
+        <MapContextMenu
+          target={menuTarget}
+          onClose={() => setMenuTarget(null)}
+          onAskAbout={onAskAbout}
+          focusTarget={askAbout.focusRef}
         />
       )}
     </section>

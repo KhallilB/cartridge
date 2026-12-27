@@ -358,6 +358,11 @@
   font-size: 12px;
 }
 
+.crt-attachment[data-lit] {
+  outline: 2px solid var(--kb-color-fg);
+  outline-offset: 2px;
+}
+
 .crt-attachment > .kb-button[data-size] {
   min-width: 20px;
   height: 20px;

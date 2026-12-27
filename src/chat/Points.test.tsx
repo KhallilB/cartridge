@@ -629,3 +629,280 @@ describe("Where Point is", () => {
     expect(onMap()).toEqual(["① 5 across, 6 down, Lower Stair"]);
   });
 });
+
+describe("Areas, keyboard pointing, freshness, lighting, and Ask about this", () => {
+  function dragSquares(from: readonly [number, number], to: readonly [number, number]) {
+    const view = (document.querySelector(".crt-map-marks") as HTMLElement).style.transform;
+    const [left = 0, top = 0, zoom = 1] = view.match(/-?[\d.]+/g)?.map(Number) ?? [];
+    const spot = ([x, y]: readonly [number, number]) => ({
+      clientX: left + (x + 0.5) * zoom * 16,
+      clientY: top + (y + 0.5) * zoom * 16,
+    });
+    const [a, b] = [spot(from), spot(to)];
+    fireEvent.pointerDown(canvas(), { ...a, pointerId: 1, button: 0, buttons: 1 });
+    fireEvent.pointerMove(canvas(), { ...b, pointerId: 1, button: 0, buttons: 1 });
+    fireEvent.pointerUp(canvas(), { ...b, pointerId: 1, button: 0, buttons: 0 });
+    fireEvent.click(canvas(), { ...b, detail: 1 });
+  }
+
+  it("drags out an area, whichever way you drag", async () => {
+    const { prompts } = await start();
+    type("Keep ");
+    point();
+    // Drag down-right from (3, 4) to (8, 6).
+    dragSquares([3, 4], [8, 6]);
+    expect(box().value).toBe("Keep ①");
+    expect(document.activeElement).toBe(box());
+    expect(onMap()).toEqual(["① 3 across, 4 down to 8 across, 6 down, Lower Stair"]);
+    expect(attached()).toEqual(["① 3 across, 4 down to 8 across, 6 down on Lower Stair"]);
+    // Dragging up-left across the exact same corners deduplicates to the same area.
+    dragSquares([8, 6], [3, 4]);
+    expect(onMap()).toHaveLength(1);
+    // Dragging up-left on another region normalizes corners to min..max.
+    type("Keep ① and |");
+    dragSquares([5, 5], [1, 2]);
+    expect(box().value).toBe("Keep ① and ②");
+    expect(onMap()).toEqual([
+      "① 3 across, 4 down to 8 across, 6 down, Lower Stair",
+      "② 1 across, 2 down to 5 across, 5 down, Lower Stair",
+    ]);
+    // Escape during an active area drag cancels ONLY the area drag, keeping pointing on.
+    const view = (document.querySelector(".crt-map-marks") as HTMLElement).style.transform;
+    const [left = 0, top = 0, zoom = 1] = view.match(/-?[\d.]+/g)?.map(Number) ?? [];
+    const at = (x: number, y: number) => ({
+      clientX: left + (x + 0.5) * zoom * 16,
+      clientY: top + (y + 0.5) * zoom * 16,
+    });
+    fireEvent.pointerDown(canvas(), { ...at(1, 1), pointerId: 2, button: 0, buttons: 1 });
+    fireEvent.pointerMove(canvas(), { ...at(4, 3), pointerId: 2, button: 0, buttons: 1 });
+    fireEvent.keyDown(canvas(), { key: "Escape" });
+    fireEvent.pointerUp(canvas(), { ...at(4, 3), pointerId: 2, button: 0, buttons: 0 });
+    fireEvent.click(canvas(), { ...at(4, 3), detail: 1 });
+    expect(isPointing()).toBe(true);
+    expect(onMap()).toHaveLength(2);
+    // Second Escape exits pointing.
+    fireEvent.keyDown(canvas(), { key: "Escape" });
+    expect(isPointing()).toBe(false);
+    send();
+    const lines = [
+      MAP,
+      "- ① 3 across, 4 down to 8 across, 6 down on Lower Stair [map_id=lower x=3 y=4 to_x=8 to_y=6]",
+      "- ② 1 across, 2 down to 5 across, 5 down on Lower Stair [map_id=lower x=1 y=2 to_x=5 to_y=5]",
+    ];
+    await waitFor(() => expect(prompts).toEqual([`Keep ① and ②${HEADER}${lines.join("\n")}`]));
+    const shown = [...document.querySelectorAll(".crt-chat-prompt .crt-attachment")];
+    expect(shown.map((each) => each.textContent)).toEqual(
+      lines.map((line) => line.slice(2).replace(/ \[.*/, "")),
+    );
+  });
+
+  it("marks an area by keyboard", async () => {
+    const { prompts } = await start();
+    type("Clear ");
+    point();
+    canvas().focus();
+    // Move cursor to (0, 0) from wherever it starts by clamping top-left, then step to (3, 4).
+    for (let i = 0; i < 12; i++) fireEvent.keyDown(canvas(), { key: "ArrowLeft" });
+    for (let i = 0; i < 8; i++) fireEvent.keyDown(canvas(), { key: "ArrowUp" });
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(canvas(), { key: "ArrowRight" });
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(canvas(), { key: "ArrowDown" });
+    // Stretch area with Shift + arrows, then cancel with Escape (stays in pointing).
+    fireEvent.keyDown(canvas(), { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(canvas(), { key: "ArrowDown", shiftKey: true });
+    fireEvent.keyDown(canvas(), { key: "Escape" });
+    expect(isPointing()).toBe(true);
+    expect(onMap()).toEqual([]);
+    // Stretch again up-left from (4, 5) to (2, 3) and commit with Enter.
+    fireEvent.keyDown(canvas(), { key: "ArrowLeft", shiftKey: true });
+    fireEvent.keyDown(canvas(), { key: "ArrowLeft", shiftKey: true });
+    fireEvent.keyDown(canvas(), { key: "ArrowUp", shiftKey: true });
+    fireEvent.keyDown(canvas(), { key: "ArrowUp", shiftKey: true });
+    fireEvent.keyDown(canvas(), { key: "Enter" });
+    expect(box().value).toBe("Clear ①");
+    expect(onMap()).toEqual(["① 2 across, 3 down to 4 across, 5 down, Lower Stair"]);
+    // Escape now exits pointing.
+    fireEvent.keyDown(canvas(), { key: "Escape" });
+    expect(isPointing()).toBe(false);
+    send();
+    await waitFor(() =>
+      expect(prompts).toEqual([
+        `Clear ①${HEADER}${MAP}\n- ① 2 across, 3 down to 4 across, 5 down on Lower Stair [map_id=lower x=2 y=3 to_x=4 to_y=5]`,
+      ]),
+    );
+  });
+
+  it("refreshes a point's name and square before sending when the person moved or was renamed", async () => {
+    let renamed = false;
+    const { prompts } = await start({
+      answer: async (name, params, usual) => {
+        const reply = (await usual()) as {
+          look: { marks: { name: string; x: number; y: number }[] };
+        };
+        if (!renamed || name !== "map_look" || params.rev !== undefined) return reply;
+        const marks = reply.look.marks.map((each) =>
+          each.name === "MOSS WARDEN" ? { ...each, name: "REED CANTOR", x: 9, y: 2 } : each,
+        );
+        return { ...reply, look: { ...reply.look, marks } };
+      },
+    });
+    type("Talk to ");
+    point();
+    click(2, 4);
+    expect(box().value).toBe("Talk to ①");
+    renamed = true;
+    send();
+    await waitFor(() =>
+      expect(prompts).toEqual([
+        `Talk to ①${HEADER}${MAP}\n- ① People: REED CANTOR, 9 across, 2 down on Lower Stair [schema_id=people entity_id=lower:1]`,
+      ]),
+    );
+  });
+
+  it("turns a point into a warning when its person or map is gone, and does not send it", async () => {
+    let dropWarden = false;
+    let dropHold = false;
+    const { prompts } = await start({
+      answer: async (name, params, usual) => {
+        if (name === "map_look" && params.rev === undefined && dropHold && params.map_id === "hold")
+          throw { code: "NOT_FOUND", message: "no such map" };
+        const reply = (await usual()) as { look: { marks: { name: string }[] } };
+        if (name !== "map_look" || params.rev !== undefined || !dropWarden) return reply;
+        const marks = reply.look.marks.filter((each) => each.name !== "MOSS WARDEN");
+        return { ...reply, look: { ...reply.look, marks } };
+      },
+    });
+    type("Swap ");
+    point();
+    click(2, 4);
+    type("Swap ① and |");
+    click(6, 6);
+    dropWarden = true;
+    send();
+    // Valid point ② still sends; gone person ① does NOT send and turns into an inline warning.
+    await waitFor(() =>
+      expect(prompts).toEqual([
+        `Swap ① and ②${HEADER}${MAP}\n- ② 6 across, 6 down on Lower Stair [map_id=lower x=6 y=6]`,
+      ]),
+    );
+    expect(
+      await within(chat()).findByText(/① MOSS WARDEN isn't on Lower Stair any more/),
+    ).toBeTruthy();
+    await canSend();
+    // Now test a point on another map whose map is gone.
+    dropWarden = false;
+    click(5, 7);
+    fireEvent.click(await screen.findByRole("button", { name: "Go to Hold" }));
+    await waitFor(() => expect(canvas()?.getAttribute("aria-label")).toContain("Map of Hold"));
+    await isDrawn();
+    point();
+    type("Compare ");
+    click(2, 1);
+    fireEvent.click(button("Point"));
+    const mapInput = screen.getByRole<HTMLInputElement>("combobox", { name: "Map" });
+    mapInput.focus();
+    fireEvent.input(mapInput, { target: { value: "Lower" }, inputType: "insertText" });
+    fireEvent.click(await screen.findByRole("option", { name: "Lower Stair" }));
+    await isDrawn();
+    point();
+    type("Compare ① and |");
+    click(6, 6);
+    dropHold = true;
+    send();
+    await waitFor(() =>
+      expect(prompts[1]).toBe(
+        `Compare ① and ②${HEADER}${MAP}\n- ② 6 across, 6 down on Lower Stair [map_id=lower x=6 y=6]`,
+      ),
+    );
+    expect(await within(chat()).findByText(/Hold wasn't sent/)).toBeTruthy();
+  });
+
+  it("lights the marker when its number in the text or bar is pointed at, and the reverse", async () => {
+    await start();
+    type("Swap ");
+    point();
+    click(2, 4);
+    type("Swap ① and |");
+    click(6, 6);
+    const chipOne = within(chat())
+      .getByRole("button", { name: /^Remove ①/ })
+      .closest("li") as HTMLElement;
+    const barOne = button(/^Remove ①/, map());
+    expect(chipOne.hasAttribute("data-lit")).toBe(false);
+    expect(barOne.hasAttribute("data-lit")).toBe(false);
+    // Pointing at marker ① on the map lights its chip in the composer and its button in the bar.
+    const view = (document.querySelector(".crt-map-marks") as HTMLElement).style.transform;
+    const [left = 0, top = 0, zoom = 1] = view.match(/-?[\d.]+/g)?.map(Number) ?? [];
+    const onWarden = { clientX: left + 2.5 * zoom * 16, clientY: top + 4.5 * zoom * 16 };
+    fireEvent.pointerMove(canvas(), onWarden);
+    expect(chipOne.hasAttribute("data-lit")).toBe(true);
+    expect(barOne.hasAttribute("data-lit")).toBe(true);
+    // Leaving the map clears the highlight.
+    fireEvent.pointerLeave(canvas());
+    expect(chipOne.hasAttribute("data-lit")).toBe(false);
+    expect(barOne.hasAttribute("data-lit")).toBe(false);
+    // Hovering chip ① in the composer lights bar ① and marker ① (verified in paint/MapPointing too).
+    fireEvent.pointerEnter(chipOne);
+    expect(barOne.hasAttribute("data-lit")).toBe(true);
+    fireEvent.pointerLeave(chipOne);
+    expect(barOne.hasAttribute("data-lit")).toBe(false);
+    // Moving caret onto ① in the message text lights bar ① as well.
+    box().focus();
+    box().setSelectionRange(5, 5);
+    fireEvent.select(box());
+    expect(barOne.hasAttribute("data-lit")).toBe(true);
+  });
+
+  it("asks about someone from the menu and moves to the message box", async () => {
+    await start();
+    const view = (document.querySelector(".crt-map-marks") as HTMLElement).style.transform;
+    const [left = 0, top = 0, zoom = 1] = view.match(/-?[\d.]+/g)?.map(Number) ?? [];
+    const onWarden = { clientX: left + 2.5 * zoom * 16, clientY: top + 4.5 * zoom * 16 };
+    // Right-click on empty ground does not open the menu.
+    fireEvent.contextMenu(canvas(), {
+      clientX: left + 6.5 * zoom * 16,
+      clientY: top + 6.5 * zoom * 16,
+    });
+    expect(screen.queryByRole("menuitem", { name: "Ask about this" })).toBeNull();
+    // Right-click on MOSS WARDEN opens kbui Menu with "Ask about this".
+    fireEvent.contextMenu(canvas(), onWarden);
+    const askItem = await screen.findByRole("menuitem", { name: "Ask about this" });
+    fireEvent.click(askItem);
+    await waitFor(() =>
+      expect(document.querySelector(".crt-chat-picked-words")?.textContent).toBe(
+        "MOSS WARDEN · Lower Stair",
+      ),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(box()));
+    // Make an unsaved edit on MOSS WARDEN, then open menu on Person 3 via keyboard menu key.
+    await screen.findByRole("textbox", { name: "Across" });
+    fireEvent.keyDown(canvas(), { key: "ArrowRight" });
+    await screen.findByText("1 change, not saved", { selector: "output" });
+    const third = mark("Person 3");
+    third.focus();
+    fireEvent.keyDown(third, { key: "ContextMenu" });
+    const askThird = await screen.findByRole("menuitem", { name: "Ask about this" });
+    fireEvent.click(askThird);
+    // Must ask about unsaved map changes first!
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.querySelector(".crt-map-picked h3")?.textContent).toBe("MOSS WARDEN");
+    // Open again with Shift+F10 and discard edits: picks Person 3 and focuses message box.
+    third.focus();
+    fireEvent.keyDown(third, { key: "F10", shiftKey: true });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Ask about this" }));
+    const confirmDialog = await screen.findByRole("dialog");
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "Discard edits" }));
+    await waitFor(() =>
+      expect(document.querySelector(".crt-chat-picked-words")?.textContent).toBe(
+        "Person 3 · Lower Stair",
+      ),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(box()));
+    // When built-in agent is not set up, "Ask about this" is not shown.
+    cleanup();
+    await start({ configured: false });
+    fireEvent.contextMenu(canvas(), onWarden);
+    expect(screen.queryByRole("menuitem", { name: "Ask about this" })).toBeNull();
+  });
+});

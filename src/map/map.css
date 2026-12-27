@@ -144,6 +144,19 @@
   min-width: 0;
   overflow-wrap: break-word;
 }
+.crt-map-points [data-point][data-lit] {
+  outline: 2px solid var(--kb-color-fg);
+  outline-offset: 2px;
+}
+.crt-map-menu-anchor {
+  position: fixed;
+  width: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
 .crt-map-skip {
   position: absolute;
   top: var(--crt-space-2);

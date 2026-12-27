@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { pointedAt } from "../approvals/pointedAt";
+import { plainName } from "../chat/context";
 import type { PictureSource, Pictures } from "../outcome/usePictures";
 import { prefersReducedMotion } from "../ui/motionPreference";
 import { fly } from "../ui/slide";
@@ -65,18 +66,21 @@ import {
 } from "./mapStore";
 import {
   ARROW_PX,
+  DISC_PX,
   type Move,
+  type PaintedPoint,
   RINGS_PX,
   type Scene,
   type Suggested,
   composeScene,
   paintArt,
   paintMap,
+  pointPinLayout,
   watchColour,
   watchDensity,
 } from "./paint";
 import { type Sides, nearest, sameSquare, standsAt } from "./place";
-import type { MapPoint } from "./points";
+import { type MapPoint, areaRect, clampSquare, cursorAnnouncement, litPoint } from "./points";
 import { SpriteSets, type Sprites, createSprites } from "./sprites";
 import { type MapSuggestion, inSentences, reviewedIn, suggestedInWords } from "./useMapSuggestions";
 import { type Path, type Walk, isOnPath, samePath, standStill, stepWalk, takePath } from "./walk";
@@ -150,7 +154,17 @@ interface StageParts {
   readonly space?: RefObject<MapSpace | null> | undefined;
   /** What the stage asks of its owner, always the latest. */
   readonly owner: RefObject<
-    Pick<MapStageProps, "canMove" | "onPick" | "canMoveSuggested" | "onMoveSuggested" | "onPointed">
+    Pick<
+      MapStageProps,
+      | "canMove"
+      | "onPick"
+      | "canMoveSuggested"
+      | "onMoveSuggested"
+      | "onPointed"
+      | "onSquare"
+      | "onArea"
+      | "onCursor"
+    >
   >;
 }
 
@@ -223,6 +237,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let pointer: { readonly x: number; readonly y: number } | null = null;
   let { lit, follow, saved, discards, agentLook, agentDue, review, pointing } = store.getSnapshot();
   let points: readonly MapPoint[] = [];
+  let areaDrag: { readonly from: Square; readonly to: Square } | null = null;
+  let cursor: Square | null = null;
+  let areaAnchor: Square | null = null;
+  let litNum = litPoint.any();
   /** What the agent read last. It stays while its ring fades. */
   let read: MapStageProps["read"] = null;
   let ring = still(0);
@@ -364,17 +382,86 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     return isShown || fromCard.some(isPointed);
   };
   /** Someone's point goes where they are seen, or stays where they were once they are gone. */
-  const pinned = () => {
-    const all = points.map(({ n, at, record }) => {
+  const pinned = (): readonly PaintedPoint[] => {
+    const all = points.map(({ n, at, to, record }) => {
+      if (to) {
+        return {
+          n,
+          rect: areaRect(at, to),
+          isSomeone: false,
+          isArea: true,
+          isLit: n === litNum,
+          on: at,
+        };
+      }
       const mark = record && scene?.marks.find((mark) => markKey(mark) === refKey(record));
       const is = mark ? { ...mark, ...paintedAt(mark) } : null;
       const rect = is ? withSprite(is, mark ? sprites.peek(mark) : undefined) : squareRect(at);
-      return { n, rect, isSomeone: is !== null, on: mark ?? at };
+      return {
+        n,
+        rect,
+        isSomeone: is !== null,
+        isArea: false,
+        isLit: n === litNum,
+        on: mark ?? at,
+      };
     });
     return all.map((each, i) => {
-      const isHere = ({ on }: typeof each) => sameSquare(on, each.on);
+      if (each.isArea) return { ...each, nth: 0, of: 1 };
+      const isHere = ({ on, isArea }: typeof each) => !isArea && sameSquare(on, each.on);
       return { ...each, nth: all.slice(0, i).filter(isHere).length, of: all.filter(isHere).length };
     });
+  };
+  const mapSize = () => ({
+    width: Math.max(1, Math.round(map.w / METATILE_PX)),
+    height: Math.max(1, Math.round(map.h / METATILE_PX)),
+  });
+  const isOnMap = (at: Square) =>
+    at.x >= 0 && at.y >= 0 && at.x < mapSize().width && at.y < mapSize().height;
+  const marksOnSquare = (at: Square) =>
+    (scene?.marks.filter((mark) => sameSquare(mark, at)) ?? []).reverse();
+  const announceCursor = () => {
+    const look = given?.look;
+    const text =
+      pointing && cursor && look ? cursorAnnouncement(look, cursor, areaAnchor, plainName) : null;
+    owner.current?.onCursor?.(text);
+  };
+  const initCursor = (): Square => {
+    if (cursor) return cursor;
+    const start =
+      scene?.focused ??
+      scene?.picked ??
+      (shown ? toSquare(shown, clear, middle(clear).x, middle(clear).y) : { x: 0, y: 0 });
+    cursor = clampSquare(mapSize(), start);
+    return cursor;
+  };
+  const hitPointAt = (clientX: number, clientY: number): number | null => {
+    const camera = shown;
+    if (!camera || points.length === 0) return null;
+    const bounds = canvas.getBoundingClientRect();
+    const [px, py] = [clientX - bounds.left, clientY - bounds.top];
+    const corner = mapCorner(camera, clear);
+    const laid = pinned().flatMap((pt) => {
+      const layout = pointPinLayout(pt, corner, camera.zoom, size);
+      return layout ? [{ pt, layout }] : [];
+    });
+    for (let i = laid.length - 1; i >= 0; i--) {
+      const item = laid[i];
+      if (!item) continue;
+      const { disc } = item.layout;
+      if (Math.hypot(px - disc.x, py - disc.y) <= DISC_PX + 2) return item.pt.n;
+    }
+    const inside = ({
+      layout: {
+        box: [x, y, w, h],
+      },
+    }: (typeof laid)[number]) => px >= x && px < x + w && py >= y && py < y + h;
+    const single = [...laid].reverse().find((item) => !item.pt.isArea && inside(item));
+    if (single) return single.pt.n;
+    const areas = laid
+      .filter((item) => item.pt.isArea && inside(item))
+      .sort((a, b) => a.layout.box[2] * a.layout.box[3] - b.layout.box[2] * b.layout.box[3]);
+    return areas[0]?.pt.n ?? null;
   };
   const draw = () => {
     if (!scene || !motion) return;
@@ -397,7 +484,18 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
         isLit: isMeant(each),
       })),
     };
-    paintMap(canvas, scene, shown, clear, density, { ...more, ...agent, points: pinned() });
+    const draftArea = areaDrag
+      ? areaRect(areaDrag.from, areaDrag.to)
+      : areaAnchor && cursor
+        ? areaRect(areaAnchor, cursor)
+        : undefined;
+    paintMap(canvas, scene, shown, clear, density, {
+      ...more,
+      ...agent,
+      points: pinned(),
+      draftArea,
+      cursor: pointing && cursor ? cursor : undefined,
+    });
   };
   /** One step of dimming what isn't followed. Not in a drag, which can end anywhere. */
   const dimBy = (dt: number) => {
@@ -599,6 +697,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     };
     const on = picked && (moving !== null || markKey(picked) === focusedKey || isUnder());
     store.dispatch({ type: "pointAt", on: Boolean(on) });
+    litPoint.set("map", pointer ? hitPointAt(pointer.x, pointer.y) : null);
     pointOut();
   };
   /** Finds the suggestions pointed at: by whoever they are for, or by where they put them. */
@@ -732,13 +831,46 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       cancel: letGo,
     };
   };
+  const carryArea = (from: Square, x: number, y: number): Carry => {
+    halt();
+    let lastClient = { x, y };
+    areaDrag = { from, to: from };
+    draw();
+    return {
+      move(nx, ny) {
+        lastClient = { x: nx, y: ny };
+        const sq = squareAt(nx, ny);
+        if (!sq) return;
+        const clamped = clampSquare(mapSize(), sq);
+        if (areaDrag && sameSquare(areaDrag.to, clamped)) return;
+        areaDrag = { from, to: clamped };
+        draw();
+      },
+      end() {
+        const finished = areaDrag;
+        areaDrag = null;
+        draw();
+        if (!finished) return;
+        const under = sameSquare(finished.from, finished.to)
+          ? marksAt(lastClient.x, lastClient.y)
+          : [];
+        owner.current?.onArea?.(finished.from, finished.to, under, true);
+      },
+      cancel() {
+        areaDrag = null;
+        draw();
+      },
+    };
+  };
   const canTake = (each: MapSuggestion) =>
     each.room !== null && owner.current?.canMoveSuggested?.(each) !== false;
   /** Whoever is picked is painted over the rest. Someone below another is picked with a click. */
   const press = watchPress(
     canvas,
     ({ clientX: x, clientY: y }) => {
-      if (pointing)
+      if (pointing) {
+        const at = squareAt(x, y);
+        if (at && isOnMap(at)) return () => carryArea(at, x, y);
         return () => {
           const map = carryMap(x, y);
           const done = (run: () => void) => () => {
@@ -747,6 +879,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
           };
           return { move: map.move, end: done(map.end), cancel: done(map.cancel) };
         };
+      }
       const { pick, place } = store.getSnapshot();
       // Nobody is where the ghost is, so only someone else there can be taken along.
       const under = marksAt(x, y).filter((mark) => mark !== scene?.move?.ghost);
@@ -972,8 +1105,17 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const isOther =
       next.review?.proposalId !== review?.proposalId || next.review?.person !== review?.person;
     // A press belongs to what it began as.
-    if (next.pointing !== pointing) press.end();
+    if (next.pointing !== pointing) {
+      press.end();
+      if (!next.pointing) {
+        cursor = null;
+        areaAnchor = null;
+        areaDrag = null;
+        owner.current?.onCursor?.(null);
+      }
+    }
     ({ lit, follow, saved, discards, agentLook, agentDue, review, pointing } = next);
+    if (!pointing && cursor === null && areaDrag === null) draw();
     if (isOther) {
       press.cancel();
       refresh();
@@ -997,6 +1139,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     fromCard = pointedAt.get("card");
     pointOut();
     if (outlines.length > 0) wake();
+  });
+  const ignoreLit = litPoint.subscribe(() => {
+    const next = litPoint.any();
+    if (next === litNum) return;
+    litNum = next;
+    draw();
   });
 
   /** Draws these. It moves nothing else, unless you follow what a review changes. */
@@ -1136,6 +1284,59 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       if (isHeld) press.cancel();
       return isHeld;
     },
+    /** Cancels an active pointer or keyboard area stretch without leaving pointing mode. */
+    cancelPointArea() {
+      if (areaDrag) {
+        press.cancel();
+        return true;
+      }
+      if (!areaAnchor) return false;
+      areaAnchor = null;
+      draw();
+      announceCursor();
+      return true;
+    },
+    focusCanvas() {
+      if (!pointing) return;
+      initCursor();
+      draw();
+      announceCursor();
+    },
+    moveCursor([dx, dy]: readonly [number, number], extend: boolean) {
+      if (!pointing) return false;
+      // Keep focus on the canvas so Enter commits at the cursor rather than an old mark button.
+      if (document.activeElement !== canvas) canvas.focus({ preventScroll: true });
+      const base = initCursor();
+      if (extend) areaAnchor ??= base;
+      else areaAnchor = null;
+      cursor = clampSquare(mapSize(), { x: base.x + dx, y: base.y + dy });
+      bring({ ...A_SQUARE, ...cursor }, scene?.sprites, true);
+      draw();
+      announceCursor();
+      return true;
+    },
+    commitCursor() {
+      if (!pointing) return false;
+      const at = initCursor();
+      const from = areaAnchor ?? at;
+      if (areaAnchor) {
+        areaAnchor = null;
+        draw();
+        announceCursor();
+      }
+      owner.current?.onArea?.(from, at, marksOnSquare(at), false);
+      return true;
+    },
+    menuMark() {
+      const target =
+        (pointing && cursor ? marksOnSquare(cursor)[0] : undefined) ??
+        scene?.focused ??
+        scene?.picked;
+      if (!target || !shown) return null;
+      const bounds = canvas.getBoundingClientRect();
+      const pt = onStage(shown, target);
+      return { mark: target, x: bounds.left + pt.x, y: bounds.top + pt.y };
+    },
     refresh: () => refresh(),
     /** Rings what the keyboard is on and brings it into view, but not again for a window's return. */
     focus(mark: MapMark | null) {
@@ -1153,6 +1354,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       press.stop();
       unsubscribe();
       ignoreCards();
+      ignoreLit();
+      litPoint.set("map", null);
       pointedAt.set("map", []);
       hears.abort();
       store.dispatch({ type: "pointAt", on: false });
@@ -1167,7 +1370,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
 type Stage = ReturnType<typeof createStage>;
 export type MapStageHandle = Pick<
   Stage,
-  "follow" | "zoom" | "reveal" | "measure" | "fly" | "putBack"
+  "follow" | "zoom" | "reveal" | "measure" | "fly" | "putBack" | "cancelPointArea"
 >;
 
 export interface MapStageProps {
@@ -1198,6 +1401,17 @@ export interface MapStageProps {
   readonly onMoveSuggested?: (each: MapSuggestion, to: Square) => void;
   /** Clicked: the square, and who is painted there, the top one first. */
   readonly onSquare: (x: number, y: number, under: readonly MapMark[]) => void;
+  /** Dragged or stretched an area: start and end corners, marks if single-square, and pointer flag. */
+  readonly onArea?: (
+    from: Square,
+    to: Square,
+    under: readonly MapMark[],
+    byPointer: boolean,
+  ) => void;
+  /** Screen-reader text for the keyboard pointing cursor, or null when inactive. */
+  readonly onCursor?: (text: string | null) => void;
+  /** Opens the context menu for a mark at screen coordinates. */
+  readonly onMenu?: (mark: MapMark, x: number, y: number, opener: HTMLElement) => void;
   /** Runs after a pointer drag or off-map click while pointing, so focus can return to chat. */
   readonly onPointed?: () => void;
   /** Your points on this map. */
@@ -1294,15 +1508,45 @@ export function MapStage(p: MapStageProps) {
     store.dispatch({ type: "openReview", proposalId, person });
   };
   const onKeyDown = (e: KeyboardEvent) => {
+    const { full, pointing } = store.getSnapshot();
     if (e.key === "Escape") {
+      if (e.repeat) return;
+      if (pointing && stage.current?.cancelPointArea()) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       // Escape goes back one level: clear the pick first, close the panel next time.
-      const { full, pointing } = store.getSnapshot();
-      if (e.repeat || !picked || full || pointing) return;
+      if (!picked || full || pointing) return;
       e.preventDefault();
       return onPick(null);
     }
+    if (pointing && e.target === canvas.current && (e.key === "Enter" || e.key === " ")) {
+      if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+      e.preventDefault();
+      stage.current?.commitCursor();
+      return;
+    }
+    if (
+      e.target === canvas.current &&
+      p.onMenu &&
+      (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))
+    ) {
+      const target = stage.current?.menuMark();
+      if (target) {
+        e.preventDefault();
+        e.stopPropagation();
+        p.onMenu(target.mark, target.x, target.y, canvas.current);
+      }
+      return;
+    }
     const arrow = ARROWS[e.key];
     if (!arrow || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (pointing) {
+      stage.current?.moveCursor(arrow, e.shiftKey);
+      e.preventDefault();
+      return;
+    }
     if (e.shiftKey) stage.current?.nudge(arrow);
     // Someone else's button is no place to move whoever is picked from.
     else if (
@@ -1324,9 +1568,22 @@ export function MapStage(p: MapStageProps) {
         className="crt-map-canvas"
         data-pointing={pointing}
         aria-label={`Map of ${name}, ${image.widthPx / METATILE_PX} by ${image.heightPx / METATILE_PX} squares`}
-        aria-keyshortcuts={[...(moves ? KEYS : []), ...KEYS.map((key) => `Shift+${key}`)].join(" ")}
+        aria-keyshortcuts={[
+          ...(moves || pointing ? KEYS : []),
+          ...KEYS.map((key) => `Shift+${key}`),
+          ...(pointing ? ["Enter"] : []),
+        ].join(" ")}
         onClick={onClick}
         onDoubleClick={() => onEmpty.current && p.onEmptyTwice?.()}
+        onFocus={() => stage.current?.focusCanvas()}
+        onContextMenu={(e) => {
+          if (!p.onMenu) return;
+          const under = stage.current?.marksAt(e.clientX, e.clientY) ?? [];
+          const target = under.find((mark) => markKey(mark) === pickedKey) ?? under[0];
+          if (!target) return;
+          e.preventDefault();
+          p.onMenu(target, e.clientX, e.clientY, e.currentTarget);
+        }}
         onKeyDown={onKeyDown}
       />
       <MapMarks
@@ -1337,6 +1594,7 @@ export function MapStage(p: MapStageProps) {
         onPick={onPick}
         onFocus={(mark) => stage.current?.focus(mark)}
         onKeyDown={onKeyDown}
+        onMenu={p.onMenu}
       />
       <SpriteSets
         source={source}

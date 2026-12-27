@@ -8,11 +8,12 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 import type { StudioClient } from "../ipc/client";
 import type { AgentStatus, EntitySchema } from "../ipc/types";
-import type { MapPoint } from "../map/points";
+import { type MapPoint, litPoint } from "../map/points";
 import { useEntitySearch } from "../shell/useEntitySearch";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { Glide } from "../ui/Glide";
@@ -76,8 +77,35 @@ export function Composer(props: ComposerProps) {
   const { streaming, onSend, onStop, agentStatus, point, points = [] } = props;
   const [mention, setMention] = useState<Mention | null>(null);
   const [active, setActive] = useState(0);
+  const attachmentsListRef = useRef<HTMLUListElement>(null);
   const listId = useId();
   const enabled = client.agent !== undefined;
+
+  useEffect(() => {
+    const sync = () => {
+      const lit = litPoint.any();
+      const items = attachmentsListRef.current?.querySelectorAll<HTMLElement>("[data-point]") ?? [];
+      for (const item of items)
+        item.toggleAttribute("data-lit", Number(item.dataset.point) === lit);
+    };
+    sync();
+    const stop = litPoint.subscribe(sync);
+    return () => {
+      stop();
+      litPoint.clearAll();
+    };
+  }, []);
+
+  const syncTextPoint = (text: string, caret: number | null) => {
+    if (caret === null) return litPoint.set("text", null);
+    const activeNums = new Set(points.flatMap((p) => ("n" in p && p.n ? [p.n] : [])));
+    const readAt = (pos: number) => {
+      const ch = text.charCodeAt(pos);
+      const n = ch >= 0x2460 && ch <= 0x2468 ? ch - 0x245f : null;
+      return n !== null && activeNums.has(n) ? n : null;
+    };
+    litPoint.set("text", readAt(caret) ?? readAt(caret - 1));
+  };
 
   const range = mention && parseByteRange(mention.query, romSize);
   const search = useEntitySearch({
@@ -264,8 +292,12 @@ export function Composer(props: ComposerProps) {
           if (next?.start !== mention?.start || next?.query !== mention?.query) {
             readMention(value, selectionStart);
           }
+          syncTextPoint(value, selectionStart);
         }}
-        onBlur={() => setMention(null)}
+        onBlur={() => {
+          setMention(null);
+          litPoint.set("text", null);
+        }}
         onKeyDown={onKeyDown}
       />
       <div className="crt-composer-bar" data-points={points.length > 0}>
@@ -303,26 +335,46 @@ export function Composer(props: ComposerProps) {
               Point
             </ToggleButton>
           ))}
-        <ul className="crt-attachments" aria-label="Attached">
-          {[...points, ...draft.attachments].map((item) => (
-            <li key={attachmentKey(item)} className="crt-attachment crt-arrive">
-              <span>{attachmentLabel(item)}</span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label={`Remove ${attachmentLabel(item)}`}
-                onClick={() => {
-                  const attachments = draft.attachments.filter((p) => p !== item);
-                  if ("n" in item && item.n) props.onRemovePoint?.(item.n);
-                  else onDraftChange({ ...draft, attachments });
-                  inputRef.current?.focus();
-                }}
+        <ul ref={attachmentsListRef} className="crt-attachments" aria-label="Attached">
+          {[...points, ...draft.attachments].map((item) => {
+            const pointNum = "n" in item ? item.n : undefined;
+            return (
+              <li
+                key={attachmentKey(item)}
+                className="crt-attachment crt-arrive"
+                data-point={pointNum}
+                data-lit={pointNum !== undefined && litPoint.any() === pointNum ? "" : undefined}
+                onPointerEnter={
+                  pointNum !== undefined ? () => litPoint.set("uiHover", pointNum) : undefined
+                }
+                onPointerLeave={
+                  pointNum !== undefined ? () => litPoint.set("uiHover", null) : undefined
+                }
+                onFocus={
+                  pointNum !== undefined ? () => litPoint.set("uiFocus", pointNum) : undefined
+                }
+                onBlur={pointNum !== undefined ? () => litPoint.set("uiFocus", null) : undefined}
               >
-                ×
-              </Button>
-            </li>
-          ))}
+                <span>{attachmentLabel(item)}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Remove ${attachmentLabel(item)}`}
+                  onClick={() => {
+                    const attachments = draft.attachments.filter((p) => p !== item);
+                    if (pointNum !== undefined) {
+                      litPoint.clearAll();
+                      props.onRemovePoint?.(pointNum);
+                    } else onDraftChange({ ...draft, attachments });
+                    inputRef.current?.focus();
+                  }}
+                >
+                  ×
+                </Button>
+              </li>
+            );
+          })}
         </ul>
         {props.onNewChat && (
           <Button

@@ -194,3 +194,23 @@ it("takes no number in an old message for a point", () => {
   expect(splitPrompt(old)).toEqual({ text: "Rule ③ says no", attachments: ["Bytes 0x00000010"] });
   expect(splitPrompt("Swap ① and ②")).toEqual({ text: "Swap ① and ②", attachments: [] });
 });
+
+it("formats an area point with to_x and to_y and strips brackets on display", () => {
+  const area: Attachment = {
+    kind: "place",
+    n: 3,
+    mapId: "1:0",
+    mapName: "Upper Deck",
+    x: 3,
+    y: 4,
+    to: { x: 8, y: 9 },
+  };
+  const sent = withContext("Keep ③ clear", [area]);
+  expect(sent.split("\n").slice(3)).toEqual([
+    "- ③ 3 across, 4 down to 8 across, 9 down on Upper Deck [map_id=1:0 x=3 y=4 to_x=8 to_y=9]",
+  ]);
+  expect(splitPrompt(sent)).toEqual({
+    text: "Keep ③ clear",
+    attachments: ["③ 3 across, 4 down to 8 across, 9 down on Upper Deck"],
+  });
+});

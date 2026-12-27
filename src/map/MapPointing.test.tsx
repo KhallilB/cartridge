@@ -189,14 +189,18 @@ describe("Pointing on the map", () => {
     await start();
     fireEvent.click(pointButton());
     for (let i = 0; i < 4; i++) fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    await rest();
     const before = view();
-    drag([5, 4], [4, 4]);
+    const wheel = new WheelEvent("wheel", {
+      bubbles: true,
+      cancelable: true,
+      deltaX: 40,
+      deltaY: 0,
+    });
+    Object.defineProperty(wheel, "deltaX", { value: 40 });
+    canvas().dispatchEvent(wheel);
     await rest();
     expect(view()).not.toBe(before);
-    const panned = view();
-    fireEvent.keyDown(canvas(), { key: "ArrowLeft", shiftKey: true });
-    expect(view()).not.toBe(panned);
-    await rest();
     expect(pointed()).toEqual([]);
     click(5, 4);
     expect(pointed()).toEqual(["Remove ① 5 across, 4 down, Lower Stair"]);
@@ -501,5 +505,35 @@ describe("Pointing on the map", () => {
     expect(said()).toContain("Point 1 is BRAM 1 next.");
     expect(said()).not.toContain("\u202e");
     expect(said()).not.toContain("[");
+  });
+
+  it("places a point with the arrow keys and Enter, and Escape stops pointing", async () => {
+    await start();
+    fireEvent.click(pointButton());
+    canvas().focus();
+    // Move to (0, 0) (clamped at edges), then step to MOSS WARDEN at (2, 4).
+    for (let i = 0; i < 12; i++) fireEvent.keyDown(canvas(), { key: "ArrowLeft" });
+    for (let i = 0; i < 8; i++) fireEvent.keyDown(canvas(), { key: "ArrowUp" });
+    for (let i = 0; i < 2; i++) fireEvent.keyDown(canvas(), { key: "ArrowRight" });
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(canvas(), { key: "ArrowDown" });
+    expect(said()).toContain("MOSS WARDEN, 2 across, 4 down");
+    fireEvent.keyDown(canvas(), { key: "Enter" });
+    expect(pointed()).toEqual(["Remove ① MOSS WARDEN, Lower Stair"]);
+    // Move to shared square (8, 3) and press Enter twice to cycle marks there.
+    for (let i = 0; i < 6; i++) fireEvent.keyDown(canvas(), { key: "ArrowRight" });
+    fireEvent.keyDown(canvas(), { key: "ArrowUp" });
+    fireEvent.keyDown(canvas(), { key: "Enter" });
+    const first = pointed()[1];
+    fireEvent.keyDown(canvas(), { key: "Enter" });
+    expect(pointed()[1]).not.toBe(first);
+    expect(pointed()).toHaveLength(2);
+    // Move to bare ground (6, 6) and place a square point.
+    for (let i = 0; i < 2; i++) fireEvent.keyDown(canvas(), { key: "ArrowLeft" });
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(canvas(), { key: "ArrowDown" });
+    fireEvent.keyDown(canvas(), { key: "Enter" });
+    expect(pointed()[2]).toBe("Remove ③ 6 across, 6 down, Lower Stair");
+    // Escape exits pointing.
+    pressEscape();
+    expect(isPointing()).toBe(false);
   });
 });

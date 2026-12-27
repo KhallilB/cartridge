@@ -46,7 +46,7 @@ export type Attachment =
       readonly isShared?: boolean;
     })
   | ({ readonly kind: "map" } & OnMap)
-  | ({ readonly kind: "place" } & OnMap & Square & Numbered)
+  | ({ readonly kind: "place"; readonly to?: Square | null } & OnMap & Square & Numbered)
   | Changes
   | { readonly kind: "bytes"; readonly start: number; readonly end: number };
 
@@ -95,8 +95,12 @@ export function attachmentLabel(attachment: Attachment): string {
     }
     case "map":
       return plainName(attachment.mapName);
-    case "place":
-      return `${numberOf(attachment)}${inWords(attachment)} on ${plainName(attachment.mapName)}`;
+    case "place": {
+      const where = attachment.to
+        ? `${inWords(attachment)} to ${inWords(attachment.to)}`
+        : inWords(attachment);
+      return `${numberOf(attachment)}${where} on ${plainName(attachment.mapName)}`;
+    }
     case "changes":
       return `${nameAt(attachment.label, attachment.at)}, with your changes${attachment.isAside ? " to a suggestion" : ""}: ${attachment.words.join(", ")}`;
     case "bytes": {
@@ -124,8 +128,10 @@ function idsOf(attachment: Attachment): string {
       return `schema_id=${attachment.schemaId} entity_id=${attachment.entityId}`;
     case "map":
       return `map_id=${attachment.mapId}`;
-    case "place":
-      return `map_id=${attachment.mapId} x=${attachment.x} y=${attachment.y}`;
+    case "place": {
+      const end = attachment.to ? ` to_x=${attachment.to.x} to_y=${attachment.to.y}` : "";
+      return `map_id=${attachment.mapId} x=${attachment.x} y=${attachment.y}${end}`;
+    }
     case "changes": {
       const { suggestionId, schemaId, entityId, fields } = attachment;
       const of = suggestionId === null ? "you" : `suggestion suggestion_id=${suggestionId}`;

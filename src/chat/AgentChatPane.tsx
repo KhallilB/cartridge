@@ -19,8 +19,9 @@ import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
 import { LookedAt } from "../map/LookedAt";
-import { markKey } from "../map/look";
+import { type MapLook, markKey } from "../map/look";
 import type { MapStore } from "../map/mapStore";
+import { litPoint } from "../map/points";
 import type { ShownRecords } from "../outcome/shownRecords";
 import { isComposing, isPopupOpen } from "../shell/useShortcuts";
 import { SlimAlert } from "../ui/SlimAlert";
@@ -28,7 +29,7 @@ import { formatVersionLabel } from "../ui/versionLabel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
 import { Composer, type ComposerProps } from "./Composer";
-import { MapChip, useMapPick } from "./MapChip";
+import { MapChip, inTime, readLatest, useMapPick } from "./MapChip";
 import { Milestone } from "./Milestone";
 import { PickStarters, Starters } from "./Starters";
 import { ToolStrip } from "./ToolStrip";
@@ -42,7 +43,7 @@ import {
   placeSuggestions,
   withSuggestions,
 } from "./model";
-import { pointToSend } from "./points";
+import { checkPoints, pointToSend } from "./points";
 import type { ToolItem } from "./toolSummary";
 import "./chat.css";
 
@@ -204,6 +205,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const [busy, setBusy] = useState(false);
   /** With the pick it is `about`, if any. It goes once you pick anything else. */
   const [error, setError] = useState<{ text: string; about: string | null } | null>(null);
+  const [pointWarnings, setPointWarnings] = useState<readonly string[]>([]);
   // Off for the first paint, so an earlier conversation is simply there and only news moves.
   const [live, setLive] = useState(false);
   useEffect(() => setLive(true), []);
@@ -293,11 +295,14 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const send = async () => {
     const text = draft.text.trim();
     if (!agent || !text || streaming) return;
+    const activePoints = message.points().filter(({ isLoose }) => !isLoose);
     const { sent, left } = tearOff(draft);
     const changed = changes.current;
     const before = lastPrompt.current;
     let isChecked = !picked?.attachment;
     setError(null);
+    setPointWarnings([]);
+    litPoint.clearAll();
     setDraft(left);
     // The agent may move the map again, and a click there picks.
     props.point?.onChange(false);
@@ -306,22 +311,48 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     // Send is replaced while streaming, which would drop focus and leave Esc unheard.
     inputRef.current?.focus();
     try {
-      let attachments = [...points, ...sent.attachments];
-      if (picked?.attachment) {
+      const fetched = new Map<string, Promise<MapLook>>();
+      const readMap = (mapId: string) => {
+        const known = fetched.get(mapId);
+        if (known) return known;
+        const next = inTime(readLatest(source, mapId));
+        fetched.set(mapId, next);
+        return next;
+      };
+      const needsCheck = Boolean(picked?.attachment) || activePoints.length > 0;
+      const runChecks = async () => {
+        let about: Attachment | null = null;
+        if (picked?.attachment) {
+          about = await picked.check(readMap);
+          const { proposals, headRev } = latest.current;
+          const isWaiting = ({ suggestionId }: Changes) =>
+            suggestionId === null ||
+            proposals.some((p) => p.id === suggestionId && evaluateProposal(p, headRev).eligible);
+          if (!changed.every(isWaiting)) throw new Error(SETTLED);
+          isChecked = true;
+        }
+        const checked =
+          activePoints.length > 0
+            ? await checkPoints(activePoints, schemas, readMap)
+            : { attachments: [], refreshed: [], warnings: [] };
+        return { about, checked };
+      };
+      let attachments = [...sent.attachments];
+      if (needsCheck) {
         const stopped = new Promise<never>((_, reject) => {
           stopCheck.current = () => reject({ code: TURN_CANCELLED, message: "Stopped" });
         });
-        const about = await Promise.race([picked.check(), stopped]).finally(() => {
+        const { about, checked } = await Promise.race([runChecks(), stopped]).finally(() => {
           stopCheck.current = null;
         });
-        const isOther = (item: Attachment) => attachmentKey(item) !== attachmentKey(about);
-        const { proposals, headRev } = latest.current;
-        const isWaiting = ({ suggestionId }: Changes) =>
-          suggestionId === null ||
-          proposals.some((p) => p.id === suggestionId && evaluateProposal(p, headRev).eligible);
-        if (!changed.every(isWaiting)) throw new Error(SETTLED);
-        attachments = [about, ...changed, ...attachments.filter(isOther)];
-        isChecked = true;
+        if (checked.warnings.length > 0) setPointWarnings(checked.warnings);
+        const rest = [...checked.attachments, ...sent.attachments];
+        if (about) {
+          const isOther = (item: Attachment) => attachmentKey(item) !== attachmentKey(about);
+          attachments = [about, ...changed, ...rest.filter(isOther)];
+        } else {
+          attachments = rest;
+        }
       }
       await agent.sendMessage({ project_id: projectId, prompt: withContext(text, attachments) });
     } catch (err) {
@@ -569,6 +600,28 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             Go to latest
           </Button>
         )}
+        {pointWarnings.length > 0 && (
+          <SlimAlert
+            tone="warning"
+            title={
+              pointWarnings.length === 1 ? "A point wasn't sent." : "Some points weren't sent."
+            }
+            actions={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setPointWarnings([]);
+                  inputRef.current?.focus();
+                }}
+              >
+                Dismiss
+              </Button>
+            }
+          >
+            {pointWarnings.join(" ")}
+          </SlimAlert>
+        )}
         {error && (
           <SlimAlert
             tone="danger"
@@ -626,6 +679,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             agent && talked
               ? () =>
                   void attempt(async () => {
+                    setPointWarnings([]);
                     await agent.newChat(projectId);
                     inputRef.current?.focus();
                   })

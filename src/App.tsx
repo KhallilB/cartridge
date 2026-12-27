@@ -418,11 +418,21 @@ export function App({
       else heldMap.store.dispatch({ type: "stopPointing" });
     },
   };
+  const focusBoxWhenShown = useRef(false);
+  const isBoxVisible = (isBoxShown || !layout.drawerOpen) && !showLibrary;
+  useEffect(() => {
+    if (!isBoxVisible || !focusBoxWhenShown.current) return;
+    focusBoxWhenShown.current = false;
+    message.box.current?.focus();
+  }, [isBoxVisible, message]);
   const toMessage = () => {
     point.onChange(false);
     // Closing the panel over the message gives it the keyboard, unless it has to ask first.
     if (isBoxShown) message.box.current?.focus();
-    else layout.closeDrawer();
+    else {
+      focusBoxWhenShown.current = true;
+      layout.closeDrawer();
+    }
   };
   const showGame = () => {
     layout.openDock();
@@ -632,6 +642,7 @@ export function App({
                       ? { label: isBoxShown ? "Done" : "Back to message", run: toMessage }
                       : undefined
                   }
+                  askAbout={isSetUp ? { run: toMessage, focusRef: message.box } : undefined}
                   agentWants={state.agentWants}
                   onBackElsewhere={openForAgent}
                   onLoadLatest={

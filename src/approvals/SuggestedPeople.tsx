@@ -53,6 +53,7 @@ export function SuggestedPeople({ people, at, onStep }: SuggestedPeopleProps) {
             {people.map((person) => (
               <ToggleButton
                 key={person.key}
+                data-person={person.key}
                 size="sm"
                 pressed={person.key === atKey}
                 onPressedChange={() => onStep(person)}

@@ -42,18 +42,21 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
     const hidden = !isShown(person, i);
     // Folding them again only hides them, so half-typed text isn't lost.
     const isKept = only ? seen.has(person.key) : everShown;
-    return hidden && !isKept ? [] : person.records.map((record) => ({ record, hidden }));
+    return hidden && !isKept
+      ? []
+      : person.records.map((record) => ({ record, hidden, person: person.key }));
   });
   return (
     <>
       {p.above?.(people.filter(isShown))}
-      {listed.map(({ record, hidden }) => {
+      {listed.map(({ record, hidden, person }) => {
         const { key, label, schema, preview, listed } = record;
         if (!schema) return null;
         return (
           <div
             key={key}
             className="crt-suggested-record"
+            data-person={person}
             role={several ? "group" : undefined}
             aria-labelledby={several ? `${id}-${key}` : undefined}
             hidden={hidden}

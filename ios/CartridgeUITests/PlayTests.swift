@@ -54,6 +54,12 @@ final class PlayTests: XCTestCase {
     wait("the game goes on") { self.report("frames") > max(before, 0) + 10 }
   }
 
+  @MainActor private func waitUntilHeard() {
+    waitUntilPlaying()
+    let before = report("helpings")
+    wait("the speaker is given more sound") { self.report("helpings") > before + 10 }
+  }
+
   /// The dot's place once the picture has caught up with the keys.
   @MainActor private func restingX() -> Int {
     var place = report("x")
@@ -144,6 +150,15 @@ final class PlayTests: XCTestCase {
     waitUntilPlaying()
     XCTAssertEqual(report("x"), end, "nothing is still held")
     XCTAssert(app.buttons["Right"].exists)
+  }
+
+  @MainActor func testTheSpeakerIsGivenTheGamesSound() {
+    open()
+    waitUntilHeard()
+    app.buttons["Pause"].tap()
+    XCTAssert(text("Paused").waitForExistence(timeout: 60))
+    app.buttons["Play on"].tap()
+    waitUntilHeard()
   }
 
   // MARK: Stopping

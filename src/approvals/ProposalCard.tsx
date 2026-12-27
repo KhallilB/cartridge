@@ -543,7 +543,11 @@ export function ProposalCard(p: ProposalCardProps) {
               variant="ghost"
               size="sm"
               onKeyDown={ignoreHeld}
-              onClick={() => p.steps?.onStep(at)}
+              onClick={() => {
+                // The pressed button goes away.
+                card.current?.focus({ preventScroll: true });
+                p.steps?.onStep(at);
+              }}
             >
               Show on map
             </Button>

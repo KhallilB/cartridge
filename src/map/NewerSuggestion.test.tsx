@@ -424,6 +424,7 @@ describe("A suggestion that is replaced while you review it", () => {
     await waitFor(() => expect(across()).toBe("6"));
     await type("Across", "9");
     const third = await replace(last, ["lower:1", { x: 7 }]);
+    expect(isNewer()).toBe(false);
     await press("Keep this one");
     expect(onPage()).toBe(false);
     act(() => emit("project.updated", {}));
@@ -655,6 +656,7 @@ describe("A suggestion that is replaced while you review it", () => {
     expect(canvas().getAttribute("aria-label")).toContain("Map of Lower Stair,");
     await press("Show on map");
     await waitFor(() => expect(canvas().getAttribute("aria-label")).toContain("Map of Hold,"));
+    expect(review()?.contains(document.activeElement)).toBe(true);
     await isAt("4,1");
   });
 });

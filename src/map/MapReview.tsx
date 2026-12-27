@@ -142,7 +142,7 @@ export function MapReview(props: MapReviewProps) {
   return (
     <section className="crt-map-review" aria-label="Review">
       {!proposal && close}
-      {isNewer && (
+      {isNewer && !newer && (
         <SlimAlert tone="info" title="This is a newer suggestion.">
           It replaced the one you were looking at.
         </SlimAlert>

@@ -39,6 +39,16 @@
       lowest.min(after, ordering: .relaxed)
     }
 
+    /// What `act` presses was pressed at `time`, which is nil when nobody knows. Nothing after it gets that time.
+    public func timing(_ time: Double?, _ act: () -> Void) {
+      count { $0.event = time }
+      act()
+      count { $0.event = nil }
+    }
+
+    /// Some controllers give no time, which makes the event look as old as the phone's last start.
+    static func time(ofEventAged age: Double?, at time: Double) -> Double? { age.flatMap { $0 < 1 ? time - $0 : nil } }
+
     /// The time of the event behind `after`, if it pressed a key.
     func press(from before: InputMixer?, to after: InputMixer) -> Double? {
       guard var before, let time = count({ exchange(&$0.event, with: nil) }) else { return nil }
@@ -82,33 +92,32 @@
       }
     }
 
-    /// One way of holding the phone. Presses are in frames of 1/60 second, and the graphics in milliseconds.
+    /// One way of holding the phone. Presses are in frames of 1/60 second.
     struct Side: Sendable {
-      var seconds = 0.0, otherRates = 0.0, longestGap = 0.0
+      var seconds = 0.0, at60 = 0.0, at120 = 0.0, otherRates = 0.0, longestGap = 0.0
       var presses = Tally(step: 0.1)
-      var game = Tally(step: 0.05), moving = Tally(step: 0.05), resting = Tally(step: 0.05)
-      var pictures = 0, repeated = 0, skipped = 0
-      var movingPictures = 0, movingSeconds = 0.0, scale = 1.0
+      var pictures = 0, uneven = 0, repeated = 0, skipped = 0
+      /// How often the drawing link asked, and how often a frame was due and there was none.
+      var asked = 0, empty = 0
       var dry = 0
       var lowest, highest: Int?
-      var movingRate: Double { movingSeconds > 0 ? Double(movingPictures) / movingSeconds : 0 }
     }
 
     private static let signs = OSSignposter(subsystem: "dev.cartridge.phone", category: .pointsOfInterest)
 
     private var sides = [Side(), Side()]
     private var isSideways = false
-    private var shaders: [String] = []
     private var notes: [(seconds: Double, words: String)] = []
     private(set) var isPlaying = false
     /// When iOS says the event it now tells of happened.
-    public var event: Double?
+    var event: Double?
     /// Played, but not on the screen yet.
     private(set) var waiting: [(press: Double, frame: Int)] = []
-    private var lastRefresh, lastMoving: Double?
+    private var lastRefresh: Double?
     private var refresh = (interval: 0.0, perFrame: Double?.none)
     private var lastPicture: (frame: Int, time: Double)?
-    /// Refreshes that pictures stayed too long and that no repeat has counted.
+    private var lastNew: Double?
+    /// Frames that pictures stayed too long and that no repeat has counted.
     private var late = 0.0
 
     private(set) var side: Side {
@@ -120,7 +129,7 @@
     mutating func start() {
       guard !isPlaying else { return }
       isPlaying = true
-      (waiting, lastRefresh, lastMoving, lastPicture, late) = ([], nil, nil, nil, 0)
+      (waiting, lastRefresh, lastPicture, lastNew, late) = ([], nil, nil, nil, 0)
     }
 
     mutating func stop() { isPlaying = false }
@@ -131,29 +140,22 @@
       if exchange(&isPlaying, with: false) { start() }
     }
 
-    /// The launch happened once, and the phone is as warm as it was.
-    public mutating func reset() {
-      sides = [Side(), Side()]
-      notes = notes.suffix(1).map { (0, $0.words) }
-    }
-
     public var seconds: Double { sides.map(\.seconds).reduce(0, +) }
-
-    /// Some controllers give no time, which makes the event look as old as the phone's last start.
-    mutating func controllerEvent(age: Double?, at time: Double) {
-      event = age.flatMap { $0 < 1 ? time - $0 : nil }
-    }
 
     /// The game was told of a refresh of the screen.
     public mutating func refreshed(at time: Double, interval: Double) {
       guard isPlaying else { return }
       let perFrame = FramePacer.refreshesPerFrame(interval)
-      if perFrame != refresh.perFrame { (lastPicture, late) = (nil, 0) }
+      if (perFrame == nil) != (refresh.perFrame == nil) { (lastPicture, lastNew, late) = (nil, nil, 0) }
       refresh = (interval, perFrame)
       if let lastRefresh {
         let gap = time - lastRefresh
         (side.seconds, side.longestGap) = (side.seconds + gap, max(side.longestGap, gap))
-        if perFrame == nil { side.otherRates += gap }
+        switch perFrame {
+        case 1: side.at60 += gap
+        case 2: side.at120 += gap
+        default: side.otherRates += gap
+        }
       }
       lastRefresh = time
     }
@@ -175,37 +177,30 @@
     }
 
     /// The picture of `frame` came on the glass, or never did if `time` is 0. At 60 and 120 Hz the game runs at 60, so
-    /// each frame is due for one or two refreshes. At other rates it runs at 59.73 and must repeat, so nothing counts.
+    /// each frame is due for one or two refreshes: any other number is uneven. At other rates nothing counts.
     public mutating func shown(_ frame: Int, at time: Double) {
       guard isPlaying, time > 0, frame != lastPicture?.frame else { return }
       side.pictures += 1
       if let last = lastPicture, frame > last.frame, let perFrame = refresh.perFrame {
-        late = max(-1, late + ((time - last.time) / refresh.interval).rounded() - perFrame)
-        let (repeats, skips) = (Int(max(0, late / perFrame)), frame - last.frame - 1)
-        late -= Double(repeats) * perFrame
+        let stayed = ((time - last.time) / refresh.interval).rounded() / perFrame
+        if stayed != 1 { side.uneven += 1 }
+        late = max(-1 / perFrame, late + stayed - 1)
+        let (repeats, skips) = (Int(max(0, late)), frame - last.frame - 1)
+        late -= Double(repeats)
         (side.repeated, side.skipped) = (side.repeated + repeats, side.skipped + skips)
         if repeats + skips > 0 { Self.signs.emitEvent("Repeated or skipped", "\(repeats) and \(skips)") }
       }
       lastPicture = (frame, time)
     }
 
-    public mutating func game(_ seconds: Double) {
-      if isPlaying { side.game.add(seconds * 1000) }
-    }
-
-    /// The graphics chip drew the controller, in a picture that was given to the screen at `time`.
-    public mutating func controller(_ step: ControllerRenderer.Step, at time: Double, seconds: Double) {
-      guard isPlaying else { return }
-      let before = exchange(&lastMoving, with: nil)
-      switch step {
-      case .moving(let scale):
-        side.moving.add(seconds * 1000)
-        side.scale = min(side.scale, scale)
-        if let before { (side.movingPictures, side.movingSeconds) = (side.movingPictures + 1, side.movingSeconds + time - before) }
-        lastMoving = time
-      case .resting(_, let scale, _, let strips):
-        side.resting.add(seconds * 1000 * Double(strips) / (scale * scale))
-      case .fresh: break
+    /// The drawing link asked for a picture for the refresh at `time`. At 120 Hz every other time none is due.
+    public mutating func asked(at time: Double, isNew: Bool) {
+      guard isPlaying, let perFrame = refresh.perFrame else { return }
+      side.asked += 1
+      if isNew {
+        lastNew = time
+      } else if let lastNew, ((time - lastNew) / refresh.interval).rounded() >= perFrame {
+        side.empty += 1
       }
     }
 
@@ -215,10 +210,6 @@
       (side.lowest, side.highest) = (min(side.lowest ?? lowest, lowest), max(side.highest ?? highest, highest))
     }
 
-    public mutating func compiled(_ name: String, _ seconds: Double) {
-      shaders.append("\(name) \(Self.text(seconds * 1000, 0)) ms")
-    }
-
     mutating func note(_ words: String) {
       if notes.count < 20 { notes.append((seconds, words)) }
     }
@@ -226,9 +217,10 @@
     private static func text(_ number: Double, _ places: Int) -> String { String(format: "%.\(places)f", number) }
 
     public var line: String {
-      "Cartridge meter. Shaders: \(shaders.joined(separator: ", ")). UPRIGHT \(Self.words(sides[0])). "
+      "Cartridge meter. UPRIGHT \(Self.words(sides[0])). "
         + "SIDEWAYS \(Self.words(sides[1])). "
-        + notes.map { "\(Self.text($0.seconds, 0)) s: \($0.words)" }.joined(separator: "; ") + "."
+        + notes.map { "\(Self.text($0.seconds, 0)) s: \($0.words)" }.joined(separator: "; ")
+        + (notes.count == 20 ? "; later ones not kept." : ".")
     }
 
     private static func words(_ side: Side) -> String {
@@ -240,11 +232,11 @@
       let sound = [side.lowest, side.highest].map { text(Double($0 ?? 0) / 48, 0) }
       return [
         "\(text(side.seconds, 1)) s: press to picture \(tally(side.presses, "frames", 1)), of \(side.presses.count)",
-        "pictures \(side.pictures), repeated \(side.repeated), skipped \(side.skipped), \(text(side.otherRates, 1)) s at other rates",
+        "pictures \(side.pictures), uneven \(side.uneven), repeated \(side.repeated), skipped \(side.skipped)",
+        "asked to draw \(side.asked) times, \(side.empty) found nothing new",
+        "60 Hz \(text(side.at60, 1)) s, 120 Hz \(text(side.at120, 1)) s, other rates \(text(side.otherRates, 1)) s",
         "longest gap \(text(side.longestGap * 1000, 1)) ms",
-        "controller \(text(side.movingRate, 1)) pictures a second while moving, sound dry \(side.dry)",
-        "sound waiting \(sound[0]) to \(sound[1]) ms", "graphics game \(tally(side.game, "ms", 2))",
-        "controller \(tally(side.moving, "ms", 2)), at \(text(side.scale, 2)) size, at rest \(tally(side.resting, "ms", 2))",
+        "sound dry \(side.dry), sound waiting \(sound[0]) to \(sound[1]) ms",
       ].joined(separator: "; ")
     }
   }

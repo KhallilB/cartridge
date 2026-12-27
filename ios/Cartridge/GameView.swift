@@ -24,11 +24,7 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   }
 
   @concurrent private static func renderer(for device: any MTLDevice) async throws -> sending GameRenderer {
-    #if DEBUG || METER
-      let start = CACurrentMediaTime()
-      defer { Meter.shared?.count { $0.compiled("game", CACurrentMediaTime() - start) } }
-    #endif
-    return try GameRenderer(device: device)
+    try GameRenderer(device: device)
   }
 
   @MainActor private init(device: any MTLDevice, renderer: sending GameRenderer) {
@@ -143,6 +139,9 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   private func draw(_ update: CAMetalDisplayLink.Update) {
     let session = session.withLock { $0 }
     let now = (frames: session?.framesPlayed ?? -1, width: update.drawable.texture.width)
+    #if DEBUG || METER
+      Meter.shared?.count { [isNew = now != drawn] in $0.asked(at: update.targetPresentationTimestamp, isNew: isNew) }
+    #endif
     guard let session, now != drawn else {
       let isOn = watch.withLock { watch in
         watch.refreshed(drew: false)
@@ -155,7 +154,6 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
       guard let commands = renderer.draw(picture, on: update.drawable.texture) else { return }
       #if DEBUG || METER
         if let meter = Meter.shared {
-          commands.addCompletedHandler { done in meter.count { $0.game(done.gpuEndTime - done.gpuStartTime) } }
           #if targetEnvironment(simulator)
             // It can't say when a picture came on, so this is when it should.
             meter.count { $0.shown(now.frames, at: update.targetPresentationTimestamp) }

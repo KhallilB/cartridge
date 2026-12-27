@@ -44,10 +44,15 @@ export function readShown(shown: ShownRecord) {
   const error = failed === null ? preview.error : null;
   const base = before.record.fields;
   const latest = (after ?? before).record.fields;
-  // A member that is removed takes its values with it.
-  const values = Object.fromEntries(
-    Object.entries(shown.values).filter(([name]) => failed !== null || isStillThere(preview, name)),
-  );
+  // Keep preview-created fields (e.g. newly enabled storage) as fallbacks behind draft edits.
+  const values: Record<string, FieldValue> = {
+    ...(failed === null && after && error === null ? after.record.fields : {}),
+    ...Object.fromEntries(
+      Object.entries(shown.values).filter(
+        ([name]) => failed !== null || isStillThere(preview, name),
+      ),
+    ),
+  };
   const availability =
     failed === null && after && error === null
       ? (after.availability ?? NO_AVAILABILITY)

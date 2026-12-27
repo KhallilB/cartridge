@@ -148,7 +148,7 @@ describe("MemberAccordion", () => {
     fireEvent.click(second);
     expect(first.getAttribute("aria-expanded")).toBe("false");
     expect(second.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.queryByText("This layout does not store gear yet.")).toBeNull();
+    expect(firstPanel?.hidden).toBe(true);
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Gear" }).value).toBe("3");
 
     // Clicking the open member collapses it cleanly.
@@ -399,5 +399,64 @@ describe("MemberAccordion", () => {
     expect(secondTrigger.getAttribute("aria-expanded")).toBe("false");
     expect(secondTrigger.closest(".crt-member-item")?.hasAttribute("data-invalid")).toBe(true);
     expect(within(secondTrigger).getByText(/Error/)).toBeTruthy();
+  });
+
+  it("keeps half-typed pointer input mounted across collapse and reopen", () => {
+    const ptrSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      fields: [
+        ...RICH_SCHEMA.fields,
+        memberField(0, "addr", "Address", "Loadout", { kind: "pointer" }),
+      ],
+    };
+    const baseWithPtr: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      crew_0_addr: { kind: "pointer", value: 0x08000100 },
+    };
+    function Harness() {
+      const highlight = useHighlight();
+      const [rawErrs, setRawErrs] = useState<Readonly<Record<string, string>>>({});
+      return (
+        <ValueRows
+          schema={ptrSchema}
+          base={baseWithPtr}
+          values={baseWithPtr}
+          limits={{}}
+          names={new Map()}
+          memberTitles={["1. Helmsman", "2. Navigator"]}
+          memberPieces={MEMBER_PIECES}
+          notes={[]}
+          errors={rawErrs}
+          source="you"
+          locked={false}
+          highlight={highlight}
+          onChange={vi.fn()}
+          onRawError={(name, err) =>
+            setRawErrs((prev) => {
+              if (err === null) {
+                const { [name]: _, ...rest } = prev;
+                return rest;
+              }
+              return { ...prev, [name]: err };
+            })
+          }
+        />
+      );
+    }
+
+    render(<Harness />);
+    const firstTrigger = screen.getByRole("button", { name: /1\. Helmsman/ });
+    const secondTrigger = screen.getByRole("button", { name: /2\. Navigator/ });
+    const addrInput = screen.getByLabelText<HTMLInputElement>("Address");
+    fireEvent.change(addrInput, { target: { value: "0xZZZ" } });
+
+    // Collapsing member 1 preserves its raw text and surfaces the error mark on the collapsed row.
+    fireEvent.click(secondTrigger);
+    expect(firstTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(firstTrigger.closest(".crt-member-item")?.hasAttribute("data-invalid")).toBe(true);
+
+    // Reopening member 1 restores the exact half-typed text without losing it.
+    fireEvent.click(firstTrigger);
+    expect(screen.getByLabelText<HTMLInputElement>("Address").value).toBe("0xZZZ");
   });
 });

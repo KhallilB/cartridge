@@ -151,3 +151,26 @@ it("treats omitted after.availability as empty in readShown instead of keeping s
   };
   expect(readShown(upgraded).editable.map((f) => f.name)).toContain("crew");
 });
+
+it("populates newly enabled fields from after.record.fields while preserving draft edits", () => {
+  const baseShown = shownWith({ sails: num(5) });
+  const upgraded: ShownRecord = {
+    ...baseShown,
+    values: { sails: num(7) },
+    preview: {
+      ...baseShown.preview,
+      before: {
+        ...baseShown.preview.before,
+        record: { ...baseShown.preview.before.record, fields: { sails: num(5) } },
+        availability: { crew: { state: "can_be_stored", reason: "Needs upgrade." } },
+      },
+      after: {
+        ...baseShown.preview.before,
+        record: { ...baseShown.preview.before.record, fields: { sails: num(7), crew: num(4) } },
+      },
+    },
+  };
+  const res = readShown(upgraded);
+  expect(res.values).toEqual({ sails: num(7), crew: num(4) });
+  expect(res.editable.map((f) => f.name)).toEqual(["sails", "crew"]);
+});

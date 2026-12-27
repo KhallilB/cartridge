@@ -1790,7 +1790,9 @@ fn verify_table_integrity(
             }
             continue;
         }
-        if current.size == 0 || current.size < members.min_count || current.size > members.max_count
+        if current.size == 0
+            || (current.size < members.min_count && current.size != orig.size)
+            || current.size > members.max_count
         {
             return Err(format!(
                 "table '{table_id}' record {idx}: member count {} out of bounds",

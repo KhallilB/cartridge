@@ -550,17 +550,22 @@ fn write_list_items(
 }
 
 fn fallback_list_items(mf: &MemberField, count: usize) -> Result<Vec<u32>, AdapterError> {
-    let type_max: i64 = match mf.item_length.unwrap_or(2) {
-        1 => i64::from(u8::MAX),
-        2 => i64::from(u16::MAX),
-        4 => i64::from(u32::MAX),
-        other => {
-            return Err(AdapterError::CodecError(format!(
-                "unsupported list item length {other}"
-            )));
-        }
+    let (type_min, type_max): (i64, i64) = match mf.item_kind {
+        Some(ProfileFieldKind::I8) => (i64::from(i8::MIN), i64::from(i8::MAX)),
+        Some(ProfileFieldKind::I16) => (i64::from(i16::MIN), i64::from(i16::MAX)),
+        Some(ProfileFieldKind::I32) => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        _ => match mf.item_length.unwrap_or(2) {
+            1 => (0, i64::from(u8::MAX)),
+            2 => (0, i64::from(u16::MAX)),
+            4 => (0, i64::from(u32::MAX)),
+            other => {
+                return Err(AdapterError::CodecError(format!(
+                    "unsupported list item length {other}"
+                )));
+            }
+        },
     };
-    let min_v = mf.item_min.unwrap_or(0).max(0);
+    let min_v = mf.item_min.unwrap_or(type_min).max(type_min);
     let max_v = mf.item_max.unwrap_or(type_max).min(type_max);
     if min_v > max_v {
         return Err(AdapterError::ConstraintViolation {
@@ -2987,5 +2992,29 @@ pub(crate) mod tests {
         let mut empty_buf = [0u8; 8];
         super::write_list_items(&mut empty_buf, 0, 2, 4, 0xFFFF, &[]).expect("pad empty list");
         assert_eq!(empty_buf, [0xFF; 8]);
+    }
+
+    #[test]
+    fn fallback_list_items_supports_signed_negative_bounds() {
+        let mf: super::MemberField = toml::from_str(
+            r#"
+            name = "offsets"
+            label = "Offsets"
+            kind = "list"
+            length = 4
+            item_kind = "i8"
+            item_length = 1
+            item_min = -4
+            item_max = -1
+            min_len = 2
+            max_len = 4
+            unique = true
+            "#,
+        )
+        .expect("parse signed list member field");
+        let items = super::fallback_list_items(&mf, 2).expect("signed negative defaults");
+        let mut buf = [0u8; 2];
+        super::write_list_items(&mut buf, 0, 1, 2, 0, &items).expect("write signed defaults");
+        assert_eq!(buf, [(-4i8) as u8, (-3i8) as u8]);
     }
 }

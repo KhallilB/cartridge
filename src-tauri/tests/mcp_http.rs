@@ -621,7 +621,15 @@ async fn initialize_tells_outside_agents_how_to_suggest() {
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|word| word.contains('_'))
         .collect();
-    assert_eq!(named, BTreeSet::from(["change_preview", "entity_names"]));
+    assert_eq!(
+        named,
+        BTreeSet::from([
+            "change_preview",
+            "entity_names",
+            "map_look",
+            "workspace_get"
+        ])
+    );
     assert!(named.is_subset(&tools), "{named:?} not all in {tools:?}");
 }
 

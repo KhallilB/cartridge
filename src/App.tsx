@@ -31,14 +31,14 @@ import {
   createPreviewStudioClient,
   createTauriStudioClient,
 } from "./ipc/client";
-import type { AgentStatus, ProposalSummary } from "./ipc/types";
+import type { AgentStatus, ProposalSummary, WorkspaceMap, WorkspacePoint } from "./ipc/types";
 import { LibraryHome } from "./library/LibraryHome";
 import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer, type MapViewerProps } from "./map/MapViewer";
 import { lostOnApprove } from "./map/draftEdits";
-import { type MapLook, refKey } from "./map/look";
+import { type MapLook, markKey, refKey } from "./map/look";
 import { type MapStore, createMapStore, mapBusy, useMapState } from "./map/mapStore";
 import { useAgentLook } from "./map/useAgentLook";
 import { usePointerNear } from "./map/usePointerNear";
@@ -203,24 +203,78 @@ export function App({
 
   const { selection } = state;
   const activePane = atLibrary ? "library" : layout.drawerOpen ? PANE_NAMES[layout.tool] : "chat";
+  const hasMaps = ready?.project.capabilities.some((c) => c.kind === "map_view" && c.available);
+  const openMapId = useMapState(heldMap.store, (map) => map.mapId);
+  const mapPick = useMapState(heldMap.store, (map) => map.pick);
+  const isMapDragging = useMapState(heldMap.store, (map) => map.drag !== null || map.carried);
+  const activePoints = useSyncExternalStore(message.subscribe, message.points, message.points);
+  const [lastMapLook, setLastMapLook] = useState<{
+    readonly projectId: string | undefined;
+    readonly look: MapLook | null;
+  }>({ projectId: undefined, look: null });
+  const onMapLook = useCallback(
+    (look: MapLook) => {
+      setLastMapLook((prev) =>
+        prev.projectId === projectId && prev.look === look ? prev : { projectId, look },
+      );
+    },
+    [projectId],
+  );
+  const workspaceMap = useMemo<WorkspaceMap | null>(() => {
+    if (!hasMaps) return null;
+    const mapId = openMapId ?? activePoints[0]?.mapId ?? null;
+    if (mapId === null) return null;
+    const look =
+      lastMapLook.projectId === projectId && lastMapLook.look?.map.id === mapId
+        ? lastMapLook.look
+        : null;
+    const name = look?.name ?? activePoints.find((p) => p.mapId === mapId)?.mapName ?? mapId;
+    const pickedMark =
+      mapPick && mapPick.mapId === mapId
+        ? look?.marks.find((mark) => markKey(mark) === mapPick.key)
+        : undefined;
+    const picked = pickedMark?.record
+      ? { schema_id: pickedMark.record.schema_id, entity_id: pickedMark.record.id }
+      : null;
+    const pts = activePoints.map(
+      (pt): WorkspacePoint => ({
+        n: pt.n,
+        map_id: pt.mapId,
+        x: pt.at.x,
+        y: pt.at.y,
+        ...(pt.to ? { to: [pt.to.x, pt.to.y] as const } : {}),
+        ...(pt.record
+          ? { entity: { schema_id: pt.record.schema_id, entity_id: pt.record.id } }
+          : {}),
+      }),
+    );
+    return { map_id: mapId, name, picked, points: pts };
+  }, [hasMaps, openMapId, activePoints, lastMapLook, projectId, mapPick]);
+  const lastSynced = useRef<{ readonly client: StudioClient; readonly json: string } | null>(null);
   /** Tells MCP clients what is open here. */
   const syncWorkspace = useCallback(
     (activeProjectId: string | null) => {
       if (client.mode !== "tauri") return;
-      const current = activeProjectId !== null && activeProjectId === projectId ? selection : null;
-      void syncWorkspaceState(client, {
+      const isCurrent = activeProjectId !== null && activeProjectId === projectId;
+      const current = isCurrent ? selection : null;
+      const payload = {
         active_project_id: activeProjectId,
         active_pane: activePane,
         selected_entity: current && { schema_id: current.schemaId, entity_id: current.entityId },
+        map: isCurrent ? workspaceMap : null,
         emulator_status: null,
         human_takeover: false,
-      }).catch(() => {});
+      };
+      const json = JSON.stringify(payload);
+      if (lastSynced.current?.client === client && lastSynced.current.json === json) return;
+      lastSynced.current = { client, json };
+      void syncWorkspaceState(client, payload).catch(() => {});
     },
-    [activePane, client, projectId, selection],
+    [activePane, client, projectId, selection, workspaceMap],
   );
   useEffect(() => {
-    if (targetProjectId) syncWorkspace(targetProjectId);
-  }, [syncWorkspace, targetProjectId]);
+    if (targetProjectId && !isMapDragging) syncWorkspace(targetProjectId);
+  }, [syncWorkspace, targetProjectId, isMapDragging]);
 
   const { agent } = client;
   const isSetUp = agent !== undefined && agentStatus?.configured === true;
@@ -324,7 +378,6 @@ export function App({
     },
     [openTool, setViews],
   );
-  const hasMaps = ready?.project.capabilities.some((c) => c.kind === "map_view" && c.available);
   const goToMap = useCallback(
     (mapId: string, act: (map: MapStore) => void) => {
       const map = heldMap.store;
@@ -656,6 +709,7 @@ export function App({
                   onNotify={notify}
                   onSelectLinkedEntity={openEntity}
                   openLook={openLook}
+                  onMapLook={onMapLook}
                   isFollowed={state.followAgent}
                   activity={state.activity}
                   proposals={ready.proposals}

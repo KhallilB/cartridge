@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ use crate::runtime::registry::{
 use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 
 const MAX_PATCH_PREVIEW_ITEMS: usize = 32;
+const MAX_WORKSPACE_POINTS: usize = 9;
 const RECORDS_PANE: &str = "records";
 const PANES: [&str; 5] = [RECORDS_PANE, "map", "bytes", "changes", "checkpoints"];
 
@@ -22,6 +24,30 @@ const PANES: [&str; 5] = [RECORDS_PANE, "map", "bytes", "changes", "checkpoints"
 pub struct SelectedEntityRef {
     pub schema_id: String,
     pub entity_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspacePoint {
+    pub n: u8,
+    pub map_id: String,
+    pub x: u16,
+    pub y: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<(u16, u16)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<SelectedEntityRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceMap {
+    pub map_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub picked: Option<SelectedEntityRef>,
+    #[serde(default)]
+    pub points: Vec<WorkspacePoint>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +59,8 @@ pub struct WorkspaceSnapshot {
     pub active_pane: Option<String>,
     #[serde(default)]
     pub selected_entity: Option<SelectedEntityRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<WorkspaceMap>,
     #[serde(default)]
     pub emulator_status: Option<String>,
     #[serde(default)]
@@ -132,7 +160,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "workspace_get",
-        "Read what the person has open in Cartridge, and how many suggestions are waiting for them.",
+        "Read what the person has open in Cartridge, and how many suggestions are waiting for them. selected_entity is the record open in Records; map.picked is who they picked on the map, and map.points lists the numbered places or people they pointed at.",
         RiskLevel::ReadOnly,
         obj(&[], json!({})),
         move |p, c| {
@@ -152,6 +180,31 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
         },
     )?;
     let sel_schema = json!({"type": ["object", "null"], "additionalProperties": false, "required": ["schema_id", "entity_id"], "properties": {"schema_id": s, "entity_id": s}});
+    let coord = json!({"type": "integer", "minimum": 0, "maximum": u16::MAX});
+    let point_schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["n", "map_id", "x", "y"],
+        "properties": {
+            "n": {"type": "integer", "minimum": 1, "maximum": MAX_WORKSPACE_POINTS},
+            "map_id": s,
+            "x": coord,
+            "y": coord,
+            "to": {"type": ["array", "null"], "prefixItems": [coord, coord], "minItems": 2, "maxItems": 2, "items": false},
+            "entity": sel_schema,
+        }
+    });
+    let map_schema = json!({
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["map_id", "name"],
+        "properties": {
+            "map_id": s,
+            "name": s,
+            "picked": sel_schema,
+            "points": {"type": "array", "maxItems": MAX_WORKSPACE_POINTS, "items": point_schema},
+        }
+    });
     add(
         reg,
         "workspace_state_sync",
@@ -160,7 +213,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
         RiskLevel::CommitMutation,
         obj(
             &[],
-            json!({"active_project_id": opt_s, "active_pane": opt_s, "selected_entity": sel_schema, "emulator_status": opt_s, "human_takeover": {"type": "boolean"}}),
+            json!({"active_project_id": opt_s, "active_pane": opt_s, "selected_entity": sel_schema, "map": map_schema, "emulator_status": opt_s, "human_takeover": {"type": "boolean"}}),
         ),
         move |p, c| {
             let state = state.clone();
@@ -169,13 +222,8 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
                 let snapshot = state.replace(WorkspaceSnapshot {
                     active_project_id: clean_opt(r.active_project_id, "active_project_id")?,
                     active_pane: clean_opt(r.active_pane, "active_pane")?,
-                    selected_entity: match r.selected_entity {
-                        Some(sel) => Some(SelectedEntityRef {
-                            schema_id: clean_req(sel.schema_id, "selected_entity.schema_id")?,
-                            entity_id: clean_req(sel.entity_id, "selected_entity.entity_id")?,
-                        }),
-                        None => None,
-                    },
+                    selected_entity: clean_entity_opt(r.selected_entity, "selected_entity")?,
+                    map: r.map.map(clean_map).transpose()?,
                     emulator_status: clean_opt(r.emulator_status, "emulator_status")?,
                     human_takeover: r.human_takeover,
                 })?;
@@ -398,4 +446,50 @@ fn clean_req(val: String, field: &str) -> Result<String, RuntimeError> {
 
 fn clean_opt(val: Option<String>, field: &str) -> Result<Option<String>, RuntimeError> {
     val.map(|s| clean_req(s, field)).transpose()
+}
+
+fn clean_entity_opt(
+    val: Option<SelectedEntityRef>,
+    field: &str,
+) -> Result<Option<SelectedEntityRef>, RuntimeError> {
+    val.map(|sel| {
+        Ok(SelectedEntityRef {
+            schema_id: clean_req(sel.schema_id, &format!("{field}.schema_id"))?,
+            entity_id: clean_req(sel.entity_id, &format!("{field}.entity_id"))?,
+        })
+    })
+    .transpose()
+}
+
+fn clean_map(map: WorkspaceMap) -> Result<WorkspaceMap, RuntimeError> {
+    if map.points.len() > MAX_WORKSPACE_POINTS {
+        return Err(RuntimeError::InvalidParams(format!(
+            "map.points can have at most {MAX_WORKSPACE_POINTS} points"
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    let mut points = Vec::with_capacity(map.points.len());
+    for pt in map.points {
+        require_between(usize::from(pt.n), (1, MAX_WORKSPACE_POINTS), "map.points.n")?;
+        if !seen.insert(pt.n) {
+            return Err(RuntimeError::InvalidParams(format!(
+                "map.points number {} is used twice",
+                pt.n
+            )));
+        }
+        points.push(WorkspacePoint {
+            n: pt.n,
+            map_id: clean_req(pt.map_id, "map.points.map_id")?,
+            x: pt.x,
+            y: pt.y,
+            to: pt.to,
+            entity: clean_entity_opt(pt.entity, "map.points.entity")?,
+        });
+    }
+    Ok(WorkspaceMap {
+        map_id: clean_req(map.map_id, "map.map_id")?,
+        name: clean_req(map.name, "map.name")?,
+        picked: clean_entity_opt(map.picked, "map.picked")?,
+        points,
+    })
 }

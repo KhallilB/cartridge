@@ -103,10 +103,27 @@ export interface RomProbeResult extends LayerSummary {
   readonly capabilities: readonly CapabilityDescriptor[];
 }
 
+export interface WorkspacePoint {
+  readonly n: number;
+  readonly map_id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly to?: readonly [number, number] | null;
+  readonly entity?: { readonly schema_id: string; readonly entity_id: string } | null;
+}
+
+export interface WorkspaceMap {
+  readonly map_id: string;
+  readonly name: string;
+  readonly picked: { readonly schema_id: string; readonly entity_id: string } | null;
+  readonly points: readonly WorkspacePoint[];
+}
+
 export interface WorkspaceSyncInput {
   readonly active_project_id: string | null;
   readonly active_pane: string | null;
   readonly selected_entity: { readonly schema_id: string; readonly entity_id: string } | null;
+  readonly map?: WorkspaceMap | null;
   readonly emulator_status: string | null;
   readonly human_takeover: boolean;
 }

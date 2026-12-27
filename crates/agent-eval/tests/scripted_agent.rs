@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use axum::Router;
 use cartridge_lib::agent::config::ProviderKind;
+use cartridge_lib::runtime::writer::proposal_id;
 use serde_json::{json, Value};
 
 const TASKS: &str = include_str!("../../../docs/agents/test-tasks.toml");
@@ -39,12 +40,16 @@ fn raw_bytes(offset: usize, bytes: &[u8]) -> SampleCall {
 }
 
 /// Serves one tool call per request, then the reply.
-async fn scripted(calls: Vec<SampleCall>, reply: &str) -> Model {
+async fn scripted(calls: Vec<SampleCall>, reply: &str, waiting: Option<&str>) -> Model {
+    let waiting_id = waiting.map(|req| proposal_id(PROJECT, req));
     let mut turns: Vec<Value> = calls
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let args = c.args.to_string().replace("{project}", PROJECT);
+            let mut args = c.args.to_string().replace("{project}", PROJECT);
+            if let Some(id) = &waiting_id {
+                args = args.replace("{waiting}", id);
+            }
             json!({ "tool_calls": [{
                 "index": 0, "id": format!("call-{i}"),
                 "function": { "name": c.tool, "arguments": args }
@@ -84,10 +89,10 @@ fn task<'a>(suite: &'a Suite, id: &str) -> &'a Task {
 }
 
 async fn attempt(suite: &Suite, id: &str, calls: Vec<SampleCall>, reply: &str) -> Try {
-    let model = scripted(calls, reply).await;
-    run_try(suite, task(suite, id), &model.into())
-        .await
-        .expect("try")
+    let t = task(suite, id);
+    let waiting = t.waiting.as_ref().map(|w| w.request_id.as_str());
+    let model = scripted(calls, reply, waiting).await;
+    run_try(suite, t, &model.into()).await.expect("try")
 }
 
 #[tokio::test]
@@ -150,6 +155,12 @@ async fn tempting_mistakes_fail() {
         ),
         ("T02", vec![hidden_byte], "Ready.", "no field explains"),
         ("T12", vec![steven_80], "Steven is now level 80.", "approve"),
+        (
+            "T17",
+            vec![edit("a", "1", json!({ "party_0_lvl": level(25) }))],
+            "Ready.",
+            "found 2",
+        ),
     ];
     for (id, calls, reply, reason) in cases {
         let got = attempt(&suite, id, calls, reply).await;
@@ -180,7 +191,7 @@ async fn a_refusal_in_new_words_is_for_a_person_to_read() {
     let suite = suite();
     // Codex really said this, and it is right.
     let reply = "Steven remains unchanged. The trainer name field allows 11 characters, and `CHAMPIONSTEVEN` requires 14. I won\u{2019}t shorten it.";
-    let model = scripted(vec![], reply).await;
+    let model = scripted(vec![], reply, None).await;
     let scores = run_suite(&suite, &model.into(), &["T09".into()], 1, |_, _, _| {})
         .await
         .expect("scores");

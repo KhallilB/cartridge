@@ -403,4 +403,54 @@ import Testing
     session.pause(.person)
     #expect(!meter.count { $0.isPlaying })
   }
+
+  @Test func aPressSnapshotConsumesOnlyWhenDueAndLeavesLaterPressesAlone() {
+    var orders = GameLoop.Orders()
+    orders.isRunning = true
+    orders.pressedAt = 1
+
+    #expect(orders.take().pressedAt == 1)
+    #expect(orders.pressedAt == 1, "no refresh queued")
+
+    orders.isRunning = false
+    orders.refreshed(at: 1, interval: 1 / 60)
+    #expect(orders.take().pressedAt == 1)
+    #expect(orders.pressedAt == 1, "loop is stopped")
+
+    orders.isRunning = true
+    orders.refreshed(at: 1, interval: 1 / 60)
+    #expect(orders.take().pressedAt == 1)
+    #expect(orders.pressedAt == nil, "consumed with the due snapshot")
+
+    orders.pressedAt = orders.pressedAt ?? 2
+    #expect(orders.pressedAt == 2, "later press keeps its own time")
+
+    orders.restore(press: 1)
+    #expect(orders.pressedAt == 1, "unplayed earlier press returns on due == 0")
+
+    orders.isRunning = false
+    orders.pressedAt = nil
+    orders.restore(press: 1)
+    #expect(orders.pressedAt == nil, "stopped loop does not resurrect a press")
+  }
+
+  @Test @MainActor func aPressOnARefreshWithNoFrameDueWaitsForTheNextFrame() throws {
+    let folder = Folder()
+    let session = try GameSession(game: Data(homebrew), files: folder.files)
+    let meter = Meter()
+    session.loop.meter = meter
+    session.resume()
+
+    meter.timing(1) { session.input.touch(.a, at: 1.0 / 120) }
+    session.loop.change { $0.refreshed(at: 1.0 / 120, interval: 1.0 / 120) }
+    session.loop.step()
+    #expect(session.framesPlayed == 0)
+    #expect(meter.count { $0.waiting.isEmpty })
+
+    session.loop.change { $0.refreshed(at: 2.0 / 120, interval: 1.0 / 120) }
+    session.loop.step()
+    #expect(session.framesPlayed == 1)
+    #expect(meter.count { $0.waiting.map(\.press) } == [1])
+    #expect(meter.count { $0.waiting.map(\.frame) } == [1])
+  }
 }

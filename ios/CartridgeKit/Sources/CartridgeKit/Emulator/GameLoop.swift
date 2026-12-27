@@ -15,6 +15,26 @@ final class GameLoop: Sendable {
       /// The oldest press that no frame has had yet.
       var pressedAt: Double?
     #endif
+
+    mutating func refreshed(at time: Double, interval: Double) {
+      refresh = (time, interval)
+    }
+
+    mutating func take() -> Orders {
+      let snapshot = self
+      refresh = nil
+      #if DEBUG || METER
+        if snapshot.refresh != nil && snapshot.isRunning { pressedAt = nil }
+      #endif
+      return snapshot
+    }
+
+    #if DEBUG || METER
+      mutating func restore(press: Double) {
+        // Keeps the earlier unplayed press when another arrived before due == 0 returned.
+        if isRunning { pressedAt = press }
+      }
+    #endif
   }
 
   /// Everything a frame changes.
@@ -59,7 +79,7 @@ final class GameLoop: Sendable {
   }
 
   func refreshed(at time: Double, interval: Double) {
-    change { $0.refresh = (time, interval) }
+    change { $0.refreshed(at: time, interval: interval) }
     isDue.signal()
   }
 
@@ -100,16 +120,17 @@ final class GameLoop: Sendable {
   private func run() {
     while true {
       isDue.wait()
-      let isOver = machine.withLock { machine in
-        // Read with the machine in hand, so a stop is never missed.
-        let now = orders.withLock { orders in
-          defer { orders.refresh = nil }
-          return orders
-        }
-        if let refresh = now.refresh, now.isRunning { play(now, refresh, on: &machine) }
-        return now.isOver
-      }
-      if isOver { return }
+      if step() { return }
+    }
+  }
+
+  /// Runs one queued wakeup; returns true once finished.
+  @discardableResult func step() -> Bool {
+    machine.withLock { machine in
+      // Read with the machine in hand, so a stop is never missed.
+      let now = orders.withLock { $0.take() }
+      if let refresh = now.refresh, now.isRunning { play(now, refresh, on: &machine) }
+      return now.isOver
     }
   }
 
@@ -121,12 +142,14 @@ final class GameLoop: Sendable {
       meter?.count { if speed == 1 { $0.start() } else { $0.stop() } }
     #endif
     let due = machine.pacer.framesDue(at: refresh.time, refreshInterval: refresh.interval, speed: speed)
-    guard due > 0 else { return }
+    guard due > 0 else {
+      #if DEBUG || METER
+        if let press = orders.pressedAt { change { $0.restore(press: press) } }
+      #endif
+      return
+    }
     #if DEBUG || METER
-      if let press = orders.pressedAt {
-        change { $0.pressedAt = nil }
-        meter?.count { $0.played(press: press, frame: framesPlayed + 1) }
-      }
+      if let press = orders.pressedAt { meter?.count { $0.played(press: press, frame: framesPlayed + 1) } }
     #endif
     let keys = input.keys(at: refresh.time)
     for _ in 0..<due {

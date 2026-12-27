@@ -513,6 +513,33 @@ fn copy_packed_bits(mf: &MemberField, src: &[u8], dst: &mut [u8]) {
     dst[..n].copy_from_slice(&merged.to_le_bytes()[..n]);
 }
 
+fn list_item_bounds(mf: &MemberField) -> Result<(i64, i64), AdapterError> {
+    let (type_min, type_max): (i64, i64) = match mf.item_kind {
+        Some(ProfileFieldKind::I8) => (i64::from(i8::MIN), i64::from(i8::MAX)),
+        Some(ProfileFieldKind::I16) => (i64::from(i16::MIN), i64::from(i16::MAX)),
+        Some(ProfileFieldKind::I32) => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        _ => match mf.item_length.unwrap_or(2) {
+            1 => (0, i64::from(u8::MAX)),
+            2 => (0, i64::from(u16::MAX)),
+            4 => (0, i64::from(u32::MAX)),
+            other => {
+                return Err(AdapterError::CodecError(format!(
+                    "unsupported list item length {other}"
+                )));
+            }
+        },
+    };
+    let min_v = mf.item_min.unwrap_or(type_min).max(type_min);
+    let max_v = mf.item_max.unwrap_or(type_max).min(type_max);
+    if min_v > max_v {
+        return Err(AdapterError::ConstraintViolation {
+            field: mf.name.clone(),
+            message: "no valid default value fits this list's item bounds".into(),
+        });
+    }
+    Ok((min_v, max_v))
+}
+
 fn build_default_list_items(
     mf: &MemberField,
     learned: Option<&[u16]>,
@@ -520,41 +547,63 @@ fn build_default_list_items(
     max_len: usize,
 ) -> Result<Vec<u32>, AdapterError> {
     let target_min = min_len.min(max_len);
-    let mut items: Vec<u32> = learned
-        .map(|ms| {
-            let mut out = Vec::new();
-            for &m in ms {
-                let v = u32::from(m);
-                if mf.empty_value == Some(i64::from(v)) {
-                    continue;
-                }
-                if mf.unique && out.contains(&v) {
-                    continue;
-                }
-                out.push(v);
-                if out.len() == max_len {
-                    break;
-                }
+    let (min_v, max_v) = list_item_bounds(mf)?;
+    let is_empty = |v: i64| mf.empty_value == Some(v);
+    let mut items = Vec::with_capacity(target_min);
+    if let Some(ms) = learned {
+        for &m in ms {
+            let v_i64 = i64::from(m);
+            if v_i64 < min_v || v_i64 > max_v || is_empty(v_i64) {
+                continue;
             }
-            out
-        })
-        .unwrap_or_default();
-    if items.len() < target_min {
-        let needed = if mf.unique {
-            target_min.saturating_add(items.len())
-        } else {
-            target_min
-        };
-        for val in fallback_list_items(mf, needed)? {
-            if items.len() >= target_min {
+            let v = u32::from(m);
+            if mf.unique && items.contains(&v) {
+                continue;
+            }
+            items.push(v);
+            if items.len() == max_len {
                 break;
-            }
-            if !mf.unique || !items.contains(&val) {
-                items.push(val);
             }
         }
     }
+    if items.len() < target_min {
+        if mf.unique {
+            let mut candidate = min_v;
+            while items.len() < target_min {
+                while candidate <= max_v
+                    && (is_empty(candidate) || items.contains(&(candidate as u32)))
+                {
+                    candidate += 1;
+                }
+                if candidate > max_v {
+                    return Err(AdapterError::ConstraintViolation {
+                        field: mf.name.clone(),
+                        message: "not enough distinct values fit this list's item bounds".into(),
+                    });
+                }
+                items.push(candidate as u32);
+                candidate += 1;
+            }
+        } else {
+            let mut chosen = min_v;
+            if is_empty(chosen) && chosen < max_v {
+                chosen += 1;
+            }
+            if is_empty(chosen) {
+                return Err(AdapterError::ConstraintViolation {
+                    field: mf.name.clone(),
+                    message: "no valid default value fits this list's item bounds".into(),
+                });
+            }
+            items.resize(target_min, chosen as u32);
+        }
+    }
     Ok(items)
+}
+
+#[cfg(test)]
+fn fallback_list_items(mf: &MemberField, count: usize) -> Result<Vec<u32>, AdapterError> {
+    build_default_list_items(mf, None, count, count)
 }
 
 fn write_list_items(
@@ -591,57 +640,6 @@ fn write_list_items(
         }
     }
     Ok(())
-}
-
-fn fallback_list_items(mf: &MemberField, count: usize) -> Result<Vec<u32>, AdapterError> {
-    let (type_min, type_max): (i64, i64) = match mf.item_kind {
-        Some(ProfileFieldKind::I8) => (i64::from(i8::MIN), i64::from(i8::MAX)),
-        Some(ProfileFieldKind::I16) => (i64::from(i16::MIN), i64::from(i16::MAX)),
-        Some(ProfileFieldKind::I32) => (i64::from(i32::MIN), i64::from(i32::MAX)),
-        _ => match mf.item_length.unwrap_or(2) {
-            1 => (0, i64::from(u8::MAX)),
-            2 => (0, i64::from(u16::MAX)),
-            4 => (0, i64::from(u32::MAX)),
-            other => {
-                return Err(AdapterError::CodecError(format!(
-                    "unsupported list item length {other}"
-                )));
-            }
-        },
-    };
-    let min_v = mf.item_min.unwrap_or(type_min).max(type_min);
-    let max_v = mf.item_max.unwrap_or(type_max).min(type_max);
-    if min_v > max_v {
-        return Err(AdapterError::ConstraintViolation {
-            field: mf.name.clone(),
-            message: "no valid default value fits this list's item bounds".into(),
-        });
-    }
-    let is_empty = |v: i64| mf.empty_value == Some(v);
-    let mut items = Vec::with_capacity(count);
-    if mf.unique {
-        let mut candidate = min_v;
-        while items.len() < count {
-            while candidate <= max_v && is_empty(candidate) {
-                candidate += 1;
-            }
-            if candidate > max_v {
-                return Err(AdapterError::ConstraintViolation {
-                    field: mf.name.clone(),
-                    message: "not enough distinct values fit this list's item bounds".into(),
-                });
-            }
-            items.push(candidate as u32);
-            candidate += 1;
-        }
-    } else {
-        let mut chosen = min_v;
-        if is_empty(chosen) && chosen < max_v {
-            chosen += 1;
-        }
-        items.resize(count, chosen as u32);
-    }
-    Ok(items)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3075,5 +3073,31 @@ pub(crate) mod tests {
         .expect("parse moves field");
         let items = super::build_default_list_items(&mf, Some(&[1]), 2, 4).expect("supplement");
         assert_eq!(items, vec![1, 2]);
+
+        let tight: super::MemberField = toml::from_str(
+            r#"
+            name = "moves"
+            label = "Moves"
+            kind = "list"
+            length = 8
+            item_kind = "u16"
+            item_length = 2
+            item_min = 1
+            item_max = 2
+            min_len = 2
+            max_len = 4
+            empty_value = 0
+            unique = true
+            "#,
+        )
+        .expect("parse tight moves field");
+        assert_eq!(
+            super::build_default_list_items(&tight, Some(&[1]), 2, 4).expect("exact domain"),
+            vec![1, 2]
+        );
+        assert_eq!(
+            super::build_default_list_items(&tight, Some(&[3]), 2, 4).expect("filter oob"),
+            vec![1, 2]
+        );
     }
 }

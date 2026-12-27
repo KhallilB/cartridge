@@ -129,7 +129,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const [prevKey, setPrevKey] = useState(idKey);
   const [restoredToken, setRestoredToken] = useState<number | null>(activeRestored?.token ?? null);
   const [draft, setDraft] = useState(() =>
-    activeRestored ? rebaseRestoredDraft(p.record, activeRestored) : createDraft(p.record),
+    activeRestored
+      ? rebaseRestoredDraft(p.record, activeRestored, p.availability, p.schema)
+      : createDraft(p.record),
   );
   const [rawErrs, setRawErrs] = useState<Readonly<Record<string, string>>>({});
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
@@ -158,7 +160,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     if (tokenChanged) setRestoredToken(activeRestored.token);
     setDraft(
       tokenChanged
-        ? rebaseRestoredDraft(p.record, activeRestored, p.availability)
+        ? rebaseRestoredDraft(p.record, activeRestored, p.availability, p.schema)
         : createDraft(p.record),
     );
     setRawErrs({});

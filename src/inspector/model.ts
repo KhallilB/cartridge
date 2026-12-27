@@ -317,6 +317,12 @@ export function validateDraft(
   return out;
 }
 
+const isEnabledByDraft = (avail: FieldAvailability | undefined, d: InspectorDraft): boolean => {
+  if (!avail || avail.state === "stored") return true;
+  if (avail.state !== "can_be_stored" || !avail.enable_action) return false;
+  return fieldValuesEqual(d.values[avail.enable_action.field], avail.enable_action.value);
+};
+
 export function buildChangedFields(
   s: EntitySchema,
   d: InspectorDraft,
@@ -328,7 +334,7 @@ export function buildChangedFields(
     const avail = availability[f.name];
     if (
       !f.constraints.readonly &&
-      (!avail || avail.state === "stored") &&
+      isEnabledByDraft(avail, d) &&
       d.dirtyFields.has(f.name) &&
       v &&
       !fieldValuesEqual(d.baseline[f.name], v)

@@ -682,4 +682,81 @@ describe("Cross-record jump with return stack", () => {
     expect(Object.hasOwn(rebased.values, "member_1_lvl")).toBe(false);
     expect([...rebased.dirtyFields]).toEqual(["title"]);
   });
+
+  it("guards jumping away when a pointer input holds half-typed invalid text", async () => {
+    const ptrSchema: EntitySchema = {
+      id: "nodes",
+      label: "Nodes",
+      fields: [
+        {
+          name: "next",
+          label: "Next",
+          field_type: { kind: "u16" },
+          constraints: { min: 0, max: 10, readonly: false },
+          display: { ...BASE_DISPLAY, link_schema: "nodes" },
+        },
+        {
+          name: "addr",
+          label: "Address",
+          field_type: { kind: "pointer" },
+          constraints: { min: null, max: null, readonly: false },
+          display: BASE_DISPLAY,
+        },
+      ],
+    };
+    const ptrClient: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (command, params) => {
+        const { project_id, rev, entity_id } = params as Record<string, unknown>;
+        if (command === "change_preview" || command === "entity_search") {
+          throw { code: "UNKNOWN_COMMAND", message: "unused" };
+        }
+        return {
+          project_id,
+          rev,
+          record: {
+            schema_id: "nodes",
+            id: String(entity_id),
+            fields: {
+              next: { kind: "u16", value: 1 },
+              addr: { kind: "pointer", value: 0x08000100 },
+            },
+          },
+          names: {},
+          limits: {},
+        };
+      },
+    };
+    const onLeaveCurrent = vi.fn((run: () => void) => run());
+
+    render(
+      <SelectedRecord
+        ready={{ ...readyAt(1), schemas: [ptrSchema] }}
+        schema={ptrSchema}
+        entityId="0"
+        client={ptrClient}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onLeaveCurrent={onLeaveCurrent}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Node 0"
+      />,
+    );
+    await settle();
+
+    // Type invalid hex into the pointer box, then click the link to jump.
+    const addrInput = screen.getByLabelText("Address");
+    fireEvent.change(addrInput, { target: { value: "0xZZZ" } });
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Open 1" }));
+    await settle();
+
+    expect(onLeaveCurrent).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: /Back to Node 0/ })).toBeTruthy();
+  });
 });

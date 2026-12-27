@@ -500,4 +500,49 @@ describe("inspector model", () => {
       expect(detail.value.derived?.[0]?.value).toBe("Steady");
     }
   });
+
+  it("includes edits to a can_be_stored field when its enable_action is staged in draft", () => {
+    const schema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      fields: [
+        {
+          name: "has_gear",
+          label: "Has gear",
+          field_type: { kind: "bool" },
+          constraints: { min: null, max: null, readonly: false },
+        },
+        {
+          name: "gear",
+          label: "Gear",
+          field_type: { kind: "u16" },
+          constraints: { readonly: false, min: 0, max: 300 },
+        },
+      ],
+    };
+    const availability = {
+      gear: {
+        state: "can_be_stored" as const,
+        reason: "Not stored yet.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Makes room for gear.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+    };
+    let draft = createDraft({
+      schema_id: "squads",
+      id: "0",
+      fields: { has_gear: { kind: "bool", value: false } },
+    });
+    draft = updateDraftField(draft, "gear", { kind: "u16", value: 12 });
+    expect(buildChangedFields(schema, draft, availability)).toEqual({});
+    draft = updateDraftField(draft, "has_gear", { kind: "bool", value: true });
+    expect(buildChangedFields(schema, draft, availability)).toEqual({
+      has_gear: { kind: "bool", value: true },
+      gear: { kind: "u16", value: 12 },
+    });
+  });
 });

@@ -95,7 +95,12 @@ export interface SchemaInspectorProps {
   readonly backTarget?: { readonly label: string; readonly hasUnsaved?: boolean } | null;
   readonly onBack?: () => void;
   readonly restoredDraft?: RestoredDraft | null;
-  readonly onJumpRecord?: (target: RecordRef, frame: ReturnFrame, targetLabel?: string) => void;
+  readonly onJumpRecord?: (
+    target: RecordRef,
+    frame: ReturnFrame,
+    targetLabel?: string,
+    hasUnstashedText?: boolean,
+  ) => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
   /** Reports whether leaving this record would lose its own edits, or half-typed text on a suggestion. */
   readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
@@ -303,6 +308,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
             draft,
           },
           targetLabel,
+          Object.keys(rawErrs).length > 0,
         );
       }
     : undefined;

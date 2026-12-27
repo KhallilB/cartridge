@@ -79,7 +79,7 @@ Give every number a `min` and `max`. Cartridge checks them for people and agents
 - **Three honest states (`FieldAvailability`).** Omit stored fields from `RecordView.availability` (they default to `Stored`). Report a field the game supports but this record's layout doesn't store yet as `CanBeStored { reason, enable_action }`, and a value the binary format never stores as `NotStored { reason }`. Screens draw both on matte stone, and previews and proposals refuse edits to them with your `reason`.
 - **Worked-out values (`DerivedValue`).** Return computed facts in `RecordView.derived` with a stable `id`, `label`, `value`, optional `items`, optional `member` and `group`, plain `reason`, and `decided_by` origins (`ValueOrigin::Field` to focus a field on this record, or `ValueOrigin::Record` to jump to another record). Because `view_entity` runs on both the old and new bytes, worked-out values update live in Now and After.
 
-Both [`crew.rs`](../src-tauri/tests/made_up/crew.rs) and [`racing.rs`](../src-tauri/tests/made_up/racing.rs) exercise these contracts end to end in [`adding_a_game.rs`](../src-tauri/tests/adding_a_game.rs) and [`otherGames.test.tsx`](../src/outcome/otherGames.test.tsx).
+Both [`crew.rs`](../src-tauri/tests/made_up/crew.rs) and [`racing.rs`](../src-tauri/tests/made_up/racing.rs) exercise these contracts end to end in [`adding_a_game.rs`](../src-tauri/tests/adding_a_game.rs).
 
 ## Say where values are stored
 

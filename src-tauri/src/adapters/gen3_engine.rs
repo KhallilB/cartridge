@@ -6,6 +6,10 @@ use std::ops::Range;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::adapters::gba_platform::{
+    validate_free_space_no_overlaps, validate_free_space_ranges, AllocationSession, FreeSpaceRange,
+    DEFAULT_FREE_SPACE_ALIGN,
+};
 use crate::adapters::gen3::derived::{
     declared_name_count, derive_bitset_divisions, validate_bitset_divisions, validate_derived,
     BitsetDivisionConfig, DerivedReader, LearnsetsReader, TableDerivedConfig,
@@ -24,8 +28,9 @@ use crate::adapters::gen3::map_people::{
     map_events_schema, person_limits, stage_person, Fighters, MapPeople,
 };
 use crate::adapters::gen3::members::{
-    build_member_fields, build_member_schema, member_availability, parse_member_field_name,
-    resolve_members, validate_members, MembersConfig,
+    build_member_fields, build_member_schema, count_member_ptrs, member_availability,
+    member_capabilities, parse_member_field_name, resolve_members, validate_members, MembersConfig,
+    ResolvedMembers,
 };
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
@@ -35,6 +40,9 @@ use crate::adapters::gen3::outcome::{
 use crate::adapters::gen3::pictures::{validate_picture_sets, PictureReader, PictureSetConfig};
 use crate::adapters::gen3::shape_check::{
     check_table_shape, validate_shape_check, TableShapeCheck,
+};
+use crate::adapters::gen3::upgrades::{
+    build_member_buffer, finalize_member_buffer, parse_order_request, parse_upgrade_request,
 };
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
@@ -66,6 +74,8 @@ pub struct Gen3Profile {
     pub game_code: String,
     pub base_sha256: String,
     pub signatures: Signatures,
+    #[serde(default)]
+    pub free_space: Vec<FreeSpaceRange>,
     pub tables: ProfileTables,
     #[serde(default)]
     pub name_lists: BTreeMap<String, NameListConfig>,
@@ -400,6 +410,8 @@ impl Gen3Adapter {
                 return Err(self.unreadable());
             }
         }
+        let mut in_place_ptr_counts: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut collected = Vec::with_capacity(self.profile.tables.records.len());
         for (table_id, table) in &self.profile.tables.records {
             if let Some(check) = &table.shape_check {
                 if check_table_shape(rom, table_id, table, check, &self.profile.name_lists).is_err()
@@ -407,8 +419,25 @@ impl Gen3Adapter {
                     continue;
                 }
             }
-            verify_table_integrity(rom, base_rom, table_id, table)
+            let pairs =
+                collect_table_integrity(rom, base_rom, table_id, table, &mut in_place_ptr_counts)
+                    .map_err(|_| self.unreadable())?;
+            collected.push((table_id.as_str(), table, pairs));
+        }
+        if let Some(base) = base_rom {
+            let mut free_space_ledger = Vec::new();
+            for (table_id, table, pairs) in collected {
+                verify_table_integrity(
+                    base,
+                    table_id,
+                    table,
+                    pairs,
+                    &self.profile.free_space,
+                    &in_place_ptr_counts,
+                    &mut free_space_ledger,
+                )
                 .map_err(|_| self.unreadable())?;
+            }
         }
         if let Some(ref maps) = self.profile.tables.maps {
             verify_map_groups(rom, base_rom, maps).map_err(|_| self.unreadable())?;
@@ -553,10 +582,7 @@ impl GameAdapter for Gen3Adapter {
         schema_id: &str,
         id: &EntityId,
     ) -> Result<RecordView, AdapterError> {
-        if !self.table_enabled(rom, schema_id) {
-            return Err(AdapterError::UnknownSchema(schema_id.to_owned()));
-        }
-        self.view_with_unchecked(rom, &self.field_links(rom, schema_id), schema_id, id)
+        self.view_entity_with_base(rom, schema_id, id, None)
     }
 
     fn view_entities<'a>(
@@ -565,13 +591,36 @@ impl GameAdapter for Gen3Adapter {
         schema_id: &'a str,
         ids: &'a [EntityId],
     ) -> Box<dyn Iterator<Item = Result<RecordView, AdapterError>> + 'a> {
+        self.view_entities_with_base(rom, schema_id, ids, None)
+    }
+
+    fn view_entity_with_base(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: &EntityId,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<RecordView, AdapterError> {
+        if !self.table_enabled(rom, schema_id) {
+            return Err(AdapterError::UnknownSchema(schema_id.to_owned()));
+        }
+        self.view_with_unchecked(rom, &self.field_links(rom, schema_id, base), schema_id, id)
+    }
+
+    fn view_entities_with_base<'a>(
+        &'a self,
+        rom: &'a [u8],
+        schema_id: &'a str,
+        ids: &'a [EntityId],
+        base: Option<BaseProvenance<'a>>,
+    ) -> Box<dyn Iterator<Item = Result<RecordView, AdapterError>> + 'a> {
         if !self.table_enabled(rom, schema_id) {
             return Box::new(
                 ids.iter()
                     .map(move |_| Err(AdapterError::UnknownSchema(schema_id.to_owned()))),
             );
         }
-        let links = self.field_links(rom, schema_id);
+        let links = self.field_links(rom, schema_id, base);
         Box::new(
             ids.iter()
                 .map(move |id| self.view_with_unchecked(rom, &links, schema_id, id)),
@@ -620,7 +669,9 @@ impl GameAdapter for Gen3Adapter {
                     })
                     .as_ref()
             };
-            Some(notes(rom, table, lists, before, after, records, learnsets))
+            Some(notes(
+                rom, schema_id, table, lists, before, after, changes, records, learnsets,
+            ))
         };
         let notes = changes.iter().map(for_change);
         notes.map(Option::unwrap_or_default).collect()
@@ -725,7 +776,9 @@ impl GameAdapter for Gen3Adapter {
     ) -> Result<Vec<BytePatch>, AdapterError> {
         self.verify_rom_bytes(rom, base)
             .map_err(AdapterError::DowngradedToLayer1)?;
-        self.stage_on_verified_rom(rom, edit)
+        let mut session = base.map(|prov| self.seeded_session(prov.rom, rom));
+        let ptr_counts = self.member_ptr_counts(rom);
+        self.stage_on_verified_rom(rom, edit, session.as_mut(), &ptr_counts)
     }
 
     fn stage_each_with_base(
@@ -736,8 +789,13 @@ impl GameAdapter for Gen3Adapter {
     ) -> Result<Vec<Result<Vec<BytePatch>, AdapterError>>, AdapterError> {
         self.verify_rom_bytes(rom, base)
             .map_err(AdapterError::DowngradedToLayer1)?;
-        let stage = |edit| self.stage_on_verified_rom(rom, edit);
-        Ok(edits.iter().map(stage).collect())
+        let mut session = base.map(|prov| self.seeded_session(prov.rom, rom));
+        let ptr_counts = self.member_ptr_counts(rom);
+        let mut results = Vec::with_capacity(edits.len());
+        for edit in edits {
+            results.push(self.stage_on_verified_rom(rom, edit, session.as_mut(), &ptr_counts));
+        }
+        Ok(results)
     }
 }
 
@@ -750,10 +808,68 @@ struct Links<'a> {
     /// Only for the records that those people link to.
     fighters: Option<Fighters>,
     derived: Option<DerivedReader<'a>>,
+    alloc_session: Option<AllocationSession<'a>>,
+    ptr_counts: BTreeMap<u32, usize>,
 }
 
 impl Gen3Adapter {
-    fn field_links<'a>(&'a self, rom: &'a [u8], schema_id: &str) -> Links<'a> {
+    fn live_repointed_spans(&self, base_rom: &[u8], rom: &[u8]) -> Vec<Range<usize>> {
+        let mut spans = Vec::new();
+        for (schema_id, table) in &self.profile.tables.records {
+            let Some(members) = table.members.as_ref() else {
+                continue;
+            };
+            for idx in 0..table.count {
+                let Ok((start, end)) = record_span(rom.len(), table, schema_id, idx) else {
+                    continue;
+                };
+                let (Some(rec), Some(base_rec)) = (rom.get(start..end), base_rom.get(start..end))
+                else {
+                    continue;
+                };
+                let (Ok(current), Ok(orig)) = (
+                    resolve_members(rom, rec, table, members, start),
+                    resolve_members(base_rom, base_rec, table, members, start),
+                ) else {
+                    continue;
+                };
+                if current.size > 0 && current.ptr != orig.ptr {
+                    if let Some(span_end) = usize::from(current.size)
+                        .checked_mul(current.layout.stride)
+                        .and_then(|bytes| current.offset.checked_add(bytes))
+                    {
+                        spans.push(current.offset..span_end);
+                    }
+                }
+            }
+        }
+        spans
+    }
+
+    fn seeded_session<'a>(&'a self, base_rom: &'a [u8], rom: &'a [u8]) -> AllocationSession<'a> {
+        let mut session = AllocationSession::new(base_rom, rom, &self.profile.free_space);
+        for span in self.live_repointed_spans(base_rom, rom) {
+            session.reserve_span(span);
+        }
+        session
+    }
+
+    fn member_ptr_counts(&self, rom: &[u8]) -> BTreeMap<u32, usize> {
+        let mut counts = BTreeMap::new();
+        for (schema_id, table) in &self.profile.tables.records {
+            if let Some(members) = &table.members {
+                count_member_ptrs(rom, schema_id, table, members, &mut counts);
+            }
+        }
+        counts
+    }
+
+    fn field_links<'a>(
+        &'a self,
+        rom: &'a [u8],
+        schema_id: &str,
+        base: Option<BaseProvenance<'a>>,
+    ) -> Links<'a> {
         let schema = self.schemas.iter().find(|s| s.id == schema_id);
         let fields = schema.map_or(&[][..], |s| &s.fields);
         let is_people = schema_id == "map_events";
@@ -768,12 +884,30 @@ impl Gen3Adapter {
                 &self.profile.name_lists,
             ))
         });
+        let has_members = self
+            .profile
+            .tables
+            .records
+            .get(schema_id)
+            .is_some_and(|t| t.members.is_some());
+        let ptr_counts = if has_members {
+            self.member_ptr_counts(rom)
+        } else {
+            BTreeMap::new()
+        };
+        let alloc_session = if has_members {
+            base.map(|b| self.seeded_session(b.rom, rom))
+        } else {
+            None
+        };
         Links {
             names: FieldNames::open(rom, &self.profile.name_lists, fields),
             pictures: FieldPictures::open(rom, &self.profile.picture_sets, fields),
             people: is_people.then(|| self.map_people(rom)).flatten(),
             fighters: self.fighters(rom, schema_id),
             derived,
+            alloc_session,
+            ptr_counts,
         }
     }
 
@@ -805,6 +939,18 @@ impl Gen3Adapter {
 
         if let Some(members) = &table.members {
             let info = resolve_members(rom, rec, table, members, start)?;
+            if !self.profile.free_space.is_empty() {
+                fields.insert(
+                    members.order_field_name(),
+                    FieldValue::List((0..info.size).map(FieldValue::U8).collect()),
+                );
+            }
+            for upgrade in &members.upgrades {
+                fields.insert(
+                    upgrade.field.clone(),
+                    FieldValue::Bool((info.flags & (1u8 << upgrade.bit)) != 0),
+                );
+            }
             for slot in 0..info.size {
                 let entry_off = info
                     .offset
@@ -860,32 +1006,67 @@ impl Gen3Adapter {
         };
         let table = self.profile.tables.records.get(schema_id);
         let members = table.and_then(|t| t.members.as_ref());
-        let limits = if schema_id == "map_events" {
+        let (limits, availability, derived, member_caps) = if schema_id == "map_events" {
             let (maps, events, _) = self.map_events_ctx()?;
-            person_limits(rom, maps, events, &record)
+            (
+                person_limits(rom, maps, events, &record),
+                BTreeMap::new(),
+                Vec::new(),
+                None,
+            )
+        } else if let Some(table) = table {
+            let idx = parse_entity_index(schema_id, id, table.count)?;
+            let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
+            let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
+                offset: start,
+                len: table.record_size,
+                rom_len: rom.len(),
+            })?;
+            let limits = members.map_or_else(BTreeMap::new, |m| {
+                member_limits(
+                    rom,
+                    rec,
+                    table,
+                    m,
+                    start,
+                    &record,
+                    &self.profile.free_space,
+                    links.alloc_session.as_ref(),
+                    &links.ptr_counts,
+                )
+            });
+            let availability = members.map_or_else(BTreeMap::new, |m| {
+                member_availability(
+                    rom,
+                    rec,
+                    table,
+                    m,
+                    start,
+                    &self.profile.free_space,
+                    links.alloc_session.as_ref(),
+                    &links.ptr_counts,
+                )
+            });
+            let member_caps = members.and_then(|m| {
+                member_capabilities(
+                    rom,
+                    rec,
+                    table,
+                    m,
+                    start,
+                    &self.profile.free_space,
+                    links.alloc_session.as_ref(),
+                    &links.ptr_counts,
+                )
+            });
+            let mut derived = links
+                .derived
+                .as_ref()
+                .map_or_else(Vec::new, |reader| reader.of(rom, rec, start, &record));
+            derived.extend(derive_bitset_divisions(table, &record));
+            (limits, availability, derived, member_caps)
         } else {
-            members.map_or_else(BTreeMap::new, |m| member_limits(m, &record))
-        };
-        let (availability, derived) = match table {
-            Some(table) => {
-                let idx = parse_entity_index(schema_id, id, table.count)?;
-                let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
-                let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
-                    offset: start,
-                    len: table.record_size,
-                    rom_len: rom.len(),
-                })?;
-                let availability = members.map_or_else(BTreeMap::new, |m| {
-                    member_availability(rom, rec, table, m, start)
-                });
-                let mut derived = links
-                    .derived
-                    .as_ref()
-                    .map_or_else(Vec::new, |reader| reader.of(rom, rec, start, &record));
-                derived.extend(derive_bitset_divisions(table, &record));
-                (availability, derived)
-            }
-            None => (BTreeMap::new(), Vec::new()),
+            (BTreeMap::new(), BTreeMap::new(), Vec::new(), None)
         };
         let (outcome, shared) = match &links.people {
             Some(people) => (people.outcome(&record), people.shared(&record)),
@@ -902,6 +1083,7 @@ impl Gen3Adapter {
             shared,
             availability,
             derived,
+            member_capabilities: member_caps,
         })
     }
 
@@ -922,6 +1104,8 @@ impl Gen3Adapter {
         &self,
         rom: &[u8],
         edit: &StagedEdit,
+        session: Option<&mut AllocationSession<'_>>,
+        ptr_counts: &BTreeMap<u32, usize>,
     ) -> Result<Vec<BytePatch>, AdapterError> {
         if edit.schema_id == "map_events" {
             return self.stage_person(rom, edit);
@@ -955,6 +1139,27 @@ impl Gen3Adapter {
             None => None,
         };
         let mut effective_member_size = member_info.as_ref().map_or(0, |(_, info)| info.size);
+        let parsed_upgrade = match &member_info {
+            Some((members, info)) => Some(parse_upgrade_request(members, info, edit)?),
+            None => None,
+        };
+        let has_free_space = !self.profile.free_space.is_empty();
+        let parsed_order = match &member_info {
+            Some((members, info)) if has_free_space => parse_order_request(members, info, edit)?,
+            _ => None,
+        };
+        let is_upgrading = member_info
+            .as_ref()
+            .zip(parsed_upgrade.as_ref())
+            .is_some_and(|((_, info), up)| up.is_upgrading(info.flags));
+        let is_reordering = member_info
+            .as_ref()
+            .zip(parsed_order.as_ref())
+            .is_some_and(|((_, info), ord)| ord.is_changing(info.size));
+        let mut rewrite_members = is_upgrading || is_reordering;
+        if let Some(ord) = &parsed_order {
+            effective_member_size = ord.new_size();
+        }
         if let Some((members, info)) = &member_info {
             if let Some(val) = edit.changes.get(&members.size_field) {
                 let FieldValue::U8(new_size) = *val else {
@@ -976,9 +1181,17 @@ impl Gen3Adapter {
                 if new_size < members.min_count {
                     return Err(refused(format!("must be at least {}", members.min_count)));
                 }
-                // Growing means moving the member buffer, which edits can't do.
                 if new_size > info.size {
-                    return Err(refused(format!("can't grow past {} yet", info.size)));
+                    let msg = if has_free_space {
+                        format!(
+                            "can't grow directly; use {} with 255 to add a {}",
+                            members.order_field_name(),
+                            members.item_label.to_lowercase()
+                        )
+                    } else {
+                        format!("can't grow past {} yet", info.size)
+                    };
+                    return Err(refused(msg));
                 }
                 let needed = usize::from(new_size)
                     .checked_mul(info.layout.stride)
@@ -996,12 +1209,21 @@ impl Gen3Adapter {
                     });
                 }
                 effective_member_size = new_size;
+                let ptr_is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
+                let has_member_edits = edit
+                    .changes
+                    .keys()
+                    .any(|k| parse_member_field_name(members, k).is_some());
+                if has_free_space && ptr_is_shared && new_size < info.size && has_member_edits {
+                    rewrite_members = true;
+                }
             }
         }
 
         let mut patches = Vec::with_capacity(edit.changes.len());
         // One byte per offset that holds packed bits or bitsets, with the blamed field.
         let mut packed: BTreeMap<usize, (&str, u8)> = BTreeMap::new();
+        let mut buffered_member_edits = Vec::new();
         for (field_name, value) in &edit.changes {
             if let Some(f) = table.fields.iter().find(|f| f.name == *field_name) {
                 let spec = f.spec();
@@ -1040,7 +1262,16 @@ impl Gen3Adapter {
                 continue;
             }
             if let Some((members, info)) = &member_info {
+                if (has_free_space && *field_name == members.order_field_name())
+                    || members.upgrades.iter().any(|u| u.field == *field_name)
+                {
+                    continue;
+                }
                 if let Some((slot, mf)) = parse_member_field_name(members, field_name) {
+                    if rewrite_members {
+                        buffered_member_edits.push((field_name.as_str(), slot, mf, value));
+                        continue;
+                    }
                     if slot >= effective_member_size {
                         return Err(AdapterError::ConstraintViolation {
                             field: field_name.clone(),
@@ -1135,6 +1366,56 @@ impl Gen3Adapter {
                 offset: cur_off,
                 bytes: cur_bytes,
             });
+        }
+
+        // Build and validate rewritten member bytes before touching `AllocationSession`.
+        if rewrite_members {
+            if let (Some((members, orig)), Some(up)) = (&member_info, &parsed_upgrade) {
+                let new_flags = up.new_flags;
+                let new_layout = members.layout_for(new_flags).ok_or_else(|| {
+                    AdapterError::CodecError(format!(
+                        "missing member layout for flags 0x{new_flags:02X}"
+                    ))
+                })?;
+                let default_order: Vec<u8> = (0..effective_member_size).collect();
+                let order = parsed_order
+                    .as_ref()
+                    .map_or(default_order.as_slice(), |o| o.indices.as_slice());
+                let new_buf = build_member_buffer(
+                    rom,
+                    table,
+                    members,
+                    orig,
+                    new_layout,
+                    order,
+                    &up.newly_enabled,
+                    &buffered_member_edits,
+                    &self.profile.name_lists,
+                )?;
+                let blamed = parsed_order
+                    .as_ref()
+                    .filter(|o| o.is_changing(orig.size))
+                    .map(|o| o.field.as_str())
+                    .or(up.blamed_field)
+                    .unwrap_or(members.size_field.as_str());
+                let ptr_is_shared = ptr_counts.get(&orig.ptr).copied().unwrap_or(0) > 1;
+                finalize_member_buffer(
+                    rom,
+                    start,
+                    table,
+                    members,
+                    orig,
+                    new_flags,
+                    effective_member_size,
+                    is_reordering,
+                    new_buf,
+                    blamed,
+                    ptr_is_shared,
+                    session,
+                    |field, off, bytes| reject_signature_overlap(&self.checks, field, off, bytes),
+                    &mut patches,
+                )?;
+            }
         }
 
         patches.sort_by_key(|p| p.offset);
@@ -1365,7 +1646,94 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
         rom_size,
         &table_names,
     )?;
+    validate_profile_free_space(profile, &checks, rom_size)?;
     Ok(checks)
+}
+
+fn validate_profile_free_space(
+    profile: &Gen3Profile,
+    checks: &[DecodedCheck],
+    rom_size: usize,
+) -> Result<(), ProfileLoadError> {
+    if profile.free_space.is_empty() {
+        return Ok(());
+    }
+    validate_free_space_ranges(&profile.free_space, rom_size)
+        .map_err(|e| ProfileLoadError(e.to_string()))?;
+    let mut reserved = Vec::new();
+    reserved.push(0..GBA_HEADER_LEN);
+    for check in checks {
+        if let Some(end) = check.offset.checked_add(check.expected.len()) {
+            reserved.push(check.offset..end);
+        }
+    }
+    for table in profile.tables.records.values() {
+        if let Some(end) = table
+            .record_size
+            .checked_mul(table.count)
+            .and_then(|n| table.offset.checked_add(n))
+        {
+            reserved.push(table.offset..end);
+        }
+        if let Some(derived) = &table.derived {
+            let stats = &derived.species_stats;
+            if let Some(end) = stats
+                .stride
+                .checked_mul(stats.count)
+                .and_then(|n| stats.offset.checked_add(n))
+            {
+                reserved.push(stats.offset..end);
+            }
+            if let Some(end) = derived
+                .learnsets
+                .count
+                .checked_mul(4)
+                .and_then(|n| derived.learnsets.offset.checked_add(n))
+            {
+                reserved.push(derived.learnsets.offset..end);
+            }
+        }
+    }
+    for list in profile.name_lists.values() {
+        if let Some(tbl) = &list.table {
+            if let Some(end) = tbl
+                .stride
+                .checked_mul(tbl.count)
+                .and_then(|n| tbl.offset.checked_add(n))
+            {
+                reserved.push(tbl.offset..end);
+            }
+        }
+        if let Some(detail) = &list.detail {
+            if let Some(tbl) = &detail.table {
+                if let Some(end) = tbl
+                    .stride
+                    .checked_mul(tbl.count)
+                    .and_then(|n| tbl.offset.checked_add(n))
+                {
+                    reserved.push(tbl.offset..end);
+                }
+            }
+        }
+    }
+    for set in profile.picture_sets.values() {
+        for span in set.reserved_spans().into_iter().flatten() {
+            reserved.push(span);
+        }
+    }
+    if let Some(maps) = &profile.tables.maps {
+        if let Some(end) = maps
+            .bank_sizes
+            .len()
+            .checked_mul(4)
+            .and_then(|n| maps.groups_offset.checked_add(n))
+        {
+            reserved.push(maps.groups_offset..end);
+        }
+    }
+    validate_free_space_no_overlaps(&profile.free_space, &reserved)
+        .map_err(|e| ProfileLoadError(e.to_string()))?;
+    Ok(())
 }
 
 fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
@@ -1401,8 +1769,9 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                     }
                 })
                 .collect();
+            let has_free_space = !profile.free_space.is_empty();
             if let Some(members) = &table.members {
-                fields.extend(build_member_fields(members));
+                fields.extend(build_member_fields(members, has_free_space));
             }
             EntitySchema {
                 id: id.clone(),
@@ -1410,7 +1779,10 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                 fields,
                 operations: Vec::new(),
                 creation_template: None,
-                members: table.members.as_ref().map(build_member_schema),
+                members: table
+                    .members
+                    .as_ref()
+                    .map(|m| build_member_schema(m, has_free_space)),
             }
         })
         .collect();
@@ -1423,12 +1795,13 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
     schemas
 }
 
-fn verify_table_integrity(
+fn collect_table_integrity<'a>(
     rom: &[u8],
     base_rom: Option<&[u8]>,
     table_id: &str,
-    table: &TableDescriptor,
-) -> Result<(), String> {
+    table: &'a TableDescriptor,
+    in_place_ptr_counts: &mut BTreeMap<u32, usize>,
+) -> Result<Vec<(usize, ResolvedMembers<'a>, ResolvedMembers<'a>)>, String> {
     let table_end = table
         .record_size
         .checked_mul(table.count)
@@ -1438,8 +1811,9 @@ fn verify_table_integrity(
         return Err(format!("table '{table_id}' exceeds ROM size"));
     }
     let Some(members) = table.members.as_ref() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
+    let mut pairs = Vec::with_capacity(if base_rom.is_some() { table.count } else { 0 });
     for idx in 0..table.count {
         let start = idx
             .checked_mul(table.record_size)
@@ -1459,12 +1833,100 @@ fn verify_table_integrity(
                 .ok_or_else(|| format!("table '{table_id}' base record {idx} out of bounds"))?;
             let orig = resolve_members(base, base_rec, table, members, start)
                 .map_err(|err| format!("table '{table_id}' base record {idx}: {err}"))?;
-            if current.ptr != orig.ptr || current.flags != orig.flags || current.size > orig.size {
+            if orig.size > 0 && current.ptr == orig.ptr && orig.ptr != 0 {
+                *in_place_ptr_counts.entry(orig.ptr).or_insert(0) += 1;
+            }
+            pairs.push((idx, current, orig));
+        }
+    }
+    Ok(pairs)
+}
+
+fn verify_table_integrity(
+    base: &[u8],
+    table_id: &str,
+    table: &TableDescriptor,
+    pairs: Vec<(usize, ResolvedMembers<'_>, ResolvedMembers<'_>)>,
+    free_space: &[FreeSpaceRange],
+    in_place_ptr_counts: &BTreeMap<u32, usize>,
+    free_space_ledger: &mut Vec<Range<usize>>,
+) -> Result<(), String> {
+    let Some(members) = table.members.as_ref() else {
+        return Ok(());
+    };
+    for (idx, current, orig) in pairs {
+        if orig.size == 0 {
+            if current.size != 0 || current.ptr != 0 {
                 return Err(format!(
-                    "table '{table_id}' record {idx}: structural member layout diverged from base ROM"
+                    "table '{table_id}' record {idx}: empty rev-0 member list cannot change"
                 ));
             }
+            continue;
         }
+        if current.size == 0 || current.size < members.min_count || current.size > members.max_count
+        {
+            return Err(format!(
+                "table '{table_id}' record {idx}: member count {} out of bounds",
+                current.size
+            ));
+        }
+        let current_total_bytes = usize::from(current.size)
+            .checked_mul(current.layout.stride)
+            .ok_or_else(|| format!("table '{table_id}' record {idx}: byte size overflow"))?;
+        let orig_total_bytes = usize::from(orig.size)
+            .checked_mul(orig.layout.stride)
+            .ok_or_else(|| format!("table '{table_id}' record {idx}: base size overflow"))?;
+        if current.ptr == orig.ptr {
+            if current_total_bytes > orig_total_bytes {
+                return Err(format!(
+                    "table '{table_id}' record {idx}: in-place member layout grew past base size"
+                ));
+            }
+            if in_place_ptr_counts.get(&orig.ptr).copied().unwrap_or(0) > 1
+                && current.flags != orig.flags
+            {
+                return Err(format!(
+                    "table '{table_id}' record {idx}: shared rev-0 pointer cannot change layout in place"
+                ));
+            }
+            continue;
+        }
+        // Repointed spans must sit aligned inside declared rev-0 empty free space without overlap.
+        if free_space.is_empty() || !current.offset.is_multiple_of(DEFAULT_FREE_SPACE_ALIGN) {
+            return Err(format!(
+                "table '{table_id}' record {idx}: invalid or unconfigured free-space repoint"
+            ));
+        }
+        let span_end = current
+            .offset
+            .checked_add(current_total_bytes)
+            .ok_or_else(|| format!("table '{table_id}' record {idx}: repoint span overflow"))?;
+        let Some(range) = free_space
+            .iter()
+            .find(|r| r.contains_span(current.offset, current_total_bytes))
+        else {
+            return Err(format!(
+                "table '{table_id}' record {idx}: repoint span outside declared free space"
+            ));
+        };
+        let span = current.offset..span_end;
+        let base_span = base.get(span.clone()).ok_or_else(|| {
+            format!("table '{table_id}' record {idx}: repoint span outside base ROM")
+        })?;
+        if !base_span.iter().all(|&b| b == range.fill_byte) {
+            return Err(format!(
+                "table '{table_id}' record {idx}: repoint span is not empty in base ROM"
+            ));
+        }
+        if free_space_ledger
+            .iter()
+            .any(|used| used.start < span.end && span.start < used.end)
+        {
+            return Err(format!(
+                "table '{table_id}' record {idx}: repoint span overlaps another repointed table"
+            ));
+        }
+        free_space_ledger.push(span);
     }
     Ok(())
 }
@@ -2559,7 +3021,14 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             technical,
-            ["party_flags", "encounter_music_gender", "party_ptr"]
+            [
+                "party_flags",
+                "encounter_music_gender",
+                "party_ptr",
+                "party_order",
+                "party_has_moves",
+                "party_has_items",
+            ]
         );
     }
 
@@ -2781,6 +3250,7 @@ pub(crate) mod tests {
                 missing_state: None,
                 missing_reason: None,
             });
+        members.upgrades.clear();
         let layout_3 = members
             .layouts
             .iter_mut()
@@ -3930,6 +4400,7 @@ names = "skills"
         profile.id = "synthetic-four-layouts".into();
         profile.base_sha256 = header.sha256;
         profile.signatures.rom_size = rom.len();
+        profile.free_space.clear();
         profile.signatures.checks[2] = SignatureCheck {
             name: "trainer_table_sentinel".into(),
             offset: 0x0400,
@@ -4375,5 +4846,457 @@ names = "skills"
 
         let types = adapter.name_list(&rom, "types").expect("types");
         assert_eq!(types.len(), 18);
+    }
+
+    #[test]
+    fn verify_table_integrity_accepts_verified_repoint_into_free_space() {
+        use crate::adapters::gen3::upgrades::tests::{
+            apply_patches, default_free_space, upgrade_fixture, FREE_START,
+        };
+
+        let (base, sha, adapter) = upgrade_fixture(default_free_space());
+        let platform = GbaPlatformAdapter::new();
+        let prov = BaseProvenance {
+            sha256: &sha,
+            rom: &base,
+        };
+
+        // 1) In-place unshared upgrade (0 -> 2, same ptr) passes Layer 2 matching and follow-up edits.
+        let in_place_patches = adapter
+            .stage_edit_with_base(
+                &base,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: EntityId::from("1"),
+                    changes: BTreeMap::from([("party_has_items".into(), FieldValue::Bool(true))]),
+                },
+                Some(prov),
+            )
+            .expect("stage in-place upgrade");
+        let in_place_rom = apply_patches(&base, &in_place_patches);
+        let h_in_place = platform.probe_header(&in_place_rom).expect("probe");
+        assert!(adapter
+            .match_rom_with_base(&h_in_place, &in_place_rom, Some(prov))
+            .is_matched());
+
+        // 2) Verified repoint into [[free_space]] (0 -> 1, stride 8 -> 16) passes Layer 2 matching.
+        let repoint_patches = adapter
+            .stage_edit_with_base(
+                &base,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: EntityId::from("1"),
+                    changes: BTreeMap::from([("party_has_moves".into(), FieldValue::Bool(true))]),
+                },
+                Some(prov),
+            )
+            .expect("stage repoint");
+        let repoint_rom = apply_patches(&base, &repoint_patches);
+        let h_repoint = platform.probe_header(&repoint_rom).expect("probe");
+        assert!(adapter
+            .match_rom_with_base(&h_repoint, &repoint_rom, Some(prov))
+            .is_matched());
+        // Subsequent edits on the repointed revision also pass provenance verification.
+        assert!(adapter
+            .stage_edit_with_base(
+                &repoint_rom,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: EntityId::from("1"),
+                    changes: BTreeMap::from([("party_0_lvl".into(), FieldValue::U8(42))]),
+                },
+                Some(prov),
+            )
+            .is_ok());
+
+        // 3) Disjoint repoints across TWO tables pass the shared cross-table ledger.
+        let mut two_table_profile = adapter.profile().clone();
+        let mut second_table = two_table_profile
+            .tables
+            .records
+            .get("trainers")
+            .expect("trainers")
+            .clone();
+        second_table.offset = 0x0600;
+        second_table.count = 1;
+        two_table_profile
+            .tables
+            .records
+            .insert("rivals".into(), second_table);
+        let mut two_base = base.clone();
+        // Copy trainer 1 (at 0x0400 + 40) to 0x0600 as rival 0 with its own rev-0 buffer at 0x09C0.
+        two_base[0x0600..0x0628].copy_from_slice(&base[0x0400 + 40..0x0400 + 80]);
+        two_base[0x0600 + 36..0x0600 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x09C0).to_le_bytes());
+        two_base[0x09C0..0x09D0].copy_from_slice(&base[0x0800..0x0810]);
+        two_base[0xBD] = crate::homebrew_fixture::compute_header_checksum(&two_base);
+        let two_sha = platform.probe_header(&two_base).expect("probe").sha256;
+        two_table_profile.base_sha256 = two_sha.clone();
+        let two_adapter = Gen3Adapter::from_profile(two_table_profile).expect("two-table adapter");
+        let two_prov = BaseProvenance {
+            sha256: &two_sha,
+            rom: &two_base,
+        };
+        let mut two_repointed = two_base.clone();
+        // Trainer 1 repointed to FREE_START + 0x10 (32 bytes); rival 0 repointed to FREE_START + 0x40 (32 bytes).
+        let t1 = 0x0400 + 40;
+        two_repointed[t1] = 1;
+        two_repointed[t1 + 36..t1 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + (FREE_START + 0x10) as u32).to_le_bytes());
+        two_repointed[0x0600] = 1;
+        two_repointed[0x0600 + 36..0x0600 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + (FREE_START + 0x40) as u32).to_le_bytes());
+        let h_two = platform.probe_header(&two_repointed).expect("probe");
+        assert!(two_adapter
+            .match_rom_with_base(&h_two, &two_repointed, Some(two_prov))
+            .is_matched());
+
+        // 4) Shared rev-0 pointer copy-on-move leaves peer untouched and passes Layer 2 matching.
+        let mut shared_base = base.clone();
+        let t4 = 0x0400 + 4 * 40;
+        shared_base[t4 + 36..t4 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x0800).to_le_bytes());
+        shared_base[0xBD] = crate::homebrew_fixture::compute_header_checksum(&shared_base);
+        let shared_sha = platform.probe_header(&shared_base).expect("probe").sha256;
+        let mut shared_profile = adapter.profile().clone();
+        shared_profile.base_sha256 = shared_sha.clone();
+        let shared_adapter = Gen3Adapter::from_profile(shared_profile).expect("shared adapter");
+        let shared_prov = BaseProvenance {
+            sha256: &shared_sha,
+            rom: &shared_base,
+        };
+        let copy_patches = shared_adapter
+            .stage_edit_with_base(
+                &shared_base,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: EntityId::from("1"),
+                    changes: BTreeMap::from([("party_has_items".into(), FieldValue::Bool(true))]),
+                },
+                Some(shared_prov),
+            )
+            .expect("stage shared copy-on-move");
+        let copy_rom = apply_patches(&shared_base, &copy_patches);
+        let h_copy = platform.probe_header(&copy_rom).expect("probe");
+        assert!(shared_adapter
+            .match_rom_with_base(&h_copy, &copy_rom, Some(shared_prov))
+            .is_matched());
+    }
+
+    #[test]
+    fn verify_table_integrity_refuses_adversarial_pointers() {
+        use crate::adapters::gen3::upgrades::tests::{
+            default_free_space, upgrade_fixture, FREE_START,
+        };
+
+        let (base, sha, adapter) = upgrade_fixture(default_free_space());
+        let platform = GbaPlatformAdapter::new();
+        let prov = BaseProvenance {
+            sha256: &sha,
+            rom: &base,
+        };
+        let t0 = 0x0400;
+        let t1 = 0x0400 + 40;
+        let t4 = 0x0400 + 4 * 40;
+
+        let assert_downgraded = |a: &Gen3Adapter, rom: &[u8], p: BaseProvenance<'_>, case: &str| {
+            let h = platform.probe_header(rom).expect("probe");
+            assert!(
+                matches!(
+                    a.match_rom_with_base(&h, rom, Some(p)),
+                    ProfileMatch::DowngradedToLayer1 { .. }
+                ),
+                "expected DowngradedToLayer1 for case: {case}"
+            );
+        };
+
+        // 1) Pointing at another trainer's rev-0 team (trainer 4 at 0x0980), even with [[free_space]] present.
+        let mut alias_rev0 = base.clone();
+        alias_rev0[t1 + 36..t1 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x0980).to_le_bytes());
+        assert_downgraded(
+            &adapter,
+            &alias_rev0,
+            prov,
+            "pointing at another rev-0 team",
+        );
+
+        // 2) Pointing outside [[free_space]] (even into 0xFF padding at 0x0F00).
+        let mut outside_fs = base.clone();
+        outside_fs[t1 + 36..t1 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x0F00).to_le_bytes());
+        assert_downgraded(&adapter, &outside_fs, prov, "outside free_space");
+
+        // 3) Misaligned pointer inside [[free_space]] (FREE_START + 2).
+        let mut misaligned = base.clone();
+        misaligned[t1 + 36..t1 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + (FREE_START + 2) as u32).to_le_bytes());
+        assert_downgraded(&adapter, &misaligned, prov, "misaligned in free_space");
+
+        // 4) Overlapping two repointed records in the SAME table.
+        let mut same_overlap = base.clone();
+        same_overlap[t1] = 1;
+        same_overlap[t1 + 36..t1 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + (FREE_START + 0x10) as u32).to_le_bytes());
+        same_overlap[t4] = 1;
+        same_overlap[t4 + 36..t4 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + (FREE_START + 0x20) as u32).to_le_bytes());
+        assert_downgraded(
+            &adapter,
+            &same_overlap,
+            prov,
+            "same-table overlapping repoints",
+        );
+
+        // 5) Overlapping two repointed records across TWO DIFFERENT tables (shared cross-table ledger).
+        let mut two_profile = adapter.profile().clone();
+        let mut second_table = two_profile
+            .tables
+            .records
+            .get("trainers")
+            .expect("trainers")
+            .clone();
+        second_table.offset = 0x0600;
+        second_table.count = 1;
+        two_profile
+            .tables
+            .records
+            .insert("rivals".into(), second_table);
+        let mut two_base = base.clone();
+        two_base[0x0600..0x0628].copy_from_slice(&base[t1..t1 + 40]);
+        two_base[0x0600 + 36..0x0600 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x09C0).to_le_bytes());
+        two_base[0x09C0..0x09D0].copy_from_slice(&base[0x0800..0x0810]);
+        two_base[0xBD] = crate::homebrew_fixture::compute_header_checksum(&two_base);
+        let two_sha = platform.probe_header(&two_base).expect("probe").sha256;
+        two_profile.base_sha256 = two_sha.clone();
+        let two_adapter = Gen3Adapter::from_profile(two_profile).expect("two-table adapter");
+        let two_prov = BaseProvenance {
+            sha256: &two_sha,
+            rom: &two_base,
+        };
+        let mut cross_overlap = two_base.clone();
+        cross_overlap[t1] = 1;
+        cross_overlap[t1 + 36..t1 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + (FREE_START + 0x10) as u32).to_le_bytes());
+        cross_overlap[0x0600] = 1;
+        cross_overlap[0x0600 + 36..0x0600 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + (FREE_START + 0x20) as u32).to_le_bytes());
+        assert_downgraded(
+            &two_adapter,
+            &cross_overlap,
+            two_prov,
+            "cross-table overlapping repoints",
+        );
+
+        // 6) Non-empty rev-0 bytes inside [[free_space]].
+        let mut dirty_base = base.clone();
+        dirty_base[FREE_START + 0x14] = 0xAA;
+        dirty_base[0xBD] = crate::homebrew_fixture::compute_header_checksum(&dirty_base);
+        let dirty_sha = platform.probe_header(&dirty_base).expect("probe").sha256;
+        let mut dirty_profile = adapter.profile().clone();
+        dirty_profile.base_sha256 = dirty_sha.clone();
+        let dirty_adapter = Gen3Adapter::from_profile(dirty_profile).expect("dirty adapter");
+        let dirty_prov = BaseProvenance {
+            sha256: &dirty_sha,
+            rom: &dirty_base,
+        };
+        let mut into_dirty = dirty_base.clone();
+        into_dirty[t1] = 1;
+        into_dirty[t1 + 36..t1 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + (FREE_START + 0x10) as u32).to_le_bytes());
+        assert_downgraded(
+            &dirty_adapter,
+            &into_dirty,
+            dirty_prov,
+            "non-empty rev-0 bytes in free_space",
+        );
+
+        // 7) Shared-pointer in-place flag divergence (trainer 1 & 4 share 0x0800; trainer 1 mutates flags 0->2 in place).
+        let mut shared_base = base.clone();
+        shared_base[t4 + 36..t4 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x0800).to_le_bytes());
+        shared_base[0xBD] = crate::homebrew_fixture::compute_header_checksum(&shared_base);
+        let shared_sha = platform.probe_header(&shared_base).expect("probe").sha256;
+        let mut shared_profile = adapter.profile().clone();
+        shared_profile.base_sha256 = shared_sha.clone();
+        let shared_adapter = Gen3Adapter::from_profile(shared_profile).expect("shared adapter");
+        let shared_prov = BaseProvenance {
+            sha256: &shared_sha,
+            rom: &shared_base,
+        };
+        let mut shared_in_place = shared_base.clone();
+        shared_in_place[t1] = 2;
+        assert_downgraded(
+            &shared_adapter,
+            &shared_in_place,
+            shared_prov,
+            "shared-pointer in-place flag divergence",
+        );
+
+        // 8) size == 0 when orig.size > 0 (both with ptr == 0 and ptr == orig.ptr).
+        let mut zero_null = base.clone();
+        zero_null[t1 + 32] = 0;
+        zero_null[t1 + 36..t1 + 40].copy_from_slice(&0u32.to_le_bytes());
+        assert_downgraded(&adapter, &zero_null, prov, "size == 0 with null ptr");
+
+        let mut zero_keep_ptr = base.clone();
+        zero_keep_ptr[t1 + 32] = 0;
+        assert_downgraded(&adapter, &zero_keep_ptr, prov, "size == 0 keeping ptr");
+
+        // 9) orig.size == 0 changed to size > 0 or ptr != 0.
+        let mut grow_empty = base.clone();
+        grow_empty[t0 + 32] = 1;
+        grow_empty[t0 + 36..t0 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + (FREE_START + 0x10) as u32).to_le_bytes());
+        assert_downgraded(&adapter, &grow_empty, prov, "growing orig.size == 0");
+
+        // 10) Missing [[free_space]] refuses repoint into 0xFF padding.
+        let (no_fs_base, no_fs_sha, no_fs_adapter) = upgrade_fixture(Vec::new());
+        let no_fs_prov = BaseProvenance {
+            sha256: &no_fs_sha,
+            rom: &no_fs_base,
+        };
+        let mut no_fs_repoint = no_fs_base.clone();
+        no_fs_repoint[t1] = 1;
+        no_fs_repoint[t1 + 36..t1 + 40]
+            .copy_from_slice(&(GBA_ROM_BASE_ADDR + (FREE_START + 0x10) as u32).to_le_bytes());
+        assert_downgraded(
+            &no_fs_adapter,
+            &no_fs_repoint,
+            no_fs_prov,
+            "missing free_space",
+        );
+
+        // 11) In-place growth exceeding orig.total_bytes (flags 0 -> 1 without repointing).
+        let mut in_place_grow = base.clone();
+        in_place_grow[t1] = 1;
+        assert_downgraded(&adapter, &in_place_grow, prov, "in-place byte growth");
+
+        // 12) Cross-table shared rev-0 pointer flag divergence in place.
+        let mut cross_base = base.clone();
+        let t1_rec = cross_base[t1..t1 + 40].to_vec();
+        cross_base[0x0600..0x0628].copy_from_slice(&t1_rec);
+        let cross_sha = sha256_hex(&cross_base);
+        let mut cross_profile = adapter.profile().clone();
+        cross_profile.base_sha256 = cross_sha.clone();
+        let mut rivals_table = cross_profile.tables.records["trainers"].clone();
+        rivals_table.offset = 0x0600;
+        rivals_table.count = 1;
+        cross_profile
+            .tables
+            .records
+            .insert("rivals".into(), rivals_table);
+        let cross_adapter = Gen3Adapter::from_profile(cross_profile).expect("cross-table adapter");
+        let cross_prov = BaseProvenance {
+            sha256: &cross_sha,
+            rom: &cross_base,
+        };
+        assert!(matches!(
+            cross_adapter.match_rom_with_base(
+                &GbaPlatformAdapter::new()
+                    .probe_header(&cross_base)
+                    .expect("hdr"),
+                &cross_base,
+                Some(cross_prov),
+            ),
+            ProfileMatch::Matched { .. }
+        ));
+        let mut cross_mut = cross_base.clone();
+        cross_mut[t1] = 2;
+        assert_downgraded(
+            &cross_adapter,
+            &cross_mut,
+            cross_prov,
+            "cross-table shared rev-0 pointer flag divergence",
+        );
+    }
+
+    #[test]
+    fn validate_profile_rejects_free_space_overlapping_signatures_or_fixed_tables() {
+        use crate::adapters::gen3::map::MapTableConfig;
+        use crate::adapters::gen3::pictures::{CompressedTiles, ObjectSprites, PictureSetConfig};
+        use crate::adapters::gen3::upgrades::tests::{upgrade_fixture, FREE_END, FREE_START};
+
+        let (_, _, adapter) = upgrade_fixture(Vec::new());
+        let mut profile = adapter.profile().clone();
+        // Attach picture_sets and maps fixed tables so every reserved category is exercised.
+        profile.picture_sets.insert(
+            "tiles".into(),
+            PictureSetConfig::CompressedTiles(CompressedTiles {
+                pictures: 0x0C00,
+                palettes: 0x0C40,
+                count: 4,
+                width: 16,
+                height: 16,
+            }),
+        );
+        profile.picture_sets.insert(
+            "sprites".into(),
+            PictureSetConfig::ObjectSprites(ObjectSprites {
+                sprites: 0x0C80,
+                count: 4,
+                palettes: 0x0CA0,
+                palette_count: 2,
+            }),
+        );
+        profile.tables.maps = Some(MapTableConfig {
+            label: "Maps".into(),
+            area_names: None,
+            groups_offset: 0x0CC0,
+            bank_sizes: vec![1, 1],
+            primary_metatile_count: 1,
+            secondary_metatile_count: 1,
+            primary_palette_count: 1,
+            total_palettes: 1,
+            tiles_per_primary: 1,
+            tiles_per_secondary: 1,
+        });
+
+        let assert_rejected = |ranges: Vec<FreeSpaceRange>, label: &str| {
+            let mut p = profile.clone();
+            p.free_space = ranges;
+            assert!(
+                Gen3Adapter::from_profile(p).is_err(),
+                "expected validate_profile to reject: {label}"
+            );
+        };
+
+        let range = |start: usize, end: usize| FreeSpaceRange {
+            start,
+            end,
+            fill_byte: 0xFF,
+            guard_bytes: 16,
+        };
+
+        assert_rejected(vec![range(FREE_START, FREE_START)], "empty range");
+        assert_rejected(vec![range(FREE_START, FREE_END + 4)], "out of bounds");
+        assert_rejected(
+            vec![
+                range(FREE_START, FREE_START + 0x80),
+                range(FREE_START + 0x40, FREE_START + 0xC0),
+            ],
+            "overlapping free_space ranges",
+        );
+        assert_rejected(vec![range(0x00A8, 0x00C0)], "overlaps signatures");
+        assert_rejected(vec![range(0x0420, 0x0480)], "overlaps fixed record table");
+        assert_rejected(
+            vec![range(0x0C04, 0x0C20)],
+            "overlaps CompressedTiles pictures",
+        );
+        assert_rejected(
+            vec![range(0x0C44, 0x0C60)],
+            "overlaps CompressedTiles palettes",
+        );
+        assert_rejected(
+            vec![range(0x0C84, 0x0C90)],
+            "overlaps ObjectSprites sprites",
+        );
+        assert_rejected(
+            vec![range(0x0CA4, 0x0CB0)],
+            "overlaps ObjectSprites palettes",
+        );
+        assert_rejected(vec![range(0x0CC0, 0x0CD0)], "overlaps maps.groups_offset");
+
+        // Clean non-overlapping free_space still loads.
+        let mut valid = profile;
+        valid.free_space = vec![range(FREE_START, FREE_END)];
+        assert!(Gen3Adapter::from_profile(valid).is_ok());
     }
 }

@@ -6,7 +6,12 @@ import { type RecordEdit, count } from "../approvals/model";
 import { commitEdit, revisionOf, stageEdits, whyNotSaved } from "../approvals/versionActions";
 import { SaveFooter } from "../inspector/SaveFooter";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
-import { resolveEditCapability, validateDraft } from "../inspector/model";
+import {
+  cleanMemberEditsOnOrderChange,
+  dependentFieldsToClear,
+  resolveEditCapability,
+  validateDraft,
+} from "../inspector/model";
 import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
@@ -251,7 +256,13 @@ export function MapEditor(p: MapEditorProps) {
     );
     const typed = rawErrors[key] ?? {};
     const baseline = { baseline: record.fields, values, dirtyFields: new Set<string>() };
-    const invalid = validateDraft({ ...schema, fields }, baseline, limits, liveAvailability);
+    const invalid = validateDraft(
+      { ...schema, fields },
+      baseline,
+      limits,
+      liveAvailability,
+      answer.before.member_capabilities,
+    );
     const errors = Object.entries({ ...invalid, ...typed }).filter(([name]) => isKept(name));
     const changed = new Set([
       ...Object.keys(fieldsFor(draft, refOf(answer))),
@@ -300,6 +311,19 @@ export function MapEditor(p: MapEditorProps) {
       if (old === error) return prev;
       return { ...prev, [key]: error === null ? rest : { ...rest, [field]: error } };
     });
+
+  const dropRawErrors = (key: string, fields: readonly string[]) => {
+    if (fields.length === 0) return;
+    setRawErrors((prev) => {
+      const current = prev[key];
+      if (!current) return prev;
+      const dropSet = new Set(fields);
+      const next = Object.fromEntries(Object.entries(current).filter(([k]) => !dropSet.has(k)));
+      return Object.keys(next).length === Object.keys(current).length
+        ? prev
+        : { ...prev, [key]: next };
+    });
+  };
 
   const save = async (edits: Edits) => {
     setSaveState({ kind: "saving" });
@@ -411,7 +435,35 @@ export function MapEditor(p: MapEditorProps) {
               if (saveState.kind === "error") setSaveState({ kind: "idle" });
               const ref = refOf(answer);
               const base = fieldsFor(kept, ref)[field] ?? answer.before.record.fields[field];
-              store.dispatch({ type: "change", ref, field, value, base });
+              const clearFields = [
+                ...dependentFieldsToClear(
+                  answer.before.availability,
+                  field,
+                  value,
+                  answer.before.record.fields,
+                ),
+                ...cleanMemberEditsOnOrderChange(schema, values[field], value),
+              ];
+              store.dispatch({ type: "change", ref, field, value, base, clearFields });
+              dropRawErrors(key, clearFields);
+            }}
+            onClearField={(field) => {
+              if (!editCap.editable || locked) return;
+              if (saveState.kind === "error") setSaveState({ kind: "idle" });
+              const ref = refOf(answer);
+              const base = fieldsFor(kept, ref)[field] ?? answer.before.record.fields[field];
+              const clearFields = [
+                field,
+                ...dependentFieldsToClear(
+                  answer.before.availability,
+                  field,
+                  base,
+                  answer.before.record.fields,
+                ),
+                ...cleanMemberEditsOnOrderChange(schema, values[field], base),
+              ];
+              store.dispatch({ type: "clearField", ref, fields: clearFields });
+              dropRawErrors(key, clearFields);
             }}
             onRawError={(field, error) => onRawError(key, field, error)}
             others={(shared) =>

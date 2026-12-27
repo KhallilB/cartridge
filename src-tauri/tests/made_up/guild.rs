@@ -284,6 +284,7 @@ impl GameAdapter for GuildAdapter {
             shared: None,
             availability: BTreeMap::new(),
             derived: Vec::new(),
+            member_capabilities: None,
         })
     }
 }

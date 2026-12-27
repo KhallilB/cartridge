@@ -13,3 +13,4 @@ pub mod names;
 pub mod outcome;
 pub mod pictures;
 pub mod shape_check;
+pub(crate) mod upgrades;

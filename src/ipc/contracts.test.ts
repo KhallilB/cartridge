@@ -388,10 +388,30 @@ describe("IPC boundary parsers (fail-closed)", () => {
     expect(parseRecordView(view)).toEqual({ ok: true, value: view });
     expect(parseRecordView({ ...view, outcome: null }).ok).toBe(true);
 
+    const caps = {
+      can_add: false,
+      can_remove: false,
+      can_reorder: false,
+      resize_reason: "Shared list cannot be copied when free space is full.",
+    };
+    const withCaps = parseRecordView({ ...view, member_capabilities: caps });
+    expect(withCaps).toEqual({ ok: true, value: { ...view, member_capabilities: caps } });
+    const withoutCaps = parseRecordView({ ...view, member_capabilities: null });
+    expect(withoutCaps).toEqual({ ok: true, value: view });
+
     const bad = [
       { names: { kind: 1 } },
       { limits: { kind: { min: "0", max: 1, reason: null } } },
       { outcome: { ...view.outcome, members: [{ picture: null, title: "BEAST", details: [] }] } },
+      { member_capabilities: { can_add: "no", can_remove: false, can_reorder: false } },
+      {
+        member_capabilities: {
+          can_add: false,
+          can_remove: false,
+          can_reorder: false,
+          resize_reason: 42,
+        },
+      },
     ];
     for (const part of bad) expect(parseRecordView({ ...view, ...part }).ok).toBe(false);
   });

@@ -967,22 +967,28 @@ pub(crate) mod tests {
     fn gen3_view_entity_emits_can_be_stored_for_absent_layout_fields_and_not_stored_for_evs() {
         let (rom, adapter) = derived_practice_fixture();
 
-        // Trainer 1 uses flags=0 (no held_item stored) and has 2 members.
+        // Trainer 1 uses flags=0 (no held_item stored) and has 2 members; unshared 0->2 upgrades in place.
         let t1 = adapter
             .view_entity(&rom, "trainers", &EntityId::from("1"))
             .expect("view trainer 1");
+        let expected_item_action = Some(crate::sdk::EnableStorageAction {
+            label: "Store held items".into(),
+            impact: "Upgrades this party layout in place and leaves other members empty.".into(),
+            field: "party_has_items".into(),
+            value: FieldValue::Bool(true),
+        });
         assert_eq!(
             t1.availability.get("party_0_held_item"),
             Some(&FieldAvailability::CanBeStored {
                 reason: "This layout does not store held items yet.".into(),
-                enable_action: None,
+                enable_action: expected_item_action.clone(),
             })
         );
         assert_eq!(
             t1.availability.get("party_1_held_item"),
             Some(&FieldAvailability::CanBeStored {
                 reason: "This layout does not store held items yet.".into(),
-                enable_action: None,
+                enable_action: expected_item_action,
             })
         );
         assert_eq!(

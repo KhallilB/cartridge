@@ -1,17 +1,34 @@
-import { Disclosure } from "@kb.ui/react";
+import { Button, Disclosure } from "@kb.ui/react";
 import { useEffect, useId, useRef, useState } from "react";
-import { type FieldValue, type RecordDetail, formatBytes, withLimit } from "../inspector/model";
+import {
+  type FieldValue,
+  type RecordDetail,
+  fieldValuesEqual,
+  formatBytes,
+  isNumberKind,
+  withLimit,
+} from "../inspector/model";
 import type {
   DerivedValue,
+  EnableStorageAction,
   EntitySchema,
   FieldAvailability,
   FieldDescriptor,
+  MemberCapabilities,
   RecordRef,
 } from "../ipc/types";
 import { Glide } from "../ui/Glide";
 import { DerivedSection } from "./DerivedSection";
 import { MemberAccordion, type MemberSlotGroup, shouldUseMemberAccordion } from "./MemberAccordion";
-import { AvailabilityRow, SavedRow, ValueRow, type ValueSource, openControl } from "./ValueRow";
+import {
+  AvailabilityRow,
+  SavedRow,
+  ValueRow,
+  type ValueSource,
+  fallbackRevertValue,
+  openControl,
+  undoStorageLabel,
+} from "./ValueRow";
 import {
   type FieldLimit,
   type NameEntry,
@@ -31,13 +48,16 @@ export type { ValueSource } from "./ValueRow";
 
 const NO_AVAILABILITY: Readonly<Record<string, FieldAvailability>> = {};
 const NO_DERIVED: readonly DerivedValue[] = [];
+const NOOP_CHANGE = () => {};
 
 export interface ValueRowsProps {
   readonly schema: EntitySchema;
   readonly base: Readonly<Record<string, FieldValue>>;
   readonly values: Readonly<Record<string, FieldValue>>;
   readonly limits: Readonly<Record<string, FieldLimit>>;
+  readonly memberCapabilities?: MemberCapabilities;
   readonly availability?: Readonly<Record<string, FieldAvailability>>;
+  readonly beforeAvailability?: Readonly<Record<string, FieldAvailability>>;
   readonly derived?: readonly DerivedValue[];
   readonly beforeDerived?: readonly DerivedValue[];
   readonly afterDerived?: readonly DerivedValue[] | null;
@@ -48,12 +68,18 @@ export interface ValueRowsProps {
   readonly pictures?: PictureSource;
   readonly memberTitles: readonly string[];
   readonly memberPieces?: readonly OutcomePiece[];
+  /** True when memberTitles and memberPieces already reflect after order from change_preview. */
+  readonly memberOrderApplied?: boolean;
+  /** True when after.record.fields already reflects after order from change_preview. */
+  readonly memberAfterReady?: boolean;
   readonly notes: readonly OutcomeNote[];
   readonly errors: Readonly<Record<string, string>>;
   readonly source: ValueSource;
   /** Lists just these values, without technical details. */
   readonly only?: ReadonlySet<string>;
   readonly locked: boolean;
+  /** True when `locked` only lasts until a save or refresh finishes. */
+  readonly waiting?: boolean;
   /** Shows what was saved as plain labels, with nothing to change. */
   readonly saved?: boolean;
   readonly highlight: Highlight;
@@ -62,7 +88,8 @@ export interface ValueRowsProps {
   readonly onFocusField?: (field: string) => void;
   readonly onJump?: (target: RecordRef, label?: string) => void;
   readonly linkableSchemas?: ReadonlySet<string>;
-  readonly onChange: (field: string, value: FieldValue) => void;
+  readonly onChange?: (field: string, value: FieldValue) => void;
+  readonly onClearField?: (field: string) => void;
   /** Reports text that isn't a value yet, such as half an address. */
   readonly onRawError?: (field: string, error: string | null) => void;
   /** Changing this drops such text. */
@@ -133,12 +160,14 @@ function groupFields(
   present: readonly FieldDescriptor[],
   availability: Readonly<Record<string, FieldAvailability>>,
   skipMembers: boolean,
+  displayValueOf: (name: string) => FieldValue | undefined,
 ): readonly Group[] {
   const groups = new Map<string, Group>();
   const members = new Set(present.flatMap((f) => f.display?.member ?? []));
+  const orderField = skipMembers ? (p.schema.members?.order_field ?? null) : null;
   for (const field of present) {
     const { technical = false, group = null, member: slot = null } = field.display ?? {};
-    if (skipMembers && slot !== null) continue;
+    if (skipMembers && (slot !== null || field.name === orderField)) continue;
     const unavailable = isUnavailable(availability[field.name]);
     if (
       p.only ? !p.only.has(field.name) : technical || (field.constraints.readonly && !unavailable)
@@ -151,9 +180,9 @@ function groupFields(
     groups.set(key, found);
 
     const limit = p.limits[field.name];
-    const value = p.values[field.name]?.value;
-    if (!unavailable && isOnlyChoice(limit, p.base[field.name], p.values[field.name]))
-      found.fixed.push(limit?.reason ?? `${rowLabel(field)} ${value}`);
+    const shown = displayValueOf(field.name);
+    if (!unavailable && isOnlyChoice(limit, p.base[field.name], shown))
+      found.fixed.push(limit?.reason ?? `${rowLabel(field)} ${shown?.value}`);
     else found.fields.push(field);
   }
   return [...groups.values()];
@@ -170,6 +199,7 @@ export function ValueRows(p: ValueRowsProps) {
   const focusField = p.onFocusField ?? ((field: string) => setLocalOpening({ field }));
   const [lastOpening, setLastOpening] = useState(opening);
   const availability = p.availability ?? NO_AVAILABILITY;
+  const beforeAvailability = p.beforeAvailability ?? NO_AVAILABILITY;
   const beforeDerived = p.beforeDerived ?? p.derived ?? NO_DERIVED;
   const afterDerived = p.afterDerived ?? null;
   const accordionDerived =
@@ -178,19 +208,81 @@ export function ValueRows(p: ValueRowsProps) {
     (f) => Object.hasOwn(p.values, f.name) || Object.hasOwn(availability, f.name),
   );
   const memberSlots = collectMemberSlots(p, present, availability);
-  const useAccordion = shouldUseMemberAccordion(
-    p.schema.members,
-    memberSlots,
-    availability,
-    accordionDerived,
-  );
-  const groups = groupFields(p, present, availability, useAccordion);
+  const orderFieldName = p.schema.members?.order_field ?? null;
+  const countFieldName = p.schema.members?.count_field ?? null;
+  const orderVal = orderFieldName ? p.values[orderFieldName] : undefined;
+  const orderBase = orderFieldName ? p.base[orderFieldName] : undefined;
+  const orderDirty =
+    orderFieldName !== null && orderVal?.kind === "list" && !fieldValuesEqual(orderBase, orderVal);
+  const syncedOrderCount = orderDirty && orderVal?.kind === "list" ? orderVal.value.length : null;
+  const displayValueOf = (fieldName: string): FieldValue | undefined => {
+    const rawVal = p.values[fieldName];
+    if (
+      syncedOrderCount !== null &&
+      fieldName === countFieldName &&
+      rawVal &&
+      isNumberKind(rawVal.kind)
+    ) {
+      return { kind: rawVal.kind, value: syncedOrderCount };
+    }
+    return rawVal;
+  };
+  const onlyTouchesMembers =
+    !p.only || memberSlots.length > 0 || (orderFieldName !== null && p.only.has(orderFieldName));
+  const allowMemberMutation = !p.only || (orderFieldName !== null && p.only.has(orderFieldName));
+  const slotsOnly = Boolean(p.only) && !allowMemberMutation;
+  const useAccordion =
+    onlyTouchesMembers &&
+    shouldUseMemberAccordion(p.schema.members, memberSlots, availability, accordionDerived);
+  const groups = groupFields(p, present, availability, useAccordion, displayValueOf);
+  const visibleGroupFields = new Set(groups.flatMap((g) => g.fields.map((f) => f.name)));
+  const surfacedNotes = useAccordion
+    ? p.notes.filter(
+        (note) =>
+          note.field === orderFieldName ||
+          (note.field === countFieldName && !visibleGroupFields.has(countFieldName)),
+      )
+    : [];
   const namesOf = (field: FieldDescriptor) => namesFor(field, p.names, p.named ?? []);
+
+  const readOnly = Boolean(p.saved) || (p.locked && !p.waiting) || !p.onChange;
+
+  const stagedUpgrades: {
+    readonly action: EnableStorageAction;
+    readonly baseValue: FieldValue | undefined;
+    readonly revertValue: FieldValue | null;
+  }[] = [];
+  if (!readOnly) {
+    const seenActions = new Set<string>();
+    for (const [fieldName, beforeAvail] of Object.entries(beforeAvailability)) {
+      if (beforeAvail.state !== "can_be_stored" || !beforeAvail.enable_action) continue;
+      const action = beforeAvail.enable_action;
+      if (seenActions.has(action.field)) continue;
+      // Only show this bar once preview resolved and replaced AvailabilityRow with live ValueRows.
+      if (isUnavailable(availability[fieldName])) continue;
+      if (
+        !fieldValuesEqual(p.values[action.field], action.value) ||
+        fieldValuesEqual(p.base[action.field], action.value)
+      ) {
+        continue;
+      }
+      const baseValue = p.base[action.field];
+      const revertValue = baseValue ?? fallbackRevertValue(action.value);
+      if (baseValue === undefined && !p.onClearField && revertValue === null) continue;
+      seenActions.add(action.field);
+      stagedUpgrades.push({ action, baseValue, revertValue });
+    }
+  }
 
   const row = (field: FieldDescriptor) => {
     const avail = availability[field.name];
-    const limited = { ...withLimit(field, p.limits[field.name]), label: rowLabel(field) };
+    const syncedFromOrder = syncedOrderCount !== null && field.name === countFieldName;
+    const baseLimited = { ...withLimit(field, p.limits[field.name]), label: rowLabel(field) };
+    const limited = syncedFromOrder
+      ? { ...baseLimited, constraints: { ...baseLimited.constraints, readonly: true } }
+      : baseLimited;
     if (isUnavailable(avail)) {
+      const action = avail.state === "can_be_stored" ? (avail.enable_action ?? null) : null;
       return (
         <AvailabilityRow
           key={field.name}
@@ -198,12 +290,16 @@ export function ValueRows(p: ValueRowsProps) {
           availability={avail}
           value={p.values[field.name]}
           names={namesOf(field)}
+          source={p.source}
           locked={p.locked}
-          onEnable={p.saved ? undefined : p.onChange}
+          actionValue={action ? p.values[action.field] : undefined}
+          actionBase={action ? p.base[action.field] : undefined}
+          onEnable={readOnly ? undefined : p.onChange}
+          onClearField={readOnly ? undefined : p.onClearField}
         />
       );
     }
-    const value = p.values[field.name];
+    const value = displayValueOf(field.name);
     if (!value) return null;
     const shared = {
       field: limited,
@@ -213,17 +309,23 @@ export function ValueRows(p: ValueRowsProps) {
     };
     if (p.saved) return <SavedRow key={field.name} {...shared} />;
     const keepsText = value.kind === "pointer" || value.kind === "bytes" || value.kind === "list";
+    const fieldNotes = p.notes.filter(
+      (note) => note.field === field.name && !surfacedNotes.includes(note),
+    );
+    const notes = syncedFromOrder
+      ? [...fieldNotes, { field: field.name, text: "Updated from member order.", offer: null }]
+      : fieldNotes;
     return (
       <ValueRow
         key={keepsText ? `${field.name}:${p.epoch ?? 0}` : field.name}
         {...shared}
         pictures={p.pictures}
-        notes={p.notes.filter((note) => note.field === field.name)}
+        notes={notes}
         error={p.errors[field.name]}
         source={p.source}
-        locked={p.locked}
+        locked={p.locked || !p.onChange}
         highlight={p.highlight}
-        onChange={p.onChange}
+        onChange={p.onChange ?? NOOP_CHANGE}
         onRawError={p.onRawError}
         onJump={p.onJump}
         linkableSchemas={p.linkableSchemas}
@@ -233,7 +335,11 @@ export function ValueRows(p: ValueRowsProps) {
 
   const details = p.only ? [] : present.filter((f) => Object.hasOwn(p.values, f.name));
   const editable = details.filter(
-    (f) => f.display?.technical && !f.constraints.readonly && !isUnavailable(availability[f.name]),
+    (f) =>
+      f.display?.technical &&
+      !f.constraints.readonly &&
+      !isUnavailable(availability[f.name]) &&
+      !(useAccordion && f.name === orderFieldName),
   );
   const raw = details.filter(
     (f) => (f.constraints.readonly && !isUnavailable(availability[f.name])) || namesOf(f),
@@ -275,15 +381,25 @@ export function ValueRows(p: ValueRowsProps) {
     useAccordion && p.schema.members ? (
       <MemberAccordion
         members={p.schema.members}
+        memberCapabilities={p.memberCapabilities}
         slots={memberSlots}
         memberTitles={p.memberTitles}
         memberPieces={p.memberPieces}
+        orderApplied={p.memberOrderApplied}
+        afterReady={p.memberAfterReady}
         pictures={p.pictures}
         base={p.base}
         values={p.values}
+        limits={p.limits}
         errors={p.errors}
         source={p.source}
+        locked={p.locked}
+        readOnly={readOnly}
+        allowMutation={allowMemberMutation}
+        slotsOnly={slotsOnly}
+        orderNotes={surfacedNotes}
         opening={opening}
+        onChange={readOnly ? undefined : p.onChange}
         renderRow={row}
         renderDerived={(slot) => {
           const slotBefore = beforeDerived.filter((d) => d.member === slot);
@@ -306,6 +422,30 @@ export function ValueRows(p: ValueRowsProps) {
   return (
     <div ref={root} className="crt-values">
       <Glide to="[data-glide]" />
+      {stagedUpgrades.map(({ action, baseValue, revertValue }) => (
+        <div key={action.field} className="crt-storage-pending">
+          <span className="crt-value-pending crt-voice-names" data-source={p.source}>
+            Pending
+          </span>
+          <span className="crt-storage-pending-label crt-voice-reads">
+            {action.impact || action.label}
+          </span>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={p.locked}
+            aria-label={undoStorageLabel(action.label)}
+            onClick={() => {
+              if (baseValue !== undefined) p.onChange?.(action.field, baseValue);
+              else if (p.onClearField) p.onClearField(action.field);
+              else if (revertValue !== null) p.onChange?.(action.field, revertValue);
+            }}
+          >
+            Undo
+          </Button>
+        </div>
+      ))}
       {groups.map(({ key, title, fixed, fields }, i) => (
         <div
           key={key}
@@ -351,7 +491,7 @@ export function ValueRows(p: ValueRowsProps) {
                     <dt>{field.label}</dt>
                     <dd>
                       {rawValue(
-                        p.values[field.name],
+                        displayValueOf(field.name),
                         field.constraints.readonly ? namesOf(field) : undefined,
                       )}
                     </dd>

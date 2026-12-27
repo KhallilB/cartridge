@@ -15,6 +15,8 @@ import type {
   FieldDescriptor,
   FieldLimit,
   FieldValue,
+  MemberCapabilities,
+  MemberSchema,
   ParseResult,
   ScaledIntSpec,
   ScaledIntValue,
@@ -151,14 +153,139 @@ export const createDraft = (r: EntityRecord): InspectorDraft => ({
   dirtyFields: new Set(),
 });
 
+/** Dependent `can_be_stored` fields whose staged edits and errors drop when `field` reverts. */
+export function dependentFieldsToClear(
+  availability: Readonly<Record<string, FieldAvailability>> | undefined,
+  field: string,
+  value: FieldValue | undefined,
+  baseline: Readonly<Record<string, FieldValue>>,
+): readonly string[] {
+  if (!availability) return [];
+  const clear: string[] = [];
+  for (const [depName, avail] of Object.entries(availability)) {
+    const action = avail.state === "can_be_stored" ? avail.enable_action : null;
+    if (
+      action?.field === field &&
+      !fieldValuesEqual(value, action.value) &&
+      !Object.hasOwn(baseline, depName)
+    ) {
+      clear.push(depName);
+    }
+  }
+  return clear;
+}
+
+function readOrderNumbers(val: FieldValue | undefined): readonly number[] | null {
+  if (val?.kind !== "list") return null;
+  const out: number[] = [];
+  for (const item of val.value) {
+    if (!isNumberKind(item.kind) || typeof item.value !== "number") return null;
+    out.push(item.value);
+  }
+  return out;
+}
+
+/** Member fields whose slot moved or was removed when `order_field` changes. */
+export function cleanMemberEditsOnOrderChange(
+  schema: EntitySchema | undefined,
+  prevOrderVal: FieldValue | undefined,
+  nextOrderVal: FieldValue | undefined,
+): readonly string[] {
+  const orderField = schema?.members?.order_field;
+  if (!schema || !orderField) return [];
+  const prevOrder = readOrderNumbers(prevOrderVal);
+  const nextOrder = readOrderNumbers(nextOrderVal);
+  if (!prevOrder || !nextOrder) return [];
+  const sentinel = schema.members?.new_slot_sentinel ?? 255;
+  const prevSentinels = prevOrder.filter((v) => v === sentinel).length;
+  const nextSentinels = nextOrder.filter((v) => v === sentinel).length;
+  const sentinelShrank = prevSentinels > 1 && nextSentinels < prevSentinels;
+  const keptSlots = new Set<number>();
+  const sharedLen = Math.min(prevOrder.length, nextOrder.length);
+  for (let i = 0; i < sharedLen; i++) {
+    if (prevOrder[i] === nextOrder[i] && !(sentinelShrank && prevOrder[i] === sentinel)) {
+      keptSlots.add(i);
+    }
+  }
+  return schema.fields
+    .filter((f) => f.display?.member != null && !keptSlots.has(f.display.member))
+    .map((f) => f.name);
+}
+
+function applyFieldCleanups(
+  baseline: Readonly<Record<string, FieldValue>>,
+  values: Record<string, FieldValue>,
+  dirtyFields: Set<string>,
+  name: string,
+  val: FieldValue | undefined,
+  prevOrderVal: FieldValue | undefined,
+  availability?: Readonly<Record<string, FieldAvailability>>,
+  schema?: EntitySchema,
+) {
+  for (const depName of dependentFieldsToClear(availability, name, val, baseline)) {
+    delete values[depName];
+    dirtyFields.delete(depName);
+  }
+  if (schema?.members?.order_field === name) {
+    for (const memberField of cleanMemberEditsOnOrderChange(schema, prevOrderVal, val)) {
+      if (Object.hasOwn(baseline, memberField) && baseline[memberField] !== undefined) {
+        values[memberField] = baseline[memberField];
+      } else {
+        delete values[memberField];
+      }
+      dirtyFields.delete(memberField);
+    }
+  }
+}
+
 export const updateDraftField = (
   d: InspectorDraft,
   name: string,
   val: FieldValue,
+  availability?: Readonly<Record<string, FieldAvailability>>,
+  schema?: EntitySchema,
 ): InspectorDraft => {
   const dirtyFields = new Set(d.dirtyFields);
+  const values: Record<string, FieldValue> = { ...d.values, [name]: val };
   fieldValuesEqual(d.baseline[name], val) ? dirtyFields.delete(name) : dirtyFields.add(name);
-  return { baseline: d.baseline, values: { ...d.values, [name]: val }, dirtyFields };
+  applyFieldCleanups(
+    d.baseline,
+    values,
+    dirtyFields,
+    name,
+    val,
+    d.values[name],
+    availability,
+    schema,
+  );
+  return { baseline: d.baseline, values, dirtyFields };
+};
+
+export const clearDraftField = (
+  d: InspectorDraft,
+  name: string,
+  availability?: Readonly<Record<string, FieldAvailability>>,
+  schema?: EntitySchema,
+): InspectorDraft => {
+  const dirtyFields = new Set(d.dirtyFields);
+  const values: Record<string, FieldValue> = { ...d.values };
+  if (Object.hasOwn(d.baseline, name) && d.baseline[name] !== undefined) {
+    values[name] = d.baseline[name];
+  } else {
+    delete values[name];
+  }
+  dirtyFields.delete(name);
+  applyFieldCleanups(
+    d.baseline,
+    values,
+    dirtyFields,
+    name,
+    d.baseline[name],
+    d.values[name],
+    availability,
+    schema,
+  );
+  return { baseline: d.baseline, values, dirtyFields };
 };
 
 export const discardDraft = (d: InspectorDraft): InspectorDraft => ({
@@ -321,12 +448,131 @@ export function validateFieldValue(
   return null;
 }
 
+/** Effective member count bounds combining static schema limits with dynamic record limits. */
+export function resolveMemberCapacity(
+  members: MemberSchema,
+  limits: Readonly<Record<string, FieldLimit>> = {},
+) {
+  const countLimit = members.count_field ? limits[members.count_field] : undefined;
+  return {
+    minCount: Math.max(members.min_count, countLimit?.min ?? members.min_count),
+    maxCount: Math.min(members.max_count, countLimit?.max ?? members.max_count),
+    sentinel: members.new_slot_sentinel ?? 255,
+    countLimit,
+  };
+}
+
+function isEnabledByDraft(
+  avail: FieldAvailability | undefined,
+  values: Readonly<Record<string, FieldValue>>,
+): boolean {
+  return (
+    avail?.state === "can_be_stored" &&
+    avail.enable_action != null &&
+    fieldValuesEqual(values[avail.enable_action.field], avail.enable_action.value)
+  );
+}
+
+function baselineMemberCount(s: EntitySchema, d: InspectorDraft): number {
+  const members = s.members;
+  if (!members) return 0;
+  const orderBase = members.order_field ? d.baseline[members.order_field] : undefined;
+  if (orderBase?.kind === "list") return orderBase.value.length;
+  const countBase = members.count_field ? d.baseline[members.count_field] : undefined;
+  if (countBase && isNumberKind(countBase.kind) && typeof countBase.value === "number") {
+    return countBase.value;
+  }
+  let maxSlot = -1;
+  for (const f of s.fields) {
+    const slot = f.display?.member;
+    if (slot != null && Object.hasOwn(d.baseline, f.name) && slot > maxSlot) maxSlot = slot;
+  }
+  return maxSlot + 1;
+}
+
+/** Effective member mutation capabilities combining schema defaults with per-record overrides. */
+export function resolveMemberCapabilities(members: MemberSchema, override?: MemberCapabilities) {
+  return {
+    canAdd: override ? override.can_add : Boolean(members.can_add),
+    canRemove: override ? override.can_remove : Boolean(members.can_remove),
+    canReorder: override ? override.can_reorder : Boolean(members.can_reorder),
+    resizeReason: override?.resize_reason ?? members.resize_reason ?? null,
+  };
+}
+
+function validateMemberOrder(
+  s: EntitySchema,
+  d: InspectorDraft,
+  limits: Readonly<Record<string, FieldLimit>>,
+  memberCapabilities?: MemberCapabilities,
+): string | null {
+  const members = s.members;
+  const orderField = members?.order_field;
+  if (!members || !orderField) return null;
+  const value = d.values[orderField];
+  const base = d.baseline[orderField];
+  if (value === undefined || fieldValuesEqual(base, value)) return null;
+  if (value.kind !== "list") return "This is the wrong kind of value";
+
+  const countField = members.count_field ?? null;
+  if (
+    countField &&
+    d.values[countField] !== undefined &&
+    !fieldValuesEqual(d.baseline[countField], d.values[countField])
+  ) {
+    return "Can't change member order and count at the same time";
+  }
+
+  const { minCount, maxCount, sentinel, countLimit } = resolveMemberCapacity(members, limits);
+  const { canAdd, canRemove, canReorder, resizeReason } = resolveMemberCapabilities(
+    members,
+    memberCapabilities,
+  );
+  const baseCount = baselineMemberCount(s, d);
+  const len = value.value.length;
+  if (!canAdd && len > baseCount) {
+    return resizeReason ?? "Can't add members";
+  }
+  if (!canRemove && len < baseCount) {
+    return resizeReason ?? "Can't remove members";
+  }
+  const minLimitedByRecord = countLimit?.min != null && countLimit.min > members.min_count;
+  if (len < minCount) {
+    const msg = `Needs at least ${minCount} ${minCount === 1 ? "member" : "members"}`;
+    return minLimitedByRecord && countLimit?.reason ? `${msg}. ${countLimit.reason}` : msg;
+  }
+  if (len > maxCount) {
+    const msg = `Can have at most ${maxCount} ${maxCount === 1 ? "member" : "members"}`;
+    return countLimit?.reason ? `${msg}. ${countLimit.reason}` : msg;
+  }
+
+  const seen = new Set<number>();
+  let prevExisting = -1;
+  for (const item of value.value) {
+    if (item.kind !== "u8" || !inRange(item.value, 255)) return "Must be a whole number";
+    if (item.value === sentinel) {
+      if (!canAdd) return resizeReason ?? "Can't add members";
+      continue;
+    }
+    if (item.value >= baseCount) return `Member slot ${item.value + 1} does not exist`;
+    if (seen.has(item.value)) return "Member can't appear twice";
+    if (!canReorder && item.value < prevExisting) return resizeReason ?? "Can't reorder members";
+    seen.add(item.value);
+    prevExisting = item.value;
+  }
+  if (!canRemove && seen.size < baseCount) {
+    return resizeReason ?? "Can't remove members";
+  }
+  return null;
+}
+
 /** Values as they were loaded are never errors, even past a limit, so the rest can still save. */
 export function validateDraft(
   s: EntitySchema,
   d: InspectorDraft,
   limits: Readonly<Record<string, FieldLimit>> = {},
   availability: Readonly<Record<string, FieldAvailability>> = {},
+  memberCapabilities?: MemberCapabilities,
 ): Readonly<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const f of s.fields) {
@@ -335,17 +581,19 @@ export function validateDraft(
     if (value === undefined && base === undefined) continue;
     if (fieldValuesEqual(base, value)) continue;
     const limit = limits[f.name];
-    const err = validateFieldValue(withLimit(f, limit), value, base, availability[f.name]);
+    const avail = isEnabledByDraft(availability[f.name], d.values)
+      ? undefined
+      : availability[f.name];
+    const err = validateFieldValue(withLimit(f, limit), value, base, avail);
     if (err) out[f.name] = limit?.reason ? `${err}. ${limit.reason}` : err;
+  }
+  const orderField = s.members?.order_field;
+  if (orderField && !out[orderField]) {
+    const orderErr = validateMemberOrder(s, d, limits, memberCapabilities);
+    if (orderErr) out[orderField] = orderErr;
   }
   return out;
 }
-
-const isEnabledByDraft = (avail: FieldAvailability | undefined, d: InspectorDraft): boolean => {
-  if (!avail || avail.state === "stored") return true;
-  if (avail.state !== "can_be_stored" || !avail.enable_action) return false;
-  return fieldValuesEqual(d.values[avail.enable_action.field], avail.enable_action.value);
-};
 
 export function buildChangedFields(
   s: EntitySchema,
@@ -358,7 +606,7 @@ export function buildChangedFields(
     const avail = availability[f.name];
     if (
       !f.constraints.readonly &&
-      isEnabledByDraft(avail, d) &&
+      (!avail || avail.state === "stored" || isEnabledByDraft(avail, d.values)) &&
       d.dirtyFields.has(f.name) &&
       v &&
       !fieldValuesEqual(d.baseline[f.name], v)

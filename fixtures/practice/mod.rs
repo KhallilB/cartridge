@@ -121,6 +121,7 @@ pub fn build_practice_game() -> (Vec<u8>, Gen3Adapter) {
     profile.id = "synthetic-emerald".into();
     profile.base_sha256 = header.sha256;
     profile.signatures.rom_size = rom.len();
+    profile.free_space.clear();
     profile.signatures.checks[2] = SignatureCheck {
         name: "trainer_table_sentinel".into(),
         offset: 0x0400,
@@ -228,6 +229,7 @@ pub fn build_practice_game_with_map() -> (Vec<u8>, Gen3Adapter) {
 
     profile.id = "synthetic-emerald-practice".into();
     profile.signatures.rom_size = rom.len();
+    profile.free_space.clear();
     profile.name_lists.insert(
         "areas".into(),
         NameListConfig {

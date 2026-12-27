@@ -512,7 +512,12 @@ pub fn register_entity_commands(
                         .await?;
                 let view = game
                     .adapter
-                    .view_entity(&game.rom, &r.schema_id, &EntityId::from(r.entity_id))
+                    .view_entity_with_base(
+                        &game.rom,
+                        &r.schema_id,
+                        &EntityId::from(r.entity_id),
+                        Some(game.base()),
+                    )
                     .map_err(|e| refuse(e, game.adapter.schemas(), &r.schema_id))?;
                 let view = RecordNames::new(&*game.adapter, &game.rom).tell_apart(view);
                 to_json(&EntityGetResponse {
@@ -565,7 +570,12 @@ pub fn register_entity_commands(
                     read_matched_revision(&c.writer, &*platform, &catalog, &r.project_id, r.rev)
                         .await?;
                 let ids: Vec<_> = r.entity_ids.into_iter().map(EntityId::from).collect();
-                let views = game.adapter.view_entities(&game.rom, &r.schema_id, &ids);
+                let views = game.adapter.view_entities_with_base(
+                    &game.rom,
+                    &r.schema_id,
+                    &ids,
+                    Some(game.base()),
+                );
                 let schemas = game.adapter.schemas();
                 let mut names = RecordNames::new(&*game.adapter, &game.rom);
                 let named = collect_records(views.map(|view| {
@@ -1905,6 +1915,351 @@ pub(crate) mod tests {
             .expect_err("unknown param must fail");
         assert_eq!(err.code(), "INVALID_PARAMS");
         assert!(err.to_string().contains("unknown_flag"));
+    }
+
+    #[tokio::test]
+    async fn repoint_commit_supports_undo_checkpoints_bps_export_and_older_revisions() {
+        use crate::adapters::gen3::upgrades::tests::{default_free_space, upgrade_fixture};
+        use crate::persistence::patch::apply_to_source;
+        use crate::runtime::patch::register_patch_commands;
+        use crate::runtime::project::ProjectSnapshot;
+        use crate::sdk::CapabilityKind;
+
+        let dir = TempDir::new("repoint-lifecycle");
+        let (base_rom, base_sha, adapter) = upgrade_fixture(default_free_space());
+        let adapter: Arc<dyn GameAdapter> = Arc::new(adapter);
+
+        let store = ProjectStore::open_unchecked(&dir.0).expect("open store");
+        let events = EventBus::default();
+        let clock = Arc::new(AtomicI64::new(100));
+        let writer = ProjectWriter::spawn_with_clock(
+            store,
+            events.clone(),
+            Arc::new(move || clock.load(Ordering::SeqCst)),
+        )
+        .expect("spawn writer");
+        let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
+        let catalog = AdapterCatalog::new(vec![adapter]);
+        let mut reg = CommandRegistry::new();
+        register_core_commands_with_adapters(&mut reg, Arc::clone(&platform), catalog.clone())
+            .expect("register core");
+        register_project_commands_with_adapters(&mut reg, Arc::clone(&platform), catalog.clone())
+            .expect("register project");
+        register_entity_commands(&mut reg, Arc::clone(&platform), catalog.clone())
+            .expect("register entities");
+        let patch_root = dir.0.join("patches");
+        register_patch_commands(&mut reg, platform, catalog, patch_root.clone())
+            .expect("register patch");
+        let ctx = CommandContext {
+            caller: CallerKind::Ui,
+            active_capabilities: BTreeSet::new(),
+            writer,
+            events,
+        };
+
+        let rom_path = dir.0.join("upgrade.gba");
+        fs::write(&rom_path, &base_rom).expect("write rom");
+        reg.dispatch(
+            "project_import",
+            json!({"id": "p1", "rom_path": rom_path.to_string_lossy()}),
+            &ctx,
+        )
+        .await
+        .expect("import");
+
+        // Record rev-0 pointer before repointing.
+        let before_get = reg
+            .dispatch(
+                "entity_get",
+                json!({"project_id": "p1", "schema_id": "trainers", "entity_id": "1"}),
+                &ctx,
+            )
+            .await
+            .expect("rev-0 entity_get");
+        let orig_ptr = before_get["record"]["fields"]["party_ptr"]["value"]
+            .as_u64()
+            .expect("orig party_ptr");
+        assert_eq!(
+            before_get["record"]["fields"]["party_flags"]["value"],
+            json!(0)
+        );
+
+        // Save a pending pre-move proposal at rev 0 so we verify it stays readable after repointing.
+        let pre_move_prop = reg
+            .dispatch(
+                "entity_propose",
+                json!({
+                    "project_id": "p1",
+                    "request_id": "pre-move-lvl",
+                    "expected_revision": 0,
+                    "schema_id": "trainers",
+                    "entity_id": "1",
+                    "fields": {"party_0_lvl": {"kind": "u8", "value": 33}}
+                }),
+                &ctx,
+            )
+            .await
+            .expect("pre-move propose");
+        let pre_move_id = pre_move_prop["id"]
+            .as_str()
+            .expect("pre-move id")
+            .to_owned();
+
+        // Propose and commit a repointing layout upgrade (party_has_moves = true) -> rev 1.
+        let repoint_prop = reg
+            .dispatch(
+                "entity_propose",
+                json!({
+                    "project_id": "p1",
+                    "request_id": "repoint-moves",
+                    "expected_revision": 0,
+                    "schema_id": "trainers",
+                    "entity_id": "1",
+                    "fields": {
+                        "party_has_moves": {"kind": "bool", "value": true},
+                        "party_0_moves": {
+                            "kind": "list",
+                            "value": [
+                                {"kind": "u16", "value": 1},
+                                {"kind": "u16", "value": 2},
+                                {"kind": "u16", "value": 3},
+                                {"kind": "u16", "value": 4}
+                            ]
+                        }
+                    }
+                }),
+                &ctx,
+            )
+            .await
+            .expect("repoint propose");
+        let repoint_id = repoint_prop["id"].as_str().expect("repoint id");
+        reg.dispatch(
+            "changes_commit",
+            json!({"project_id": "p1", "proposal_id": repoint_id}),
+            &ctx,
+        )
+        .await
+        .expect("commit repoint");
+
+        // Rev 1 stays matched in Layer 2 with repointed pointer and custom moves.
+        let opened_rev1: ProjectSnapshot = serde_json::from_value(
+            reg.dispatch("project_open", json!({"project_id": "p1"}), &ctx)
+                .await
+                .expect("open rev 1"),
+        )
+        .expect("rev 1 snapshot");
+        assert!(opened_rev1
+            .capabilities
+            .iter()
+            .any(|c| c.kind == CapabilityKind::EntityEdit && c.available));
+
+        let rev1_get = reg
+            .dispatch(
+                "entity_get",
+                json!({"project_id": "p1", "schema_id": "trainers", "entity_id": "1"}),
+                &ctx,
+            )
+            .await
+            .expect("rev-1 entity_get");
+        let repointed_ptr = rev1_get["record"]["fields"]["party_ptr"]["value"]
+            .as_u64()
+            .expect("repointed party_ptr");
+        assert_ne!(repointed_ptr, orig_ptr);
+        assert_eq!(
+            rev1_get["record"]["fields"]["party_flags"]["value"],
+            json!(1)
+        );
+        assert_eq!(
+            rev1_get["record"]["fields"]["party_0_moves"]["value"],
+            json!([
+                {"kind": "u16", "value": 1},
+                {"kind": "u16", "value": 2},
+                {"kind": "u16", "value": 3},
+                {"kind": "u16", "value": 4}
+            ])
+        );
+
+        // Pre-move SQLite proposal stays readable with expected_revision == 0.
+        let pre_move_detail = reg
+            .dispatch(
+                "proposal_get",
+                json!({"project_id": "p1", "proposal_id": pre_move_id}),
+                &ctx,
+            )
+            .await
+            .expect("read pre-move proposal");
+        assert_eq!(pre_move_detail["expected_revision"], json!(0));
+
+        // Opening older rev 0 still shows the pre-move layout cleanly.
+        let rev0_again = reg
+            .dispatch(
+                "entity_get",
+                json!({"project_id": "p1", "schema_id": "trainers", "entity_id": "1", "rev": 0}),
+                &ctx,
+            )
+            .await
+            .expect("read older rev 0");
+        assert_eq!(
+            rev0_again["record"]["fields"]["party_flags"]["value"],
+            json!(0)
+        );
+        assert_eq!(
+            rev0_again["record"]["fields"]["party_ptr"]["value"],
+            json!(orig_ptr)
+        );
+
+        // Pin a checkpoint at rev 1.
+        let pin = reg
+            .dispatch(
+                "checkpoint_pin_propose",
+                json!({
+                    "project_id": "p1",
+                    "request_id": "pin-rev1",
+                    "expected_revision": 1,
+                    "rev": 1,
+                    "label": "After repoint"
+                }),
+                &ctx,
+            )
+            .await
+            .expect("pin rev 1");
+        reg.dispatch(
+            "changes_commit",
+            json!({"project_id": "p1", "proposal_id": pin["id"]}),
+            &ctx,
+        )
+        .await
+        .expect("commit pin");
+        let checkpoints = reg
+            .dispatch("checkpoint_list", json!({"project_id": "p1"}), &ctx)
+            .await
+            .expect("list checkpoints");
+        let cp_id = checkpoints["items"][0]["id"]
+            .as_str()
+            .expect("checkpoint id")
+            .to_owned();
+
+        // BPS patch export for rev 1 reconstructs the repointed ROM byte-for-byte.
+        let exported = reg
+            .dispatch(
+                "patch_export",
+                json!({
+                    "project_id": "p1",
+                    "base_sha256": base_sha,
+                    "target_rev": 1,
+                    "dest_handle": "repointed.bps"
+                }),
+                &ctx,
+            )
+            .await
+            .expect("export bps");
+        let bps_path = exported["path"].as_str().expect("bps path");
+        let bps_bytes = fs::read(bps_path).expect("read bps file");
+        let (_, _, rev1_rom, _) = ctx
+            .writer
+            .read_project_revision("p1", Some(1))
+            .await
+            .expect("read rev1 rom");
+        let reconstructed =
+            apply_to_source(&base_rom, &bps_bytes, base_rom.len()).expect("apply bps");
+        assert_eq!(reconstructed, rev1_rom);
+
+        // Undo back to rev 0 -> rev 2 reverts cleanly to pre-move layout & pointer in Layer 2.
+        let undo_prop = reg
+            .dispatch(
+                "changes_revert_propose",
+                json!({
+                    "project_id": "p1",
+                    "id": "undo-repoint",
+                    "request_id": "undo-repoint",
+                    "target_revision": 0,
+                    "expected_revision": 1
+                }),
+                &ctx,
+            )
+            .await
+            .expect("propose undo");
+        reg.dispatch(
+            "changes_commit",
+            json!({"project_id": "p1", "proposal_id": undo_prop["id"]}),
+            &ctx,
+        )
+        .await
+        .expect("commit undo");
+        let opened_rev2: ProjectSnapshot = serde_json::from_value(
+            reg.dispatch("project_open", json!({"project_id": "p1"}), &ctx)
+                .await
+                .expect("open rev 2"),
+        )
+        .expect("rev 2 snapshot");
+        assert!(opened_rev2
+            .capabilities
+            .iter()
+            .any(|c| c.kind == CapabilityKind::EntityEdit && c.available));
+        let rev2_get = reg
+            .dispatch(
+                "entity_get",
+                json!({"project_id": "p1", "schema_id": "trainers", "entity_id": "1"}),
+                &ctx,
+            )
+            .await
+            .expect("rev-2 entity_get");
+        assert_eq!(
+            rev2_get["record"]["fields"]["party_flags"]["value"],
+            json!(0)
+        );
+        assert_eq!(
+            rev2_get["record"]["fields"]["party_ptr"]["value"],
+            json!(orig_ptr)
+        );
+
+        // Restore the rev-1 checkpoint -> rev 3 returns to the repointed layout in Layer 2.
+        let rewind_prop = reg
+            .dispatch(
+                "checkpoint_rewind_propose",
+                json!({
+                    "project_id": "p1",
+                    "request_id": "rewind-to-repoint",
+                    "expected_revision": 2,
+                    "checkpoint_id": cp_id
+                }),
+                &ctx,
+            )
+            .await
+            .expect("propose rewind");
+        reg.dispatch(
+            "changes_commit",
+            json!({"project_id": "p1", "proposal_id": rewind_prop["id"]}),
+            &ctx,
+        )
+        .await
+        .expect("commit rewind");
+        let opened_rev3: ProjectSnapshot = serde_json::from_value(
+            reg.dispatch("project_open", json!({"project_id": "p1"}), &ctx)
+                .await
+                .expect("open rev 3"),
+        )
+        .expect("rev 3 snapshot");
+        assert!(opened_rev3
+            .capabilities
+            .iter()
+            .any(|c| c.kind == CapabilityKind::EntityEdit && c.available));
+        let rev3_get = reg
+            .dispatch(
+                "entity_get",
+                json!({"project_id": "p1", "schema_id": "trainers", "entity_id": "1"}),
+                &ctx,
+            )
+            .await
+            .expect("rev-3 entity_get");
+        assert_eq!(
+            rev3_get["record"]["fields"]["party_flags"]["value"],
+            json!(1)
+        );
+        assert_eq!(
+            rev3_get["record"]["fields"]["party_ptr"]["value"],
+            json!(repointed_ptr)
+        );
     }
 }
 

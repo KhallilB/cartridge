@@ -8,7 +8,7 @@ use crate::adapters::gen3::events::{
 use crate::adapters::gen3::map::{resolve_map_header_offset, u32_at, MapTableConfig};
 use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3::members::resolve_members;
-use crate::adapters::gen3_engine::{record_label, record_span, TableDescriptor};
+use crate::adapters::gen3_engine::{find_field, record_label, record_span, TableDescriptor};
 use crate::sdk::{AdapterError, EntityId, FieldLocation};
 
 /// (field, offset, length) in a map header. Shared art and layouts are left unnamed.
@@ -110,6 +110,11 @@ pub(crate) fn locate_record_fields(
             );
         }
         if let Some(members) = &table.members {
+            if let Ok(flags_f) = find_field(table, &members.flags_field) {
+                for up in &members.upgrades {
+                    record.field(up.field.as_str(), start.saturating_add(flags_f.offset), 1);
+                }
+            }
             let resolved = resolve_members(rom, rec, table, members, start)?;
             for slot in 0..resolved.size {
                 let member = resolved

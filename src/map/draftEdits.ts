@@ -27,6 +27,21 @@ export function mergeEdit(
   return [...others, { schemaId: ref.schema_id, entityId: ref.id, fields }];
 }
 
+/** Drops these pending field keys from `ref` without disturbing other records. */
+export function dropFields(edits: Edits, ref: RecordRef, fieldsToDrop: readonly string[]): Edits {
+  if (fieldsToDrop.length === 0) return edits;
+  const current = fieldsFor(edits, ref);
+  const dropSet = new Set(fieldsToDrop);
+  const kept = Object.entries(current).filter(([name]) => !dropSet.has(name));
+  if (kept.length === Object.keys(current).length) return edits;
+  const others = edits.filter((edit) => !isFor(edit, ref));
+  if (kept.length === 0) return others;
+  return [
+    ...others,
+    { schemaId: ref.schema_id, entityId: ref.id, fields: Object.fromEntries(kept) },
+  ];
+}
+
 /** Drops the values that `known` has too. Gives back the same list if it has none. */
 function without(edits: Edits, known: (edit: RecordEdit) => Fields | undefined): Edits {
   const left = edits.flatMap((edit) => {

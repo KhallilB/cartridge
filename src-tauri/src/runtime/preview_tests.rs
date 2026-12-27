@@ -106,7 +106,7 @@ pub(super) fn other_values(field: &FieldDescriptor, view: &RecordView) -> Vec<Fi
     let Some(current) = view.record.fields.get(&field.name) else {
         return Vec::new();
     };
-    if field.constraints.readonly {
+    if field.constraints.readonly || field.display.technical {
         return Vec::new();
     }
     if let FieldType::Text { max_len } = field.field_type {
@@ -1257,6 +1257,7 @@ impl GameAdapter for DungeonAdapter {
             shared: None,
             availability: BTreeMap::new(),
             derived: Vec::new(),
+            member_capabilities: None,
         })
     }
 

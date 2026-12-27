@@ -42,6 +42,20 @@ export function adjustField(
   return setField(changes, recordKey(edit), field, isSuggested ? undefined : next);
 }
 
+/** Clears an adjusted or agent-suggested field back to the record's baseline. */
+export function clearAdjustmentField(
+  changes: Adjustments,
+  edit: RecordEdit,
+  field: string,
+): Adjustments {
+  return setField(
+    changes,
+    recordKey(edit),
+    field,
+    Object.hasOwn(edit.fields, field) ? null : undefined,
+  );
+}
+
 export type ByRecord<T> = Readonly<Record<string, Readonly<Record<string, T>>>>;
 export function setField<T>(all: ByRecord<T>, key: string, field: string, value?: T): ByRecord<T> {
   if (all[key]?.[field] === value) return all;

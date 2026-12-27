@@ -105,6 +105,7 @@ pub(crate) fn synthetic_map_adapter_fixture() -> (Vec<u8>, Gen3Adapter) {
     profile.id = "synthetic-emerald-maps".into();
     profile.base_sha256 = header.sha256;
     profile.signatures.rom_size = rom.len();
+    profile.free_space.clear();
     profile.signatures.checks[2] = SignatureCheck {
         name: "trainer_table_sentinel".into(),
         offset: 0x0400,

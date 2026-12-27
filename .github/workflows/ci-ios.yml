@@ -85,7 +85,10 @@ jobs:
           brew install cmake llvm
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
       - name: Build the emulator
-        run: ios/scripts/build-core.sh
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          for t in cargo rustc rustup; do [ -x "$HOME/.cargo/bin/$t" ] || ln -sf "$(command -v "$t")" "$HOME/.cargo/bin/$t"; done
+          ios/scripts/build-core.sh
       - name: Play it
         run: |
           xcodebuild test -project ios/Cartridge.xcodeproj -scheme Cartridge \

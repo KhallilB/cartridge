@@ -39,6 +39,16 @@
       lowest.min(after, ordering: .relaxed)
     }
 
+    /// What `act` presses was pressed at `time`, which is nil when nobody knows. Nothing after it gets that time.
+    public func timing(_ time: Double?, _ act: () -> Void) {
+      count { $0.event = time }
+      act()
+      count { $0.event = nil }
+    }
+
+    /// Some controllers give no time, which makes the event look as old as the phone's last start.
+    static func time(ofEventAged age: Double?, at time: Double) -> Double? { age.flatMap { $0 < 1 ? time - $0 : nil } }
+
     /// The time of the event behind `after`, if it pressed a key.
     func press(from before: InputMixer?, to after: InputMixer) -> Double? {
       guard var before, let time = count({ exchange(&$0.event, with: nil) }) else { return nil }
@@ -104,7 +114,7 @@
     private var notes: [(seconds: Double, words: String)] = []
     private(set) var isPlaying = false
     /// When iOS says the event it now tells of happened.
-    public var event: Double?
+    var event: Double?
     /// Played, but not on the screen yet.
     private(set) var waiting: [(press: Double, frame: Int)] = []
     private var lastRefresh, lastMoving: Double?
@@ -141,11 +151,6 @@
     }
 
     public var seconds: Double { sides.map(\.seconds).reduce(0, +) }
-
-    /// Some controllers give no time, which makes the event look as old as the phone's last start.
-    mutating func controllerEvent(age: Double?, at time: Double) {
-      event = age.flatMap { $0 < 1 ? time - $0 : nil }
-    }
 
     /// The game was told of a refresh of the screen.
     public mutating func refreshed(at time: Double, interval: Double) {

@@ -70,13 +70,10 @@ import Testing
     #expect(counts.side.presses.count == 0)
   }
 
-  @Test mutating func aControllerThatGivesItsEventsNoTimeIsNotTimed() {
-    counts.controllerEvent(age: 0.004, at: 100)
-    #expect(counts.event == 99.996)
-    counts.controllerEvent(age: 100, at: 100)
-    #expect(counts.event == nil, "the pretend one says 0, which looks like an event from when the phone started")
-    counts.controllerEvent(age: nil, at: 100)
-    #expect(counts.event == nil)
+  @Test func aControllerThatGivesItsEventsNoTimeIsNotTimed() {
+    #expect(Meter.time(ofEventAged: 0.004, at: 100) == 99.996)
+    #expect(Meter.time(ofEventAged: 100, at: 100) == nil, "the pretend one says 0, as if from when the phone started")
+    #expect(Meter.time(ofEventAged: nil, at: 100) == nil)
   }
 
   // MARK: Pictures repeated and skipped
@@ -336,8 +333,7 @@ import Testing
     session.resume()
     try await screen.play(3)
     func press(_ keys: KeySet, at time: Double) {
-      meter.count { $0.event = time }
-      session.input.touch(keys, at: screen.time)
+      meter.timing(time) { session.input.touch(keys, at: screen.time) }
     }
     press(.a, at: 1)
     try await screen.play()
@@ -358,8 +354,7 @@ import Testing
     session.resume()
     try await screen.play()
     func press(_ keys: KeySet, at time: Double) {
-      meter.count { $0.event = time }
-      session.input.touch(keys, at: screen.time)
+      meter.timing(time) { session.input.touch(keys, at: screen.time) }
     }
     press(.a, at: 1)
     press([.a, .b], at: 2)
@@ -368,6 +363,19 @@ import Testing
     press([.a, .b, .right], at: 3)
     session.pause(.person)
     session.resume()
+    try await screen.play()
+    #expect(meter.count { $0.waiting.isEmpty })
+  }
+
+  @Test @MainActor func aTouchThatIsIgnoredLendsNoLaterKeyItsTime() async throws {
+    let folder = Folder()
+    let session = try GameSession(game: Data(homebrew), files: folder.files)
+    let (meter, screen) = (Meter(), PretendScreen(session))
+    session.loop.meter = meter
+    session.resume()
+    try await screen.play()
+    meter.timing(1) {}
+    session.input.keyboard(.b)
     try await screen.play()
     #expect(meter.count { $0.waiting.isEmpty })
   }

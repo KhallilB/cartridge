@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import type { StudioClient } from "../ipc/client";
+import type { PreviewRecord } from "../outcome/model";
 import { stubStageSize } from "../testing/fakeStage";
 import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
 
@@ -778,6 +779,41 @@ describe("Adjusting a suggestion on the map", () => {
     expect([await chosen(), wide()]).toEqual(["People lower:1", []]);
     await isAt("10,3");
     expect((await box()).value).toBe("99");
+  });
+
+  it("shows and moves the next one once the first has left the map", async () => {
+    await suggestThree(
+      await start(async (name, _params, usual) => {
+        const found = await usual();
+        if (name !== "change_preview") return found;
+        const { records } = found as { records: PreviewRecord[] };
+        const gone = records.map((record) =>
+          record.entity_id === "lower:1" && record.after?.outcome?.place
+            ? {
+                ...record,
+                after: {
+                  ...record.after,
+                  outcome: {
+                    ...record.after.outcome,
+                    place: {
+                      ...record.after.outcome.place,
+                      map: { schema_id: "maps", id: "hold" },
+                    },
+                  },
+                },
+              }
+            : record,
+        );
+        return { ...(found as object), records: gone };
+      }),
+      ["10,3", "2,4"],
+    );
+    await showOnMap(/lower:1 leaves/);
+    expect(await chosen()).toBe("People lower:2");
+    expect(wide()).toEqual(["10,3"]);
+    act(() => canvas().focus());
+    key("ArrowDown");
+    await isAt("10,4", "2,4");
   });
 
   it("puts a held outline back when the review goes on to someone else", async () => {

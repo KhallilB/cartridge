@@ -335,7 +335,7 @@
 .crt-value-row:has(.kb-input, .kb-switch) .crt-value-undo {
   --crt-value-handle: 2px;
 }
-.crt-value-row:not([data-state="default"])
+.crt-value-row:not([data-state="default"], [data-multiline])
   :is(
     .kb-combobox-input,
     .kb-numberfield-input,
@@ -343,7 +343,7 @@
   ) {
   margin-right: var(--crt-value-old);
 }
-.crt-value-row:not([data-state="default"]) .kb-input-control {
+.crt-value-row:not([data-state="default"], [data-multiline]) .kb-input-control {
   padding-right: calc(var(--crt-value-old) + var(--crt-space-1));
 }
 .crt-value-saved {
@@ -490,9 +490,16 @@
   font-size: 12px;
 }
 
-/* Multiline matte-stone rows (Bitset / List): keep stone ink and flow undo below without overlap. */
+/* Multiline matte-stone rows (Bitset / List): keep inner controls on stone with crisp contrast. */
 .crt-value-row[data-multiline] {
+  --crt-value-empty: 100%;
+  --crt-value-clear: 0;
+  --crt-value-depth: none;
+  --crt-value-face: transparent;
   --crt-value-ink: var(--kb-color-fg);
+}
+.crt-value-row[data-multiline][data-state="committed"] .crt-ordered-item {
+  border-color: var(--kb-color-accent-ink);
 }
 .crt-value-row[data-multiline] .crt-value-undo {
   grid-area: auto;

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { Button } from "@kb.ui/react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AdjustmentStore } from "../approvals/adjustments";
 import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
@@ -7,6 +8,7 @@ import type { EntitySchema, RecordRef } from "../ipc/types";
 import type { RecordView } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
+import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import {
   type InspectorNotice,
@@ -37,6 +39,9 @@ export function SelectedRecord({
   client,
   onReload,
   onBeforeCommit,
+  onLeaveCurrent,
+  onJumpedChange,
+  resetToken,
   onNotify,
   onUnsavedChange,
   adjustments,
@@ -52,6 +57,11 @@ export function SelectedRecord({
   readonly client: StudioClient;
   readonly onReload: () => Promise<void>;
   readonly onBeforeCommit: EditGuard["onBeforeCommit"];
+  /** Guards returning from a jumped child record when that child has unsaved edits. */
+  readonly onLeaveCurrent?: (run: () => void) => void;
+  readonly onJumpedChange?: (jumped: boolean) => void;
+  /** Incremented by the host when re-selecting the root record to clear any jump stack. */
+  readonly resetToken?: number;
   readonly onNotify: (notice: InspectorNotice) => void;
   readonly onUnsavedChange: EditGuard["onUnsavedChange"];
   readonly adjustments?: AdjustmentStore;
@@ -63,7 +73,7 @@ export function SelectedRecord({
   readonly title: string | null;
 }) {
   const { id: projectId, head_rev: rev } = ready.project.project;
-  const rootKey = `${projectId}:${schema.id}:${entityId}`;
+  const rootKey = `${projectId}:${schema.id}:${entityId}:${resetToken ?? 0}`;
   const [prevRootKey, setPrevRootKey] = useState(rootKey);
   const [jumpStack, setJumpStack] = useState<readonly ReturnFrame[]>([]);
   const [jumpedTarget, setJumpedTarget] = useState<{
@@ -72,13 +82,17 @@ export function SelectedRecord({
     readonly title: string | null;
   } | null>(null);
   const [restoredDraft, setRestoredDraft] = useState<RestoredDraft | null>(null);
+  const [confirmBack, setConfirmBack] = useState(false);
   const tokenRef = useRef(0);
+  const childDirtyRef = useRef(new Set<string>());
 
   if (prevRootKey !== rootKey) {
     setPrevRootKey(rootKey);
     setJumpStack([]);
     setJumpedTarget(null);
     setRestoredDraft(null);
+    setConfirmBack(false);
+    childDirtyRef.current.clear();
   }
 
   const activeSchema =
@@ -87,11 +101,28 @@ export function SelectedRecord({
   const activeTitle = jumpedTarget ? jumpedTarget.title : title;
   const entityKey = `${projectId}:${activeSchema.id}:${activeEntityId}`;
 
+  const isJumped = jumpedTarget !== null;
+  useEffect(() => {
+    onJumpedChange?.(isJumped);
+    return () => onJumpedChange?.(false);
+  }, [onJumpedChange, isJumped]);
+
   const hasStashedDirty = jumpStack.some((frame) => frame.draft.dirtyFields.size > 0);
   useEffect(() => {
     onUnsavedChange("stashed", hasStashedDirty);
     return () => onUnsavedChange("stashed", false);
   }, [onUnsavedChange, hasStashedDirty]);
+
+  const handleChildUnsaved = useCallback(
+    (part: string, unsaved: boolean, name?: string) => {
+      if (part !== "stashed") {
+        if (unsaved) childDirtyRef.current.add(part);
+        else childDirtyRef.current.delete(part);
+      }
+      onUnsavedChange(part, unsaved, name);
+    },
+    [onUnsavedChange],
+  );
 
   const [load, setLoad] = useState<LoadState>({ status: "loading", entityKey });
   useEffect(() => {
@@ -116,30 +147,15 @@ export function SelectedRecord({
   if (load.status === "ready" && load.entityKey === entityKey && load.rev === rev && names) {
     if (shown?.record !== load || shown.names !== names) setShown({ record: load, names });
   }
-  if (load.status === "error" && load.entityKey === entityKey)
-    return (
-      <SlimAlert tone="danger" title="This record can't be read.">
-        {load.message}
-      </SlimAlert>
-    );
-  if (shown?.record.entityKey !== entityKey) return <p className="wb-empty">Loading…</p>;
 
   const topFrame = jumpStack.at(-1);
-  const handleJumpRecord = (target: RecordRef, frame: ReturnFrame, targetLabel?: string) => {
-    if (!ready.schemas.some((s) => s.id === target.schema_id)) return;
-    setJumpStack((prev) => [...prev, frame]);
-    setJumpedTarget({
-      schemaId: target.schema_id,
-      entityId: target.id,
-      title: targetLabel ?? null,
-    });
-    setRestoredDraft(null);
-  };
-  const handleBack = () => {
+  const popBack = () => {
     const top = jumpStack.at(-1);
     if (!top) return;
     const remaining = jumpStack.slice(0, -1);
     tokenRef.current += 1;
+    setConfirmBack(false);
+    childDirtyRef.current.clear();
     setJumpStack(remaining);
     setJumpedTarget(
       remaining.length === 0 && top.schema_id === schema.id && top.entity_id === entityId
@@ -154,40 +170,126 @@ export function SelectedRecord({
       draft: top.draft,
     });
   };
+  const handleBack = () => {
+    if (!topFrame) return;
+    if (onLeaveCurrent) {
+      onLeaveCurrent(popBack);
+    } else if (childDirtyRef.current.size > 0) {
+      setConfirmBack(true);
+    } else {
+      popBack();
+    }
+  };
+  const handleJumpRecord = (target: RecordRef, frame: ReturnFrame, targetLabel?: string) => {
+    if (target.schema_id === activeSchema.id && target.id === activeEntityId) return;
+    if (!ready.schemas.some((s) => s.id === target.schema_id)) return;
+    setConfirmBack(false);
+    childDirtyRef.current.clear();
+    setJumpStack((prev) => [...prev, frame]);
+    setJumpedTarget({
+      schemaId: target.schema_id,
+      entityId: target.id,
+      title: targetLabel ?? null,
+    });
+    setRestoredDraft(null);
+  };
+
+  const backBar = topFrame ? (
+    <div className="crt-inspector-return">
+      <ActionTooltip
+        label={
+          topFrame.draft.dirtyFields.size > 0
+            ? `Return to ${topFrame.title} and restore unsaved edits`
+            : `Return to ${topFrame.title}`
+        }
+      >
+        <Button type="button" variant="secondary" size="sm" onClick={handleBack}>
+          <span aria-hidden="true">← </span>
+          <span className="crt-one-line">Back to {topFrame.title}</span>
+        </Button>
+      </ActionTooltip>
+    </div>
+  ) : null;
+
+  if (load.status === "error" && load.entityKey === entityKey)
+    return (
+      <div className="crt-inspector">
+        {backBar}
+        <SlimAlert tone="danger" title="This record can't be read.">
+          {load.message}
+        </SlimAlert>
+      </div>
+    );
+  if (shown?.record.entityKey !== entityKey)
+    return (
+      <div className="crt-inspector">
+        {backBar}
+        <p className="wb-empty">Loading…</p>
+      </div>
+    );
 
   return (
-    <SchemaInspector
-      projectId={projectId}
-      rev={shown.record.rev}
-      refreshing={shown.record.rev !== rev}
-      schema={activeSchema}
-      schemas={ready.schemas}
-      record={shown.record.record}
-      limits={shown.record.limits}
-      availability={shown.record.availability}
-      derived={shown.record.derived}
-      outcome={shown.record.outcome}
-      shared={shown.record.shared}
-      names={shown.names}
-      ownNames={shown.record.names}
-      title={listedName ?? activeTitle ?? recordLabel(activeSchema, shown.record.record)}
-      capabilities={ready.project.capabilities}
-      client={client}
-      proposals={ready.proposals}
-      adjustments={adjustments}
-      agentFocus={agentFocus}
-      followAgent={followAgent}
-      canFollow={canFollow}
-      onShowOnMap={onShowOnMap}
-      backTarget={topFrame ? { label: topFrame.title } : null}
-      onBack={topFrame ? handleBack : undefined}
-      restoredDraft={restoredDraft}
-      onJumpRecord={handleJumpRecord}
-      onCommitted={onReload}
-      onBeforeCommit={onBeforeCommit}
-      onReload={onReload}
-      onNotify={onNotify}
-      onUnsavedChange={onUnsavedChange}
-    />
+    <>
+      {confirmBack && (
+        <SlimAlert
+          tone="warning"
+          title="Discard unsaved changes?"
+          actions={
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setConfirmBack(false)}
+              >
+                Keep editing
+              </Button>
+              <Button type="button" variant="secondary" size="sm" onClick={popBack}>
+                Discard
+              </Button>
+            </>
+          }
+        >
+          Going back will drop unsaved changes to this record.
+        </SlimAlert>
+      )}
+      <SchemaInspector
+        projectId={projectId}
+        rev={shown.record.rev}
+        refreshing={shown.record.rev !== rev}
+        schema={activeSchema}
+        schemas={ready.schemas}
+        record={shown.record.record}
+        limits={shown.record.limits}
+        availability={shown.record.availability}
+        derived={shown.record.derived}
+        outcome={shown.record.outcome}
+        shared={shown.record.shared}
+        names={shown.names}
+        ownNames={shown.record.names}
+        title={listedName ?? activeTitle ?? recordLabel(activeSchema, shown.record.record)}
+        capabilities={ready.project.capabilities}
+        client={client}
+        proposals={ready.proposals}
+        adjustments={adjustments}
+        agentFocus={agentFocus}
+        followAgent={followAgent}
+        canFollow={canFollow}
+        onShowOnMap={onShowOnMap}
+        backTarget={
+          topFrame
+            ? { label: topFrame.title, hasUnsaved: topFrame.draft.dirtyFields.size > 0 }
+            : null
+        }
+        onBack={topFrame ? handleBack : undefined}
+        restoredDraft={restoredDraft}
+        onJumpRecord={handleJumpRecord}
+        onCommitted={onReload}
+        onBeforeCommit={onBeforeCommit}
+        onReload={onReload}
+        onNotify={onNotify}
+        onUnsavedChange={handleChildUnsaved}
+      />
+    </>
   );
 }

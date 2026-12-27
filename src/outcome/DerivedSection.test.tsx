@@ -234,4 +234,178 @@ describe("DerivedSection", () => {
     expect(inPanel.getByText("Fierce")).toBeTruthy();
     expect(inPanel.getByText("Worked out from squad title.")).toBeTruthy();
   });
+
+  it("clears stale before.derived when after omits derived and keeps list-only aria-live concise", () => {
+    const schema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      fields: [
+        {
+          name: "custom",
+          label: "Custom loadout",
+          field_type: { kind: "bool" },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: "Loadout" },
+        },
+      ],
+    };
+    const preview: PreviewRecord = {
+      schema_id: "squads",
+      entity_id: "0",
+      before: {
+        record: {
+          schema_id: "squads",
+          id: "0",
+          fields: { custom: { kind: "bool", value: false } },
+        },
+        names: {},
+        limits: {},
+        derived: [
+          {
+            id: "defaults",
+            label: "Default skills",
+            value: "Slash, Guard",
+            reason: "Uses defaults until custom skills are enabled.",
+          },
+        ],
+        outcome: null,
+      },
+      // Rust omits empty derived vec via skip_serializing_if when defaults no longer apply.
+      after: {
+        record: {
+          schema_id: "squads",
+          id: "0",
+          fields: { custom: { kind: "bool", value: true } },
+        },
+        names: {},
+        limits: {},
+        outcome: null,
+      },
+      notes: [],
+      error: null,
+      edits: { custom: { kind: "bool", value: true } },
+    };
+
+    render(
+      <RecordChange
+        schema={schema}
+        preview={preview}
+        failed={null}
+        values={{ custom: { kind: "bool", value: true } }}
+        names={new Map()}
+        errors={{}}
+        source="you"
+        locked={false}
+        saved={false}
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText("Default skills")).toBeNull();
+    expect(screen.queryByText("Slash, Guard")).toBeNull();
+
+    // List-only change (same scalar summary, different items) must not repeat "val to val".
+    cleanup();
+    const sameScalarBefore: readonly DerivedValue[] = [
+      {
+        id: "defaults",
+        label: "Default skills",
+        value: "2 skills",
+        items: [{ text: "Slash" }, { text: "Guard" }],
+        reason: "Uses defaults.",
+      },
+    ];
+    const sameScalarAfter: readonly DerivedValue[] = [
+      {
+        id: "defaults",
+        label: "Default skills",
+        value: "2 skills",
+        items: [{ text: "Slash" }, { text: "Bolt" }],
+        reason: "Uses defaults.",
+      },
+    ];
+    render(<DerivedSection before={sameScalarBefore} after={sameScalarAfter} />);
+    const live = document.querySelector('.crt-derived [aria-live="polite"]')?.textContent ?? "";
+    expect(live).not.toContain("2 skills to 2 skills");
+    expect(live).toContain("Bolt");
+  });
+
+  it("keeps non-listed member derived values visible on only-filtered proposals", () => {
+    const schema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        groups: ["Basics"],
+      },
+      fields: [
+        {
+          name: "title",
+          label: "Title",
+          field_type: { kind: "text", max_len: 16 },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: "Leader" },
+        },
+        {
+          name: "crew_0_lvl",
+          label: "Member 1 level",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 100, readonly: false },
+          display: { ...DISPLAY, short_label: "Level", member: 0, member_group: "Basics" },
+        },
+        {
+          name: "crew_1_lvl",
+          label: "Member 2 level",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 100, readonly: false },
+          display: { ...DISPLAY, short_label: "Level", member: 1, member_group: "Basics" },
+        },
+      ],
+    };
+    const base: Readonly<Record<string, FieldValue>> = {
+      title: { kind: "text", value: "Harbor" },
+      crew_0_lvl: { kind: "u8", value: 10 },
+      crew_1_lvl: { kind: "u8", value: 12 },
+    };
+    const preview: PreviewRecord = {
+      schema_id: "squads",
+      entity_id: "0",
+      before: {
+        record: { schema_id: "squads", id: "0", fields: base },
+        names: {},
+        limits: {},
+        derived: [
+          { id: "m0", label: "Member 1 temper", value: "Calm", member: 0, reason: "From title." },
+          { id: "m1", label: "Member 2 temper", value: "Bold", member: 1, reason: "From title." },
+        ],
+        outcome: null,
+      },
+      after: null,
+      notes: [],
+      error: null,
+      edits: {},
+    };
+
+    render(
+      <RecordChange
+        schema={schema}
+        preview={preview}
+        failed={null}
+        values={base}
+        names={new Map()}
+        errors={{}}
+        source="agent"
+        only={new Set(["title", "crew_0_lvl"])}
+        locked={false}
+        saved={false}
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Member 1 temper")).toBeTruthy();
+    expect(screen.getByText("Member 2 temper")).toBeTruthy();
+  });
 });

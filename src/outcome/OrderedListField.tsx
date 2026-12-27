@@ -199,13 +199,15 @@ export function OrderedListField(p: OrderedListFieldProps) {
 
   const indexFromClientY = (clientY: number): number | null => {
     const list = listRef.current;
-    if (!list) return null;
+    if (!list || list.children.length === 0) return null;
     const children = [...list.children];
+    const firstRect = children[0]?.getBoundingClientRect();
+    if (firstRect && clientY < firstRect.top) return 0;
     for (let i = 0; i < children.length; i++) {
       const rect = children[i]?.getBoundingClientRect();
       if (rect && clientY >= rect.top && clientY <= rect.bottom) return i;
     }
-    return null;
+    return children.length - 1;
   };
 
   const inlineError =
@@ -218,9 +220,21 @@ export function OrderedListField(p: OrderedListFieldProps) {
     const num = numberIn(item);
     if (isNumberKind(itemType.kind) && names && num !== null) {
       const numKind = itemType.kind;
-      const options = names.some((entry) => entry.value === num)
+      const usedElsewhere = spec.unique
+        ? new Set(
+            items.flatMap((other, j) => {
+              if (j === index || isEmpty(other)) return [];
+              const otherNum = numberIn(other);
+              return otherNum === null ? [] : [String(otherNum)];
+            }),
+          )
+        : null;
+      const rawOptions = names.some((entry) => entry.value === num)
         ? baseOptions
         : [{ value: String(num), label: `${num}, Unknown` }, ...baseOptions];
+      const options = usedElsewhere
+        ? rawOptions.map((o) => (usedElsewhere.has(o.value) ? { ...o, disabled: true } : o))
+        : rawOptions;
       return (
         <SearchableList
           label={itemLabel}
@@ -250,11 +264,22 @@ export function OrderedListField(p: OrderedListFieldProps) {
       );
     }
     if (itemType.kind === "enum") {
+      const usedElsewhere = spec.unique
+        ? new Set(
+            items.flatMap((other, j) =>
+              j !== index && !isEmpty(other) && other.kind === "enum" ? [other.value] : [],
+            ),
+          )
+        : null;
       return (
         <Select
           label={itemLabel}
           value={item.kind === "enum" ? item.value : null}
-          options={itemType.variants.map((v) => ({ value: v, label: v }))}
+          options={itemType.variants.map((v) => ({
+            value: v,
+            label: v,
+            ...(usedElsewhere?.has(v) ? { disabled: true } : {}),
+          }))}
           readOnly={isReadOnly}
           disabled={isReadOnly}
           container={document.body}
@@ -314,34 +339,9 @@ export function OrderedListField(p: OrderedListFieldProps) {
               // biome-ignore lint/suspicious/noArrayIndexKey: ordered list slots are identified by position and may repeat values.
               key={index}
               className="crt-ordered-item"
-              draggable={!isReadOnly && items.length > 1}
               data-dragging={dragFrom === index || undefined}
               data-drop-target={dropSide}
               onKeyDownCapture={(e) => onRowKeyDownCapture(index, e)}
-              onDragStart={(e) => {
-                if (isReadOnly || items.length < 2) return;
-                if (e.target instanceof HTMLInputElement) {
-                  e.preventDefault();
-                  return;
-                }
-                setDragFrom(index);
-                e.dataTransfer?.setData("text/plain", String(index));
-              }}
-              onDragOver={(e) => {
-                if (dragFrom === null || isReadOnly) return;
-                e.preventDefault();
-                if (dragOver !== index) setDragOver(index);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                if (dragFrom !== null) reorder(dragFrom, index);
-                setDragFrom(null);
-                setDragOver(null);
-              }}
-              onDragEnd={() => {
-                setDragFrom(null);
-                setDragOver(null);
-              }}
             >
               <span className="crt-ordered-place crt-voice-counts">{index + 1}.</span>
               {!isReadOnly && items.length > 1 && (
@@ -351,6 +351,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
                     className="crt-ordered-handle"
                     aria-label={`Drag item ${index + 1} to reorder`}
                     onPointerDown={(e) => {
+                      if (e.button !== 0) return;
                       pointerDragRef.current = index;
                       setDragFrom(index);
                       setDragOver(index);

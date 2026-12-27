@@ -128,15 +128,18 @@ describe("OrderedListField", () => {
       within(afterAlt[1] as HTMLElement).getByRole<HTMLInputElement>("combobox").value,
     ).toContain("Bolt");
 
-    // Drag reorder: drag row 3 (index 2) onto row 1 (index 0).
+    // Pointer drag reorder via handle: drag row 3 (index 2) onto row 1 (index 0).
     const dragRows = screen.getAllByRole("listitem");
+    dragRows.forEach((row, i) => {
+      row.getBoundingClientRect = () => new DOMRect(0, i * 40, 300, 40);
+    });
     const draggedName = within(dragRows[2] as HTMLElement).getByRole<HTMLInputElement>(
       "combobox",
     ).value;
-    fireEvent.dragStart(dragRows[2] as HTMLElement);
-    fireEvent.dragOver(dragRows[0] as HTMLElement);
-    fireEvent.drop(dragRows[0] as HTMLElement);
-    fireEvent.dragEnd(dragRows[2] as HTMLElement);
+    const handle2 = screen.getByRole("button", { name: "Drag item 3 to reorder" });
+    fireEvent.pointerDown(handle2, { pointerId: 1, button: 0, clientY: 95 });
+    fireEvent.pointerMove(handle2, { pointerId: 1, clientY: 15 });
+    fireEvent.pointerUp(handle2, { pointerId: 1, clientY: 15 });
 
     const afterDrag = screen.getAllByRole("listitem");
     expect(within(afterDrag[0] as HTMLElement).getByRole<HTMLInputElement>("combobox").value).toBe(
@@ -307,5 +310,54 @@ describe("OrderedListField", () => {
     expect(
       within(reordered[2] as HTMLElement).getByRole<HTMLInputElement>("combobox").value,
     ).toContain("Slash");
+
+    // Uses pointer capture without competing HTML5 draggable="true" on <li>, and ignores right-click.
+    expect(reordered[0]?.getAttribute("draggable")).toBeNull();
+    const handle0Again = screen.getByRole("button", { name: "Drag item 1 to reorder" });
+    fireEvent.pointerDown(handle0Again, { pointerId: 2, button: 2, clientY: 15 });
+    fireEvent.pointerMove(handle0Again, { pointerId: 2, clientY: 95 });
+    fireEvent.pointerUp(handle0Again, { pointerId: 2, clientY: 95 });
+    expect(
+      within(screen.getAllByRole("listitem")[0] as HTMLElement).getByRole<HTMLInputElement>(
+        "combobox",
+      ).value,
+    ).toContain("Guard");
+  });
+
+  it("disables already-chosen options in SearchableList when unique is true", async () => {
+    const uniqueField: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      field_type: {
+        kind: "list",
+        item_type: { kind: "u16" },
+        item_constraints: { min: 1, max: 350, readonly: false },
+        min_len: 1,
+        max_len: 4,
+        empty_value: { kind: "u16", value: 0 },
+        gapless: true,
+        unique: true,
+      },
+    };
+    render(
+      <OrderedListField
+        field={uniqueField}
+        value={listVal(1, 3)}
+        names={SKILLS}
+        readOnly={false}
+        onChange={vi.fn()}
+      />,
+    );
+
+    const rows = screen.getAllByRole("listitem");
+    const row0Combo = within(rows[0] as HTMLElement).getByRole<HTMLInputElement>("combobox");
+    fireEvent.click(
+      within(rows[0] as HTMLElement).getByRole("button", { name: /Toggle Skills 1 options/ }),
+    );
+    const boltOption = await screen.findByRole("option", { name: /Bolt/ });
+    expect(boltOption.getAttribute("aria-disabled")).toBe("true");
+    // Own current option remains enabled.
+    const slashOption = await screen.findByRole("option", { name: /Slash/ });
+    expect(slashOption.getAttribute("aria-disabled")).not.toBe("true");
+    expect(row0Combo.value).toContain("Slash");
   });
 });

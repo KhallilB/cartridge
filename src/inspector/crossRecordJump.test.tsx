@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { EntitySchema, FieldDisplay } from "../ipc/types";
 import type { ConnectionState } from "../state/studioStore";
+import { DiscardEditsDialog } from "./DiscardEditsDialog";
 import { SelectedRecord } from "./SelectedRecord";
+import { useUnsavedEdits } from "./useUnsavedEdits";
 
 const BASE_DISPLAY: FieldDisplay = {
   short_label: null,
@@ -69,6 +72,13 @@ const ROLES_SCHEMA: EntitySchema = {
       constraints: { min: 0, max: 255, readonly: false },
       display: BASE_DISPLAY,
     },
+    {
+      name: "signature",
+      label: "Signature skill",
+      field_type: { kind: "u16" },
+      constraints: { min: 1, max: 50, readonly: false },
+      display: { ...BASE_DISPLAY, names: "skills", link_schema: "skills" },
+    },
   ],
 };
 
@@ -118,7 +128,9 @@ const readyAt = (head_rev = 1): Ready => ({
   resyncing: false,
 });
 
-function makeClient(): StudioClient {
+function makeClient(opts?: {
+  readonly failTarget?: { readonly schema_id: string; readonly entity_id: string };
+}): StudioClient {
   return {
     mode: "tauri",
     listCommands: async () => [],
@@ -127,6 +139,12 @@ function makeClient(): StudioClient {
       const { project_id, rev, schema_id, entity_id, list } = params as Record<string, unknown>;
       if (command === "change_preview" || command === "entity_search") {
         throw { code: "UNKNOWN_COMMAND", message: "unused" };
+      }
+      if (command === "entity_propose") {
+        return { id: "prop-1" };
+      }
+      if (command === "changes_commit") {
+        return { rev: Number(rev ?? 1) + 1 };
       }
       if (command === "entity_names") {
         const names =
@@ -142,6 +160,13 @@ function makeClient(): StudioClient {
         return { project_id, rev, list, names };
       }
       if (command === "entity_get") {
+        if (
+          opts?.failTarget &&
+          opts.failTarget.schema_id === schema_id &&
+          opts.failTarget.entity_id === String(entity_id)
+        ) {
+          throw { code: "NOT_FOUND", message: "Target record unavailable" };
+        }
         if (schema_id === "squads") {
           return {
             project_id,
@@ -192,9 +217,10 @@ function makeClient(): StudioClient {
               fields: {
                 name: { kind: "text", value: isNav ? "Navigator" : "Helmsman" },
                 power: { kind: "u8", value: isNav ? 65 : 80 },
+                signature: { kind: "u16", value: isNav ? 2 : 1 },
               },
             },
-            names: {},
+            names: { signature: isNav ? "Bolt" : "Slash" },
             limits: {},
           };
         }
@@ -403,5 +429,222 @@ describe("Cross-record jump with return stack", () => {
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Title" }).value).toBe(
       "Harbor Crew",
     );
+  });
+
+  it("supports multi-hop return stacks and guards child edits on Back without false save warnings", async () => {
+    const client = makeClient();
+    function Harness() {
+      const [rev, setRev] = useState(1);
+      const focusRef = useRef<HTMLDivElement>(null);
+      const { guards, question } = useUnsavedEdits(() => []);
+      return (
+        <div ref={focusRef} tabIndex={-1}>
+          <SelectedRecord
+            ready={readyAt(rev)}
+            schema={SQUADS_SCHEMA}
+            entityId="0"
+            client={client}
+            onReload={async () => setRev((r) => r + 1)}
+            onBeforeCommit={guards.record.onBeforeCommit}
+            onLeaveCurrent={guards.leaveCurrentRecord}
+            onNotify={() => {}}
+            onUnsavedChange={guards.record.onUnsavedChange}
+            agentFocus={null}
+            followAgent={false}
+            title="Harbor Crew"
+          />
+          <DiscardEditsDialog {...question} discardFocusRef={focusRef} />
+        </div>
+      );
+    }
+
+    render(<Harness />);
+    await settle();
+
+    // Edit A (Squads 0), jump A -> B (Roles 1), edit B, jump B -> C (Skills 1).
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), {
+      target: { value: "Alpha Crew" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Open Helmsman" }));
+    await settle();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Role name" }), {
+      target: { value: "First Mate" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Open Slash" }));
+    await settle();
+
+    // Edit C (Skills 1) and click Back: must ask before discarding C's unsaved edits!
+    fireEvent.change(screen.getByRole("textbox", { name: "Skill name" }), {
+      target: { value: "Rending Slash" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Back to Helmsman/ }));
+    expect(screen.getByRole("dialog", { name: "Discard unsaved edits?" })).toBeTruthy();
+
+    // Keep editing preserves C and keeps the return stack untouched.
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Skill name" }).value).toBe(
+      "Rending Slash",
+    );
+
+    // Saving C does NOT falsely prompt about stashed parent edits on A/B!
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Now C is clean: Back returns directly to B with B's unsaved edit ("First Mate") intact.
+    fireEvent.click(screen.getByRole("button", { name: /Back to Helmsman/ }));
+    await settle();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Role name" }).value).toBe(
+      "First Mate",
+    );
+
+    // B still has unsaved edits: clicking Back to A asks before discarding B's edits, and Discard restores A!
+    fireEvent.click(screen.getByRole("button", { name: /Back to Harbor Crew/ }));
+    expect(screen.getByRole("dialog", { name: "Discard unsaved edits?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Discard edits" }));
+    await settle();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Title" }).value).toBe(
+      "Alpha Crew",
+    );
+  });
+
+  it("keeps Back rendered when a jumped target fails to load, and clears stack on sidebar selection", async () => {
+    const client = makeClient({ failTarget: { schema_id: "roles", entity_id: "1" } });
+    const { rerender } = render(
+      <SelectedRecord
+        ready={readyAt(1)}
+        schema={SQUADS_SCHEMA}
+        entityId="0"
+        client={client}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Harbor Crew"
+      />,
+    );
+    await settle();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), {
+      target: { value: "Rescued Crew" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Open Helmsman" }));
+    await settle();
+
+    // Target failed to read, yet Back button is still present and recovers parent edits.
+    expect(screen.getByText("Target record unavailable")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Back to Harbor Crew/ }));
+    await settle();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Title" }).value).toBe(
+      "Rescued Crew",
+    );
+
+    // Jump again, then select another record in the sidebar: return stack clears cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "Open Helmsman" }));
+    await settle();
+    rerender(
+      <SelectedRecord
+        ready={readyAt(1)}
+        schema={SKILLS_SCHEMA}
+        entityId="1"
+        client={client}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Slash"
+      />,
+    );
+    await settle();
+    expect(screen.queryByRole("button", { name: /Back to/ })).toBeNull();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Skill name" }).value).toBe(
+      "Slash",
+    );
+  });
+
+  it("uses a plain Back tooltip when parent has no unsaved edits and ignores self-jumps", async () => {
+    const selfSchema: EntitySchema = {
+      id: "nodes",
+      label: "Nodes",
+      fields: [
+        {
+          name: "name",
+          label: "Node name",
+          field_type: { kind: "text", max_len: 16 },
+          constraints: { min: null, max: null, readonly: false },
+          display: BASE_DISPLAY,
+        },
+        {
+          name: "next",
+          label: "Next node",
+          field_type: { kind: "u16" },
+          constraints: { min: 0, max: 10, readonly: false },
+          display: { ...BASE_DISPLAY, link_schema: "nodes" },
+        },
+      ],
+    };
+    const selfClient: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (command, params) => {
+        const { project_id, rev, entity_id } = params as Record<string, unknown>;
+        if (command === "change_preview" || command === "entity_search") {
+          throw { code: "UNKNOWN_COMMAND", message: "unused" };
+        }
+        const isFirst = String(entity_id) === "0";
+        return {
+          project_id,
+          rev,
+          record: {
+            schema_id: "nodes",
+            id: String(entity_id),
+            fields: {
+              name: { kind: "text", value: isFirst ? "Origin" : "Peer" },
+              next: { kind: "u16", value: isFirst ? 1 : 1 },
+            },
+          },
+          names: {},
+          limits: {},
+        };
+      },
+    };
+
+    render(
+      <SelectedRecord
+        ready={{ ...readyAt(1), schemas: [selfSchema] }}
+        schema={selfSchema}
+        entityId="0"
+        client={selfClient}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Origin"
+      />,
+    );
+    await settle();
+
+    // Jump from clean Origin (0) -> Peer (1): tooltip must not claim unsaved edits exist.
+    fireEvent.click(screen.getByRole("button", { name: "Open 1" }));
+    await settle();
+    const backBtn = screen.getByRole("button", { name: /Back to Origin/ });
+    act(() => backBtn.focus());
+    await settle();
+    expect(screen.getByText("Return to Origin")).toBeTruthy();
+    expect(screen.queryByText(/restore unsaved edits/)).toBeNull();
+
+    // Clicking Peer (1)'s self-link (next = 1) does not push a self-referential "Back to Peer" frame.
+    fireEvent.click(screen.getByRole("button", { name: "Open 1" }));
+    await settle();
+    expect(screen.getByRole("button", { name: /Back to Origin/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Back to Peer/ })).toBeNull();
   });
 });

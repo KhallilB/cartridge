@@ -92,7 +92,7 @@ export interface SchemaInspectorProps {
   /** Missing where the game's maps can't be shown. */
   readonly onShowOnMap?: ((mapId: string, record: RecordRef) => void) | undefined;
   /** Shown when jumped here from another record; restores the caller's unsaved edits. */
-  readonly backTarget?: { readonly label: string } | null;
+  readonly backTarget?: { readonly label: string; readonly hasUnsaved?: boolean } | null;
   readonly onBack?: () => void;
   readonly restoredDraft?: RestoredDraft | null;
   readonly onJumpRecord?: (target: RecordRef, frame: ReturnFrame, targetLabel?: string) => void;
@@ -337,7 +337,13 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     >
       {p.backTarget && p.onBack && (
         <div className="crt-inspector-return">
-          <ActionTooltip label={`Return to ${p.backTarget.label} and restore unsaved edits`}>
+          <ActionTooltip
+            label={
+              p.backTarget.hasUnsaved
+                ? `Return to ${p.backTarget.label} and restore unsaved edits`
+                : `Return to ${p.backTarget.label}`
+            }
+          >
             <Button type="button" variant="secondary" size="sm" onClick={p.onBack}>
               <span aria-hidden="true">← </span>
               <span className="crt-one-line">Back to {p.backTarget.label}</span>

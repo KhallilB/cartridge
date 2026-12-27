@@ -50,11 +50,17 @@ export function DerivedSection({
 
   const liveSummary = rows
     .filter((r) => r.changed)
-    .map(({ entry, prev }) =>
-      prev
-        ? `Updated ${entry.label}: ${prev.value} to ${entry.value}`
-        : `Added ${entry.label}: ${entry.value}`,
-    )
+    .map(({ entry, prev, valueChanged }) => {
+      if (!prev) return `Added ${entry.label}: ${entry.value}`;
+      if (valueChanged) return `Updated ${entry.label}: ${prev.value} to ${entry.value}`;
+      const prevKeys = new Set((prev.items ?? []).map(itemKey));
+      const added = (entry.items ?? [])
+        .filter((item) => !prevKeys.has(itemKey(item)))
+        .map((item) => item.text);
+      return added.length > 0
+        ? `Updated ${entry.label}: ${added.join(", ")}`
+        : `Updated ${entry.label}`;
+    })
     .join(". ");
 
   const renderOrigin = (origin: ValueOrigin) => {

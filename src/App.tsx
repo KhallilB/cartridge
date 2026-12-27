@@ -282,14 +282,24 @@ export function App({
     openTool(agentPane.tool);
   }, [agentPane, agentWants, isPointed, isOnMap, heldMap, wide, openTool, canFollow]);
 
+  const isJumpedRef = useRef(false);
+  const [jumpReset, setJumpReset] = useState(0);
+  const handleJumpedChange = useCallback((jumped: boolean) => {
+    isJumpedRef.current = jumped;
+  }, []);
+
   const openEntity = useCallback(
     (selection: EntitySelection, onShow?: () => void) => {
       const show = () => {
         store.selectEntity(selection);
+        if (isJumpedRef.current) setJumpReset((n) => n + 1);
         openTool("entities", { focus: true, onShow });
       };
       const { selection: now } = store.getSnapshot();
-      const same = now?.schemaId === selection.schemaId && now.entityId === selection.entityId;
+      const same =
+        now?.schemaId === selection.schemaId &&
+        now.entityId === selection.entityId &&
+        !isJumpedRef.current;
       if (same) show();
       else edits.openRecord(show);
     },
@@ -475,6 +485,9 @@ export function App({
         client={client}
         onReload={() => store.refresh()}
         {...edits.record}
+        onLeaveCurrent={edits.leaveCurrentRecord}
+        onJumpedChange={handleJumpedChange}
+        resetToken={jumpReset}
         adjustments={adjustments}
         onNotify={notify}
         agentFocus={state.agentFocus}

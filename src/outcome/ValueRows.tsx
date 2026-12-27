@@ -172,7 +172,8 @@ export function ValueRows(p: ValueRowsProps) {
   const availability = p.availability ?? NO_AVAILABILITY;
   const beforeDerived = p.beforeDerived ?? p.derived ?? NO_DERIVED;
   const afterDerived = p.afterDerived ?? null;
-  const derived = afterDerived ?? beforeDerived;
+  const accordionDerived =
+    afterDerived !== null ? [...beforeDerived, ...afterDerived] : beforeDerived;
   const present = p.schema.fields.filter(
     (f) => Object.hasOwn(p.values, f.name) || Object.hasOwn(availability, f.name),
   );
@@ -181,7 +182,7 @@ export function ValueRows(p: ValueRowsProps) {
     p.schema.members,
     memberSlots,
     availability,
-    derived,
+    accordionDerived,
   );
   const groups = groupFields(p, present, availability, useAccordion);
   const namesOf = (field: FieldDescriptor) => namesFor(field, p.names, p.named ?? []);
@@ -264,15 +265,11 @@ export function ValueRows(p: ValueRowsProps) {
       ? groups.findIndex((g) => g.title === memberSectionHeading)
       : -1;
 
-  const topBeforeDerived = useAccordion
-    ? beforeDerived.filter((d) => (d.member ?? null) === null)
-    : beforeDerived;
-  const topAfterDerived =
-    afterDerived !== null
-      ? useAccordion
-        ? afterDerived.filter((d) => (d.member ?? null) === null)
-        : afterDerived
-      : null;
+  const renderedSlots = useAccordion ? new Set(memberSlots.map((s) => s.slot)) : null;
+  const isTopDerived = (d: DerivedValue) =>
+    renderedSlots === null || d.member == null || !renderedSlots.has(d.member);
+  const topBeforeDerived = beforeDerived.filter(isTopDerived);
+  const topAfterDerived = afterDerived !== null ? afterDerived.filter(isTopDerived) : null;
 
   const accordionNode =
     useAccordion && p.schema.members ? (

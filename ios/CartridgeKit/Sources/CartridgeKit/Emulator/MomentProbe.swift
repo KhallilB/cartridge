@@ -1,8 +1,8 @@
 import CryptoKit
 import Foundation
 
-// moment-probe needs this on a Mac in every build. A released app doesn't.
-#if DEBUG || METER || os(macOS)
+// moment-probe needs this on a Mac and in the simulator, even in a release build. An app on a phone doesn't.
+#if DEBUG || METER || os(macOS) || targetEnvironment(simulator)
   /// Plays made-up games and moments the same way as src-tauri/examples/moment_probe.rs, so the two can be compared.
   public enum MomentProbe {
     /// 1 January 2026, so the game's clock is the same in every run.

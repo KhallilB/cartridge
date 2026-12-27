@@ -74,5 +74,6 @@ import Testing
         == ["One.", "Two.", nil, nil])
     #expect(said({ ($0.pause, $0.messages) = (.person, ["One.", "Two."]) }) == ["Paused. One. Two."])
     #expect(said({ $0.messages = ["One."] }, { $0.messages = [] }, { $0.messages = ["One."] }) == ["One.", nil, "One."])
+    #expect(said({ $0.messages = [] }, { $0.hidden = ["Hidden."] }) == [nil, nil])
   }
 }

@@ -612,10 +612,17 @@ fn fill_member_defaults(
     new_buf: &mut [u8],
 ) -> Result<(), AdapterError> {
     let has_new_slots = order.contains(&NEW_SLOT_SENTINEL);
-    let needs_upgrade_moves = newly_enabled
-        .iter()
-        .any(|u| u.default_fill == UpgradeDefaultFill::DefaultMoves);
-    if !has_new_slots && !needs_upgrade_moves {
+    let needs_upgrade_fill = newly_enabled.iter().any(|u| {
+        u.default_fill == UpgradeDefaultFill::DefaultMoves
+            || u.enables.iter().any(|name| {
+                members.fields.iter().any(|mf| {
+                    mf.name == *name
+                        && mf.kind == ProfileFieldKind::List
+                        && mf.empty_value.is_some_and(|e| e != 0)
+                })
+            })
+    });
+    if !has_new_slots && !needs_upgrade_fill {
         return Ok(());
     }
     let learnsets = table.derived.as_ref().and_then(|derived| {
@@ -641,7 +648,7 @@ fn fill_member_defaults(
 
     for (slot_idx, &src_slot) in order.iter().enumerate() {
         let is_new = src_slot == NEW_SLOT_SENTINEL;
-        if !is_new && !needs_upgrade_moves {
+        if !is_new && !needs_upgrade_fill {
             continue;
         }
         let entry_start =

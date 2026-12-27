@@ -43,7 +43,8 @@ final class GameLoop: Sendable {
   init(core: sending GameCore) {
     let ring = SoundRing(frames: SoundMaker.ringSize)
     sound = ring
-    core.withPixels(pictures.put)
+    let pictures = self.pictures
+    core.withPixels { pictures.put($0, frame: 0) }
     machine = Mutex(Machine(core: core, sound: SoundMaker(ring: ring)))
     let thread = Thread { [self] in run() }
     thread.name = "Game"
@@ -132,7 +133,8 @@ final class GameLoop: Sendable {
       machine.core.run(keys: keys)
       machine.sound.take(from: machine.core, isHeard: speed == 1, gameRate: machine.pacer.gameRate)
     }
-    machine.core.withPixels(pictures.put)
+    let frame = UInt64(framesPlayed + due)
+    machine.core.withPixels { pictures.put($0, frame: frame) }
     machine.framesSinceLook += due
     if machine.framesSinceLook >= Self.framesBetweenLooks {
       machine.framesSinceLook = 0

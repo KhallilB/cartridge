@@ -154,8 +154,9 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
       if !isOn { tellThreads() }
       return
     }
-    session.withNewestPicture { picture in
+    session.withNewestPicture { picture, frame in
       guard let commands = renderer.draw(picture, on: update.drawable.texture) else { return }
+      let shownFrame = Int(frame)
       #if DEBUG || METER
         if let meter = Meter.shared {
           commands.addCompletedHandler { done in
@@ -163,18 +164,18 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
           }
           #if targetEnvironment(simulator)
             // It can't say when a picture came on, so this is when it should.
-            meter.count { $0.shown(now.frames, at: update.targetPresentationTimestamp) }
+            meter.count { $0.shown(shownFrame, at: update.targetPresentationTimestamp) }
           #else
             update.drawable.addPresentedHandler { shown in
-              meter.count { $0.shown(now.frames, at: shown.presentedTime) }
+              meter.count { $0.shown(shownFrame, at: shown.presentedTime) }
             }
           #endif
-          meter.count { $0.handed(now.frames, at: CACurrentMediaTime()) }
+          meter.count { $0.handed(shownFrame, at: CACurrentMediaTime()) }
         }
       #endif
       commands.present(update.drawable)
       commands.commit()
-      drawn = now
+      drawn = (frames: shownFrame, width: now.width)
       watch.withLock { $0.refreshed(drew: true) }
       #if DEBUG
         findDot(in: picture)

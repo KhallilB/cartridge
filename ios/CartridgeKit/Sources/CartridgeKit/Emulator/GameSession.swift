@@ -73,7 +73,7 @@ public enum PauseReason: Equatable, Sendable {
     sound = loop.sound
     // Nothing draws yet, so this may use the drawing thread's box.
     var pixels = Data()
-    if kept.moment != nil { loop.pictures.withNewest { pixels = Data($0) } }
+    if kept.moment != nil { loop.pictures.withNewest { picture, _ in pixels = Data(picture) } }
     window = WindowPicture(width: 240, height: 160, pixels: pixels)
     if kept.saveSetAside || undismissed.contains(.saveSetAside) { notices.append(.saveSetAside) }
     if kept.momentSetAside || undismissed.contains(.momentSetAside) { notices.append(.momentSetAside) }
@@ -198,6 +198,11 @@ public enum PauseReason: Equatable, Sendable {
 
   /// The newest finished picture: 240 × 160 pixels of red, green, blue and 255. Only from the drawing thread.
   public nonisolated func withNewestPicture(_ body: (UnsafeRawBufferPointer) -> Void) {
+    loop.pictures.withNewest { picture, _ in body(picture) }
+  }
+
+  /// The newest finished picture with the frame number it came from. Only from the drawing thread.
+  public nonisolated func withNewestPicture(_ body: (UnsafeRawBufferPointer, UInt64) -> Void) {
     loop.pictures.withNewest(body)
   }
 }

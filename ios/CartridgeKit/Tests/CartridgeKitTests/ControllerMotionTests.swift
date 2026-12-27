@@ -105,13 +105,13 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(abs(released[0].from - 0.48727) < 1e-4)
   }
 
-  /// Light runs 6.5 units a second and fades for half a second. Sideways its longest way is twice as long.
-  @Test(arguments: [(Screen.approved, 2.86), (.approvedSideways, 5.86)])
+  /// Light runs 6.5 units a second, as far as in the mock-up, and has faded to 3% after .3 s.
+  @Test(arguments: [(Screen.approved, 3.21), (.approvedSideways, 6.67)])
   func lightIsDrawnUntilItHasReachedTheDockAndFaded(screen: Screen, furthest: Double) {
     var film = Film(motion: ControllerMotion(scene: screen.layout().scene))
     film.motion.hold(.a, roundKey: false)
     let seconds = Double(film.posesUntilStill().count) / 120
-    #expect(abs(seconds - furthest / 6.5 - 0.5) < 0.02, "\(seconds)")
+    #expect(abs(seconds - furthest / 6.5 - 0.3) < 0.02, "\(seconds)")
   }
 
   /// The first picture after a rest can come late.
@@ -120,7 +120,7 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     film.motion.hold(.a, roundKey: false)
     let isMoving = film.motion.advance(5, reduced: false)
     #expect(isMoving && film.motion.pose.pulses[0].map(\.age) == [0.1])
-    #expect(film.posesUntilStill().count > 90, "the light still runs its way")
+    #expect(film.posesUntilStill().count > 75, "the light still runs its way")
   }
 
   @Test func aSixthPressDropsTheOldestLight() {

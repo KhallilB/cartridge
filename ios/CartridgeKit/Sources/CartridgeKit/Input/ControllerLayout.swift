@@ -34,6 +34,8 @@ public struct ControllerLayout: Equatable, Sendable {
   /// A, B, Select, Start, R and L.
   public let keys: [KeyArea]
   public let roundKey: CGRect
+  /// What the controller's body covers.
+  public let body: CGRect
   /// The part of the screen the controller is drawn in.
   public let sceneFrame: CGRect
   public let scene: ControllerScene
@@ -59,6 +61,7 @@ public struct ControllerLayout: Equatable, Sendable {
     dpad = places.dpad
     keys = places.keys
     roundKey = places.roundKey.touch
+    body = places.body
     sceneFrame = places.sceneFrame
     scene = places.scene()
 
@@ -110,11 +113,20 @@ private struct Places {
   var roundKey = KeyArea(key: [], drawn: .zero, touch: .zero)
   var body = CGRect.zero
   var sceneFrame = CGRect.zero
+  /// Where the trace of each of the ten keys leaves it, beside the keys above it.
+  var traceStarts: [CGFloat] = []
+  /// How far below the cartridge the first trace runs and how far apart they are, in the dock's own size.
+  var traceRuns: (first: CGFloat, step: CGFloat) = (0, 0)
+  /// How far the body's top is level each way from its middle.
+  var level: CGFloat = 0
+  var isUpright = true
   /// This screen's size against the approved one.
   var unit: CGFloat = 1
 
   init(upright size: CGSize, safeArea: Insets, scale: CGFloat, lift: CGFloat) {
     unit = size.width / 393
+    traceRuns = (39.75, 3.25)
+    level = 56 * unit
     game = CGRect(x: 0, y: safeArea.top, width: size.width, height: size.width / 1.5)
     let edge = 14 * unit
     let lowTouch = CGSize(width: 60 * unit, height: max(44, 44 * unit))
@@ -163,6 +175,11 @@ private struct Places {
       Self.area(.r, CGPoint(x: size.width - 74 * unit, y: shoulder), shoulderSize, shoulderTouch),
       Self.area(.l, CGPoint(x: 74 * unit, y: shoulder), shoulderSize, shoulderTouch),
     ]
+    let (pad, out) = (dpad.centre.x, half * 0.67)
+    traceStarts = [
+      a.x + 6 * unit, b.x, middle - 31 * unit, middle + 31 * unit, pad + out, pad - out - 5 * unit, pad - 4 * unit,
+      pad + 9 * unit, (a.x + b.x) / 2 + 4 * unit, pad - out * 0.42,
+    ]
     let round = max(44, 52 * row)
     roundKey = Self.area(
       [], CGPoint(x: middle, y: top + 70.2 * row), CGSize(width: 42 * row, height: 38.7 * row),
@@ -172,10 +189,14 @@ private struct Places {
 
   init(sideways size: CGSize, scale: CGFloat, lift: CGFloat) {
     unit = size.height / 393
+    isUpright = false
+    traceRuns = (42.43, 5.486)
     let thumb = unit * scale
     let side = 138 * max(thumb, unit)
     let width = min((size.height - 9 * unit) * 1.5, size.width - 2 * side)
     game = CGRect(centre: CGPoint(x: size.width / 2, y: size.height / 2), size: CGSize(width: width, height: width / 1.5))
+    // The game hides where it starts to fall.
+    level = width / 2 + 10 * unit
     dock = CGPoint(x: 80 * unit, y: 126 * unit)
     dockScale = 0.4375 * unit
     body = CGRect(origin: .zero, size: size).insetBy(dx: 6 * unit, dy: 6 * unit)
@@ -201,6 +222,11 @@ private struct Places {
       Self.area(.r, CGPoint(x: size.width - 68 * unit, y: 44.6 * unit), shoulder, shoulderTouch),
       Self.area(.l, CGPoint(x: 68 * unit, y: 44.6 * unit), shoulder, shoulderTouch),
     ]
+    let pad = dpad.centre.x
+    traceStarts = [
+      a.x, b.x, 102 * unit, size.width - 97 * unit, pad + half * 0.67 + 5 * unit, 30 * unit, pad - 5 * unit,
+      pad + 9 * unit, size.width - 19 * unit, 19 * unit,
+    ]
     let round = max(44, 54 * unit)
     roundKey = Self.area(
       [], CGPoint(x: size.width - 68 * unit, y: 116.7 * unit), CGSize(width: 40 * unit, height: 36.8 * unit),
@@ -220,13 +246,13 @@ private struct Places {
 
   /// The same places in the renderer's units.
   func scene() -> ControllerScene {
-    let points = 150 * unit
+    let points = 131 * min(max(unit, 0.9), 1.1)
     let halfWidth = Float(sceneFrame.width / points / 2)
-    func place(_ point: CGPoint) -> SIMD2<Float> {
-      ControllerScene.onKeys(point, in: sceneFrame, halfWidth: halfWidth)
+    func place(_ point: CGPoint, height: Float = ControllerScene.keyTop) -> SIMD2<Float> {
+      ControllerScene.onTable(point, height: height, in: sceneFrame, halfWidth: halfWidth)
     }
     // The table leans away, so what is drawn is lower than it is long.
-    let flat = CGFloat(cos(ControllerScene.tilt))
+    let (flat, drawnKeys) = (Self.flat, self.drawnKeys)
     func half(_ size: CGSize) -> SIMD2<Float> {
       SIMD2(Float(size.width / points / 2), Float(size.height / flat / points / 2))
     }
@@ -236,40 +262,61 @@ private struct Places {
         key: area.key, centre: place(area.drawn.centre), half: half, angle: angle,
         corner: min(half.x, half.y) * Float(corner))
     }
-    func arrowKey(_ key: KeySet, _ x: CGFloat, _ y: CGFloat) -> ControllerScene.Key {
+    func arrowKey(_ key: KeySet, _ index: Int) -> ControllerScene.Key {
       let half = Float(arrow.side / points / 2)
-      let centre = CGPoint(x: dpad.centre.x + x * arrow.out, y: dpad.centre.y + y * arrow.out * flat)
-      return .init(key: key, centre: place(centre), half: SIMD2(half, half), angle: 0, corner: half * 0.42)
+      return .init(
+        key: key, centre: place(drawnKeys[index].centre), half: SIMD2(half, half), angle: 0, corner: half * 0.42)
     }
 
     let lean = Float(10 * Double.pi / 180)
     let drawn = [
       key(keys[0], corner: 0.5), key(keys[1], corner: 0.5), key(keys[2], corner: 0.96),
-      key(keys[3], corner: 0.96), arrowKey(.right, 1, 0), arrowKey(.left, -1, 0), arrowKey(.up, 0, -1),
-      arrowKey(.down, 0, 1), key(keys[4], corner: 0.68, angle: -lean), key(keys[5], corner: 0.68, angle: lean),
-      key(roundKey, corner: 0.98),
+      key(keys[3], corner: 0.96), arrowKey(.right, 4), arrowKey(.left, 5), arrowKey(.up, 6), arrowKey(.down, 7),
+      key(keys[4], corner: 0.68, angle: -lean), key(keys[5], corner: 0.68, angle: lean), key(roundKey, corner: 0.98),
     ]
 
-    // Where each key's trace comes in the dock, from the left.
-    let ranks: [CGFloat] = [9, 7, 5, 6, 4, 0, 2, 3, 8, 1]
-    let traces = ranks.map { rank in
-      let lane =
-        isLeft(rank) ? dock.x - (31 + 8 * (5 - rank)) * laneScale : dock.x + (31 + 8 * (rank - 6)) * laneScale
-      let pin = dock.x + (rank - 4.5) * 12.9 * dockScale
-      // Inner traces turn first, so none cross.
-      let step = isLeft(rank) ? rank : 9 - rank
-      let run = place(CGPoint(x: lane, y: dock.y + 51 * dockScale + 2.5 * unit * step))
-      return ControllerScene.Trace(lane: run.x, run: run.y, pin: place(CGPoint(x: pin, y: dock.y)).x)
+    // Upright the traces are in the table. Sideways the dock stands on the body, and they are in that.
+    let inside: Float = isUpright ? 0 : 0.055
+    func onTrace(_ x: CGFloat, _ y: CGFloat) -> SIMD2<Float> {
+      let point = place(CGPoint(x: x, y: y), height: inside)
+      return SIMD2(point.x / (1 + point.y * sin(ControllerScene.tilt) / ControllerScene.eye), point.y)
+    }
+    var traces = [ControllerScene.Trace](repeating: .init(start: .zero, run: 0, pin: 0), count: 10)
+    let starts = traceStarts.enumerated().sorted { $0.element < $1.element }
+    let pins = (0..<10).map { dock.x + (CGFloat($0) - 4.5) * 12.8 * dockScale }
+    let rightwards = zip(starts, pins).prefix { $0.element < $1 }.count
+    for (order, (index, x)) in starts.enumerated() {
+      // The outermost run nearest the dock, so none cross.
+      let row = CGFloat(order < rightwards ? order : 9 - order)
+      let run = dock.y + (traceRuns.first + traceRuns.step * row) * dockScale
+      let key = drawnKeys[index]
+      let edge = key.midY + (run > key.midY ? 0.35 : -0.35) * key.height
+      let end = onTrace(pins[order], run)
+      traces[index] = .init(start: onTrace(x, edge), run: end.y, pin: end.x)
     }
 
-    let middle = place(body.centre)
+    // Its front shows for five points under its top.
+    let ends = [body.minY, body.maxY - 5 * unit].map {
+      place(CGPoint(x: body.midX, y: $0), height: ControllerScene.bodyTop).y
+    }
+    // Its sides are drawn straight, so they are as far apart everywhere as where the camera looks.
+    let across = Float(body.width / 2 / points) * (1 - ControllerScene.bodyTop * Float(flat) / ControllerScene.eye)
     return ControllerScene(
-      keys: drawn, traces: traces, bodyCentre: middle, bodyHalf: half(body.size), dock: place(dock),
+      keys: drawn, traces: traces, bodyCentre: SIMD2(0, (ends[0] + ends[1]) / 2),
+      bodyHalf: SIMD2(across, (ends[0] - ends[1]) / 2), dock: onTrace(dock.x, dock.y + 12 * dockScale),
       bodyCorner: Float(44 * unit / points), halfWidth: halfWidth,
-      shoulder: Float((body.width / 2 - 108 * unit) / points))
+      shoulder: Float(level / points))
   }
 
-  private func isLeft(_ rank: CGFloat) -> Bool { rank < 6 }
-  /// Sideways the small dock is close to the edge, so the traces are closer together.
-  private var laneScale: CGFloat { dockScale / 0.8 }
+  private static let flat = CGFloat(cos(ControllerScene.tilt))
+
+  /// The ten keys in the order of their bits, in points.
+  private var drawnKeys: [CGRect] {
+    let arrows = [(1, 0), (-1, 0), (0, -1), (0, 1)].map { (x: CGFloat, y: CGFloat) in
+      CGRect(
+        centre: CGPoint(x: dpad.centre.x + x * arrow.out, y: dpad.centre.y + y * arrow.out * Self.flat),
+        size: CGSize(width: arrow.side, height: arrow.side * Self.flat))
+    }
+    return keys[..<4].map(\.drawn) + arrows + keys[4...].map(\.drawn)
+  }
 }

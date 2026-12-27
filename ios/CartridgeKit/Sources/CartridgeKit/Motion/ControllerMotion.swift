@@ -181,8 +181,8 @@ public struct ControllerMotion: Sendable {
 
   private var axes: [WritableKeyPath<Self, Axis>] { [\.pitch, \.yaw, \.dock, \.keysUp, \.present, \.seat] }
 
-  /// Seconds for the light to run the longest trace and fade.
-  private var lightLasts: Double { Double(scene.longestTrace) / 6.5 + 0.5 }
+  /// Seconds for the light to run the longest trace and fade to 3%, which nobody can see.
+  private var lightLasts: Double { Double(scene.longestTrace) / 6.5 + 0.3 }
 
   /// Towards the keys that are held, so that the body's edge moves as far as the desktop's.
   private mutating func steer() {

@@ -258,9 +258,9 @@ public struct ControllerLayout: Equatable, Sendable {
   public let dpad: Pad; public let keys: [KeyArea]; public let roundKey: CGRect
   public let scene: ControllerScene }             // what the renderer draws, in scene units
 public struct ControllerScene: Equatable, Sendable { public struct Key: Equatable, Sendable { public let key: KeySet; public let centre, half: SIMD2<Float>; public let angle, corner: Float }
-  public struct Trace: Equatable, Sendable { public let lane, run, pin: Float }   // the dock is above the keys here, so a trace turns three times
+  public struct Trace: Equatable, Sendable { public let start: SIMD2<Float>; public let run, pin: Float }   // straight from its key's edge to run, across to pin, into the dock
   public let keys: [Key]; public let traces: [Trace]; public let bodyCentre, bodyHalf, dock: SIMD2<Float>; public let bodyCorner, halfWidth, shoulder: Float
-  public func onScreen(_ point: SIMD2<Float>, in frame: CGRect) -> CGPoint }   // the desktop's tilted camera
+  public func onScreen(_ point: SIMD2<Float>, height: Float = keyTop, in frame: CGRect) -> CGPoint }   // the desktop's tilted camera
 public struct TouchTracker { public init(layout: ControllerLayout)
   public mutating func began(_ id: Int, at: CGPoint)
   public mutating func moved(_ id: Int, to: CGPoint)
@@ -443,7 +443,7 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 **Found:** B2, B3, C2 to C6. **Files:** Create `…/Look/{ControllerRenderer,FlatController}.swift`, `…/Look/Controller.metal.txt`, `…/Look/key-marks.png` (made once from `src/emulator/controller/glyphs.ts` in a browser, since Node has no canvas), `ios/Cartridge/ControllerView.swift`, approved pictures in `ios/CartridgeKit/Tests/CartridgeKitTests/Approved/`. Modify `THIRD_PARTY_LICENSES.md` if the font's marks ship.
 
 - [ ] **Step 1:** Port the shapes, light and materials, with the settings `ControllerScene` gives. Leave out the agent's colours and sheets.
-- [ ] **Step 2:** Draw as C3 says: everything, at a lower size while moving; 12 mixed frames at rest; then stop the display link. Its own layer and queue, so a slow controller never delays the game's picture.
+- [ ] **Step 2:** Draw as C3 says: everything, at a lower size while moving; 12 mixed frames at rest, or as few as 2 on a slow phone, in at most 24 refreshes; then stop the display link. Its own layer and queue, so a slow controller never delays the game's picture.
 - [ ] **Step 3:** `FlatController` shows the same states in solid colour. Use it when the Metal pipeline can't be made, and with Increase Contrast.
 - [ ] **Step 4:** In `swift test`, draw without a screen and compare rest, A held, a D-pad diagonal and attached, in Cobalt and Amber, with the approved pictures: at most 0.5% of pixels differing by more than 8 of 255. A test also expects no drawing one second after the last press. Put them beside the desktop's for Khallil to compare by eye.
 - [ ] **Step 5:** Commit: `feat(ios): cast the desktop's controller at hand size`

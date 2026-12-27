@@ -6,7 +6,7 @@ import Testing
 private let device = MTLCreateSystemDefaultDevice()
 
 /// The game's picture, drawn without a screen.
-@Suite(.enabled("this machine has no graphics") { device != nil }) struct LookGamePictureTests {
+@Suite(.enabled(if: canDraw, "this machine has no graphics")) struct LookGamePictureTests {
   /// Every pixel differs from its neighbours, and none is black, so a blur or a gap shows.
   private static let picture: [UInt8] = (0..<240 * 160).flatMap { index -> [UInt8] in
     let (x, y) = (index % 240, index / 240)

@@ -31,6 +31,10 @@ import SwiftUI
   private(set) var state = State.opening
   let controllers = ControllerWatcher(source: SystemPads())
   let cartridge: CartridgeControl
+  /// How this player wants the keys, haptics and a controller's buttons.
+  let controls = ControlsKeeper(folder: testFolder ?? .applicationSupportDirectory)
+  let haptics: Haptics
+  let menu: ControlsMenu
   /// The cartridge is back in, and the player is asked whether to start again.
   private(set) var isAsking = false
   /// What that would start from. Otherwise it is the game's beginning.
@@ -39,7 +43,13 @@ import SwiftUI
   private(set) var isSaveWhole = true
   /// The keys held may have changed.
   @ObservationIgnored var onKeys: () -> Void = {}
-  @ObservationIgnored var isRoundKeyHeld = false { didSet { onKeys() } }
+  @ObservationIgnored var isRoundKeyHeld = false {
+    didSet {
+      onKeys()
+      haptics.hold(roundKey: isRoundKeyHeld)
+    }
+  }
+  @ObservationIgnored private let taps = HapticPlayer()
   @ObservationIgnored private var sound: SoundOutput?
   @ObservationIgnored private var isInFront = false
   @ObservationIgnored private var isOpening = false
@@ -63,12 +73,21 @@ import SwiftUI
   }
 
   init() {
-    cartridge = CartridgeControl(now: CACurrentMediaTime) {
-      try? await Task.sleep(for: .seconds($0 - CACurrentMediaTime()))
+    // Fingers that iOS reports together are seen in one turn of the main queue.
+    haptics = Haptics(isOn: controls.settings.haptics) { work in DispatchQueue.main.async { work() } }
+    let sleep: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0 - CACurrentMediaTime())) }
+    cartridge = CartridgeControl(now: CACurrentMediaTime, sleep: sleep)
+    menu = ControlsMenu(controls: controls, controllers: controllers, now: CACurrentMediaTime, sleep: sleep)
+    menu.letGo = { [weak self] in
+      self?.session?.input.holdUntilReleased()
+      self?.onKeys()
     }
     cartridge.onOut = { [weak self] in self?.pause(.out) }
     cartridge.onAsk = { [weak self] in self?.ask() }
     cartridge.isAsking = { [weak self] in self?.isAsking ?? false }
+    cartridge.onKnock = { [haptics] in haptics.knock() }
+    haptics.isAttached = { [controllers] in controllers.active != nil }
+    haptics.onTap = { [weak self] in self?.feel($0) }
   }
 
   func open() async {
@@ -88,6 +107,7 @@ import SwiftUI
 
   /// Starts the game from its newest save. Nothing changes if the game as it is now can't be kept first.
   func startAgain() {
+    menu.close()
     isAsking = false
     guard case .open(let session, let picture) = state, session.leaveForeground() else { return }
     (startsAgain, undismissed, wasSaveWhole) = (true, session.notices, session.isSaveWhole)
@@ -111,6 +131,7 @@ import SwiftUI
     let session = try GameSession(
       game: game, files: SaveFiles(folder: Self.folder), startsAgain: startsAgain, undismissed: undismissed,
       wasSaveWhole: wasSaveWhole)
+    session.onInput = { [haptics] in haptics.hold($0.fingers) }
     startsAgain = false
     window = session.window ?? window
     picture.show(session)
@@ -121,12 +142,15 @@ import SwiftUI
     follow()
   }
 
-  private static var folder: URL {
+  private static var folder: URL { testFolder ?? .applicationSupportDirectory.appending(path: "Games/play-test") }
+
+  /// Each test brings a folder of its own.
+  private static var testFolder: URL? {
     #if DEBUG
-      // Each test brings a folder of its own.
-      if let folder = ProcessInfo.processInfo.environment["CARTRIDGE_SAVES"] { return URL(filePath: folder) }
+      ProcessInfo.processInfo.environment["CARTRIDGE_SAVES"].map { URL(filePath: $0) }
+    #else
+      nil
     #endif
-    return .applicationSupportDirectory.appending(path: "Games/play-test")
   }
 
   private static func words(for error: any Error) -> String {
@@ -141,6 +165,7 @@ import SwiftUI
   /// Asks whether to start again. The game waits for the answer.
   func ask() {
     guard let session else { return }
+    menu.close()
     session.pause(.person)
     session.putBack()
     session.input.holdUntilReleased()
@@ -154,11 +179,22 @@ import SwiftUI
     playOn()
   }
 
+  private func feel(_ tap: Haptics.Tap) {
+    taps.play(tap)
+    #if DEBUG
+      felt[tap, default: 0] += 1
+    #endif
+  }
+
   private func watchControllers() {
     controllers.onState = { [weak self] pad in
-      let isXbox = self?.controllers.active?.kind.contains("Xbox") ?? false
-      self?.press { $0.pad(pad, map: isXbox ? .xbox : .nintendo) }
-      if let self { cartridge.obey(input.actions) }
+      guard let self else { return }
+      let map = controls.settings[controllers.active?.kind ?? ""]
+      // The press that pauses the game doesn't open the screen as well.
+      let canOpen = canOpenControls
+      press { $0.pad(pad, map: map) }
+      menu.read(pad, canOpen: canOpen)
+      cartridge.obey(input.actions)
     }
     controllers.onTyped = { [weak self] keys in self?.press { $0.keyboard(keys) } }
     controllers.onLeft = { [weak self] in self?.controllerLeft() }
@@ -193,8 +229,14 @@ import SwiftUI
 
   func pause(_ reason: PauseReason) { session?.pause(reason) }
 
+  /// Only from a paused game whose cartridge is in.
+  var canOpenControls: Bool {
+    guard case .paused(let reason) = session?.state else { return false }
+    return reason != .out && !isAsking
+  }
+
   func playOn() {
-    guard isInFront, !isAsking else { return }
+    guard isInFront, !isAsking, !menu.isOpen else { return }
     session?.resume()
   }
 
@@ -211,8 +253,10 @@ import SwiftUI
   func left() {
     isInFront = false
     cartridge.putHome()
+    menu.rest()
     session?.leaveForeground()
     session?.putBack()
+    controls.finish()
     follow()
   }
 
@@ -230,6 +274,8 @@ import SwiftUI
   #if DEBUG
     @ObservationIgnored weak var controllerPicture: ControllerPicture?
 
+    @ObservationIgnored private var felt: [Haptics.Tap: Int] = [:]
+
     /// How many threads still follow the screen, for the tests.
     var links: Int { picture?.links ?? 0 }
 
@@ -240,8 +286,9 @@ import SwiftUI
     var report: String {
       guard case .open(let session, let picture) = state else { return "" }
       let drawn = controllerPicture?.drawn.load(ordering: .relaxed) ?? 0
-      return "\(picture.dot) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
+      return "\(picture.dot) a=\(picture.picturesWithA) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
         + " blocks=\(picture.blocks) drawn=\(drawn) peeks=\(cartridge.timesShown)"
+        + " presses=\(felt[.press] ?? 0) releases=\(felt[.release] ?? 0) knocks=\(felt[.knock] ?? 0)"
         + " speakers=\(SoundOutput.alive.load(ordering: .relaxed))"
         + " threads=\(threadCount(named: ["Game", "Clock", "Picture", "Controller"]))"
     }

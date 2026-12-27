@@ -10,6 +10,8 @@ import Observation
   @ObservationIgnored public var onOut: () -> Void = {}
   /// Asks whether to start again: once each time it is home after it was out, and when VoiceOver chooses it at home.
   @ObservationIgnored public var onAsk: () -> Void = {}
+  /// It has come home from far enough to be felt, just as its dock dips.
+  @ObservationIgnored public var onKnock: () -> Void = {}
   /// Moves the one that is drawn.
   @ObservationIgnored public var onMove: (CartridgeMove) -> Void = { _ in }
   /// How high it is drawn now, in lifts.
@@ -80,15 +82,17 @@ import Observation
     if actions.contains(.loadVersion) { pressIn() }
   }
 
-  /// The app is left, and nobody presses it in: it is just home when the app comes back.
+  /// The app is left, and nobody presses it in: it is just home when the app comes back, without a knock.
   public func putHome() {
     cancelPull()
     isOut = false
     move(.pressIn)
+    _ = seat.knocks()
   }
 
   /// The drawn one has arrived.
   public func landed() {
+    if seat.knocks() { onKnock() }
     guard isOut, seat.isHome else { return }
     // A finger that took hold of it on its way must not pull it out under the question.
     (isOut, pull) = (false, nil)

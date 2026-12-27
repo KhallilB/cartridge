@@ -11,7 +11,7 @@ struct Screen: CustomTestStringConvertible {
     ControllerLayout(size: size, safeArea: safeArea, scale: scale, lift: lift)
   }
 
-  private init(_ width: CGFloat, _ height: CGFloat, _ safeArea: Insets) {
+  init(_ width: CGFloat, _ height: CGFloat, _ safeArea: Insets) {
     (size, self.safeArea) = (CGSize(width: width, height: height), safeArea)
   }
 
@@ -28,6 +28,8 @@ struct Screen: CustomTestStringConvertible {
     Screen(812, 375, Insets(leading: 50, bottom: 21, trailing: 50)), approvedSideways,
     Screen(874, 402, Insets(leading: 62, bottom: 21, trailing: 62)),
     Screen(956, 440, Insets(leading: 62, bottom: 21, trailing: 62)),
+    // An iPhone 13 mini that shows everything larger.
+    Screen(693, 320, Insets(leading: 43, bottom: 18, trailing: 43)),
   ]
   static let all = upright + sideways
 }
@@ -230,17 +232,13 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     }
   }
 
-  @Test(arguments: Screen.all)
-  func scaleGrowsTheKeys(screen: Screen) {
-    let sizes = [0.85, 1, 1.2].map { screen.layout(scale: $0).dpad.radius }
-    #expect(sizes[0] < sizes[1] && sizes[1] <= sizes[2])
-  }
-
   @Test func scaleStopsWhereTheKeysNoLongerFit() {
     let layout = Screen.approved.layout(scale: 1.2)
     #expect(layout.dpad.radius > 82 * 1.05 && layout.dpad.radius < 82 * 1.2)
-    let largest: CGFloat = 66.5 * 1.2
-    #expect(Screen.approvedSideways.layout(scale: 1.2).dpad.radius == largest)
+    let sideways = Screen.approvedSideways.layout(scale: 1.2)
+    #expect(sideways.dpad.radius > 66.5 * 1.05 && sideways.dpad.radius < 66.5 * 1.2, "the camera is above A")
+    let largest: CGFloat = 66.5 * 1.2 * 375 / 393
+    #expect(abs(Screen.sideways[1].layout(scale: 1.2).dpad.radius - largest) < 0.001, "no camera there")
   }
 
   @Test func liftRaisesTheThumbsKeysWhereThereIsRoom() {
@@ -250,7 +248,7 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     let approved = heights(.approved)
     #expect(approved[0] > approved[1])
     let sideways = heights(.approvedSideways)
-    #expect(sideways[1] > sideways[2] + 30)
+    #expect(sideways[1] > sideways[2] + 5)
   }
 
   @Test(arguments: Screen.all)

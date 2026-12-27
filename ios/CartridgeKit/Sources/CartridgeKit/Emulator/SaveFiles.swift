@@ -73,7 +73,7 @@ public struct SaveFiles: Sendable {
       throw Failure.system(errno)
     }
     // On disk before `save` is replaced, even if the battery dies.
-    try sync(folder)
+    try Self.sync(folder)
   }
 
   func dropSaveBefore() { unlink(saveBefore.path) }
@@ -148,7 +148,7 @@ public struct SaveFiles: Sendable {
   private func read(_ kind: Kind) throws -> Read {
     let file: FileHandle
     do {
-      file = try opened(folder.appending(path: kind.name))
+      file = try Self.opened(folder.appending(path: kind.name))
     } catch Failure.system(ENOENT) {
       return .missing
     }
@@ -182,7 +182,7 @@ public struct SaveFiles: Sendable {
     let bytes = kind.magic + Data(SHA256.hash(data: numbered)) + numbered
     do {
       try bytes.write(to: new, options: .completeFileProtectionUntilFirstUserAuthentication)
-      try sync(new)
+      try Self.sync(new)
     } catch {
       // Half a file could take the space the next one needs.
       unlink(new.path)
@@ -196,10 +196,11 @@ public struct SaveFiles: Sendable {
       unlink(newFile(kind).path)
       throw failure
     }
-    try sync(folder)
+    try Self.sync(folder)
   }
 
-  private func sync(_ place: URL) throws {
+  /// Returns once what is there is on the disk itself.
+  static func sync(_ place: URL) throws {
     let file = try opened(place)
     defer { try? file.close() }
     // After fsync alone, a dead battery can still empty the drive's own memory.
@@ -209,7 +210,7 @@ public struct SaveFiles: Sendable {
     }
   }
 
-  private func opened(_ place: URL) throws -> FileHandle {
+  private static func opened(_ place: URL) throws -> FileHandle {
     let file = open(place.path, O_RDONLY)
     guard file >= 0 else { throw Failure.system(errno) }
     return FileHandle(fileDescriptor: file, closeOnDealloc: true)

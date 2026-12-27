@@ -297,9 +297,16 @@ Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top a
 - The D-pad gives eight directions from the angle to its middle, with a small dead spot in the centre. It keeps following a thumb that strays off it.
 - Touch areas are larger than the drawn keys, never under 44 points, and never overlap.
 - Up to five fingers count at once. A cancelled touch, a phone call or leaving the app releases every key.
-- Each press gives a light tap, and each release a softer one, through Core Haptics. It can be turned off.
+- Each press gives a light tap, and each release a softer one, through Core Haptics. The cartridge gives a firm knock as it seats. What happens at once gives one tap, the firmest. It can be turned off.
+- Nothing is felt when a pause, a call, a turn of the phone or a question lets go of a key, or beside a real controller. The key that plays on after a pause is felt going down and not coming up. A press never waits for a tap: the game has its keys first, and the taps are played from a queue of their own. One that waited over 50 ms, while the engine started, isn't played.
 - Edge swipes for the Home screen and Control Centre need a second swipe while playing.
 - Size and height can be set, so small and large hands both reach. Upright and sideways are remembered apart.
+- The two controls offer only what differs on this screen. A D-pad direction, a third of the pad, never gets under 44 points, or under its approved size where that is smaller. So sideways most phones can only grow. The height row stays while the size changes. When the size chosen leaves no room to move the keys, it is disabled and says "Smaller keys leave room to move them." Where no size leaves room, there is no height row.
+- Sideways, keys that are made larger or moved up stay clear of the Dynamic Island, whichever way round the phone is held. A notch is longer, and A is beside it even as approved.
+- They are set on the Controls screen, opened from the paused screen or by pressing the controller's tray button again there. It lies over the game's picture, so the keys stay in view, and takes the whole screen at accessibility text sizes. The game waits while it is open, and Done goes back to the paused screen. By controller: up and down move an outline, left and right change a value, A presses and B goes back. Beside a controller it fills the screen and lists what each button does, and there is no size or height to set.
+- **Changing a button:** choose its row and press the one you want within five seconds. A button already in use swaps with it, and the screen says what moved. Xbox order is a switch for which of the right and bottom buttons are A and B. A job can end with no button when the controller lacks one to swap back, but A and B never do. Reset gives this kind of controller its own buttons back.
+- A settings file that gave nothing is said on the screen until a change is kept.
+- These choices, haptics and what each kind of controller's buttons do are kept in `controls.json`, apart from every game's files. A file this version can't fully read, or couldn't read when the app opened, is set aside under another name before the first change, never deleted.
 
 ### Plug-in and Bluetooth controllers
 

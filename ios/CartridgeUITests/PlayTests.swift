@@ -2,15 +2,15 @@ import XCTest
 
 /// Plays the made-up game as a person would. The app says where the game's white dot is.
 final class PlayTests: XCTestCase {
-  @MainActor private var app = XCUIApplication()
+  @MainActor var app = XCUIApplication()
   /// This test's saves, on the Mac that runs the simulator.
-  private let folder = FileManager.default.temporaryDirectory.appending(path: "saves-\(UUID().uuidString)")
+  let folder = FileManager.default.temporaryDirectory.appending(path: "saves-\(UUID().uuidString)")
 
   override func setUp() async throws { continueAfterFailure = false }
 
   override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
 
-  @MainActor private func open(_ arguments: String...) {
+  @MainActor func open(_ arguments: String...) {
     app.launchArguments = arguments
     app.launchEnvironment["CARTRIDGE_SAVES"] = folder.path
     app.launch()
@@ -38,7 +38,7 @@ final class PlayTests: XCTestCase {
 
   // MARK: What the app says
 
-  @MainActor private func report(_ name: String) -> Int {
+  @MainActor func report(_ name: String) -> Int {
     number(name, in: app.images["Game"].value as? String ?? "")
   }
 
@@ -52,13 +52,13 @@ final class PlayTests: XCTestCase {
     line.split(separator: " ").first { $0.hasPrefix("\(name)=") }.flatMap { Int($0.dropFirst(name.count + 1)) } ?? -1
   }
 
-  @MainActor private func wait(_ what: String, _ isSo: @escaping @MainActor () -> Bool) {
+  @MainActor func wait(_ what: String, _ isSo: @escaping @MainActor () -> Bool) {
     let met = expectation(for: NSPredicate { _, _ in MainActor.assumeIsolated(isSo) }, evaluatedWith: nil)
     met.expectationDescription = what
     wait(for: [met], timeout: 60)
   }
 
-  @MainActor private func waitUntilPlaying() {
+  @MainActor func waitUntilPlaying() {
     XCTAssert(app.images["Game"].waitForExistence(timeout: 60))
     let before = report("frames")
     wait("the game goes on") { self.report("frames") > max(before, 0) + 10 }
@@ -71,7 +71,7 @@ final class PlayTests: XCTestCase {
   }
 
   /// The dot's place once the picture has caught up with the keys.
-  @MainActor private func restingX() -> Int {
+  @MainActor func restingX() -> Int {
     var place = report("x")
     for _ in 0..<20 {
       waitUntilPlaying()
@@ -84,12 +84,12 @@ final class PlayTests: XCTestCase {
   }
 
   /// Nothing moves for as long as it takes to look twenty times.
-  @MainActor private func expectStandingStill() {
+  @MainActor func expectStandingStill() {
     let before = report("frames")
     for _ in 0..<20 { XCTAssertEqual(report("frames"), before) }
   }
 
-  @MainActor private func text(_ words: String) -> XCUIElement {
+  @MainActor func text(_ words: String) -> XCUIElement {
     app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
   }
 
@@ -212,6 +212,87 @@ final class PlayTests: XCTestCase {
     app.activate()
     wait("it is drawn again") { self.report("drawn") > drawn }
     expectRest()
+  }
+
+  /// The simulator can't be felt, so the app counts what it would have played.
+  @MainActor func testKeysAndTheCartridgeAreFeltButNotBesideAController() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    func felt() -> [Int] { ["presses", "releases", "knocks"].map(report) }
+    XCTAssertEqual(felt(), [0, 0, 0], "nothing at launch")
+    app.buttons["A"].press(forDuration: 0.3)
+    wait("one tap down and one up") { felt() == [1, 1, 0] }
+    pull(7)
+    wait("a short pull ends with a knock") { felt() == [1, 1, 1] }
+
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    waitUntilPlaying()
+    XCTAssertEqual(felt(), [1, 1, 1], "nothing as the app comes back")
+
+    pullOut()
+    app.buttons["Cartridge"].tap()
+    app.alerts.firstMatch.buttons["Keep playing"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(felt(), [1, 1, 2], "once as it seats")
+
+    app.buttons["Attach"].tap()
+    wait("the keys make room") { !self.app.buttons["Right"].exists }
+    app.buttons["Hold Right"].tap()
+    app.images["Game"].tap()
+    wait("the round key pauses") {
+      if !self.text("Paused").exists { self.app.buttons["Pause"].tap() }
+      return self.text("Paused").exists
+    }
+    XCTAssertEqual(felt(), [1, 1, 2], "nothing beside a controller")
+  }
+
+  // MARK: The controls as this player wants them
+
+  /// The settings an earlier day left.
+  func leave(controls: String) throws {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data(controls.utf8).write(to: folder.appending(path: "controls.json"))
+  }
+
+  @MainActor func testEachWayOfHoldingThePhoneHasItsOwnKeys() throws {
+    open()
+    waitUntilPlaying()
+    let a = app.buttons["A"], approved = a.frame
+    app.terminate()
+    try leave(controls: #"{"upright": {"size": 0.9, "height": 0.1}, "sideways": {"size": 1.05}}"#)
+    open()
+    waitUntilPlaying()
+    XCTAssertEqual(a.frame.width, approved.width * 0.9, accuracy: 0.5)
+    XCTAssertGreaterThan(a.frame.midY, approved.midY + 4, "lower too")
+    XCUIDevice.shared.orientation = .landscapeLeft
+    addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+    let unit = min(app.frame.width, app.frame.height) / 393
+    wait("the keys turn with the phone") { abs(a.frame.width - 65.3 * unit * 1.05) < 0.5 }
+    XCUIDevice.shared.orientation = .portrait
+    wait("and back") { abs(a.frame.width - approved.width * 0.9) < 0.5 }
+  }
+
+  @MainActor func testHapticsStayOff() throws {
+    try leave(controls: #"{"haptics": false}"#)
+    open()
+    waitUntilPlaying()
+    let start = report("x")
+    app.buttons["Left"].press(forDuration: 0.3)
+    wait("the dot moves left") { self.report("x") < start }
+    XCTAssertEqual(["presses", "releases"].map(report), [0, 0])
+  }
+
+  @MainActor func testAControllersButtonsDoWhatWasChosen() throws {
+    try leave(controls: #"{"controllers": {"Touch Controller": {"keys": {"left": "right", "right": "left"}}}}"#)
+    open("-pretend-controller")
+    waitUntilPlaying()
+    let start = report("x")
+    app.buttons["Attach"].tap()
+    wait("the keys make room") { !self.app.buttons["Right"].exists }
+    app.buttons["Hold Right"].tap()
+    wait("its right moves the dot left") { self.report("x") < start }
   }
 
   // MARK: Stopping

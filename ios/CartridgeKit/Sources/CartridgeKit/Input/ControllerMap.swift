@@ -22,7 +22,7 @@ public enum AppAction: String, Codable, CaseIterable, Sendable {
 }
 
 /// What each button of one kind of controller does. The defaults are `fixtures/shared/controller-defaults.json`.
-public struct ControllerMap: Codable, Equatable, Sendable {
+public struct ControllerMap: Encodable, DecodableWithConfiguration, Equatable, Sendable {
   public enum Job: Hashable, Sendable {
     case key(KeySet), action(AppAction)
   }
@@ -36,6 +36,9 @@ public struct ControllerMap: Codable, Equatable, Sendable {
   public static let nintendo = ControllerMap(a: .east, b: .south)
   public static let xbox = ControllerMap(a: .south, b: .east)
 
+  /// A controller nobody has changed.
+  public static func outOfTheBox(for kind: String) -> ControllerMap { kind.contains("Xbox") ? .xbox : .nintendo }
+
   private init(a: PadButton, b: PadButton) {
     keys = [
       "a": a, "b": b, "select": .options, "start": .menu, "right": .right, "left": .left, "up": .up, "down": .down,
@@ -46,13 +49,12 @@ public struct ControllerMap: Codable, Equatable, Sendable {
   }
 
   /// A button that can't be read gets its default back if that is free. Names this version doesn't know are dropped.
-  public init(from decoder: any Decoder) throws {
+  public init(from decoder: any Decoder, configuration defaults: ControllerMap) throws {
     let file = try decoder.container(keyedBy: CodingKeys.self)
     let (keyTexts, actionTexts) = (
       try? file.decode([String: Lenient].self, forKey: .keys),
       try? file.decode([String: Lenient].self, forKey: .actions)
     )
-    let defaults = decoder.userInfo[Self.fallback] as? ControllerMap ?? .nintendo
     self = defaults
     let zone = (try? file.decode(Float.self, forKey: .deadZone)) ?? deadZone
     deadZone = (0...0.95).contains(zone) ? zone : deadZone
@@ -75,13 +77,8 @@ public struct ControllerMap: Codable, Equatable, Sendable {
 
   /// The map in `saved`, with `fallback` for what can't be read.
   public static func read(_ saved: Data, orElse fallback: ControllerMap) -> ControllerMap {
-    let decoder = JSONDecoder()
-    decoder.userInfo[Self.fallback] = fallback
-    return (try? decoder.decode(ControllerMap.self, from: saved)) ?? fallback
+    (try? JSONDecoder().decode(ControllerMap.self, from: saved, configuration: fallback)) ?? fallback
   }
-
-  /// Where a decoder finds the map to fall back on.
-  public static let fallback = CodingUserInfoKey(rawValue: "fallback")!
 
   public func button(for job: Job) -> PadButton? {
     switch job {

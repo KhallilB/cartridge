@@ -9,11 +9,16 @@ struct TouchPad: UIViewRepresentable {
   let isAttached: Bool
   let isPlaying: Bool
   let isCartridgeOut: Bool
+  let isMenuOpen: Bool
+  /// Controls covers the screen, so VoiceOver reaches nothing here.
+  let isCovered: Bool
 
   func makeUIView(context: Context) -> TouchPadView { TouchPadView(player: player) }
 
   func updateUIView(_ view: TouchPadView, context: Context) {
+    view.playOn.cover(isMenuOpen)
     view.show(layout, isAttached: isAttached, isPlaying: isPlaying, isCartridgeOut: isCartridgeOut)
+    if isCovered { view.accessibilityElements = [] }
   }
 }
 
@@ -25,7 +30,7 @@ final class TouchPadView: UIView {
   private var isAttached = false
   private var tracker: TouchTracker?
   /// Fingers that came down while the game was paused.
-  private var taps: Set<UITouch> = []
+  fileprivate var playOn = PlayOnFingers()
   private var roundKeyTouch, cartridgeTouch: UITouch?
 
   init(player: Player) {
@@ -39,6 +44,7 @@ final class TouchPadView: UIView {
   func show(_ layout: ControllerLayout, isAttached: Bool, isPlaying: Bool, isCartridgeOut: Bool) {
     if layout != self.layout || isAttached != self.isAttached {
       (self.layout, self.isAttached, tracker) = (layout, isAttached, TouchTracker(layout: layout))
+      player.haptics.take(roundKey: roundKeyTouch != nil)
       send()
     }
     accessibilityElements = buttons(layout, isPlaying: isPlaying, isCartridgeOut: isCartridgeOut)
@@ -61,7 +67,7 @@ final class TouchPadView: UIView {
       // Fingers that land with this one must not play on again.
       return player.pause(.person)
     }
-    if !player.isPlaying { taps.formUnion(touches.filter { $0 != cartridgeTouch }) }
+    if !player.isPlaying { playOn.began(touches.filter { $0 != cartridgeTouch }.map(\.hash)) }
     if !isAttached {
       for touch in touches { tracker?.began(touch.hash, at: touch.location(in: self)) }
     }
@@ -75,14 +81,22 @@ final class TouchPadView: UIView {
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-    let isTap = !taps.isDisjoint(with: touches)
+    let isTap = playOn.ended(touches.map(\.hash))
     if let touch = cartridgeTouch, touches.contains(touch) { player.cartridge.letGo() }
-    touchesCancelled(touches, with: event)
+    forget(touches)
     if isTap { player.playOn() }
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-    taps.subtract(touches)
+    for touch in touches { tracker?.ended(touch.hash) }
+    let isRoundKeyLeft = roundKeyTouch.map { !touches.contains($0) } ?? false
+    // Before the keys are let go below, or that would be felt as the fingers lifting.
+    player.haptics.take(leaving: tracker?.keys ?? [], roundKey: isRoundKeyLeft)
+    forget(touches)
+  }
+
+  private func forget(_ touches: Set<UITouch>) {
+    _ = playOn.ended(touches.map(\.hash))
     if let touch = roundKeyTouch, touches.contains(touch) {
       (roundKeyTouch, player.isRoundKeyHeld) = (nil, false)
       player.cartridge.holdRoundKey(false)
@@ -99,7 +113,7 @@ final class TouchPadView: UIView {
     let held = tracker?.keys ?? []
     player.press { $0.touch(held, at: CACurrentMediaTime()) }
     // A key has played on already. If it pauses again, these fingers mustn't undo that.
-    if player.isPlaying { taps = [] }
+    if player.isPlaying { playOn.forget() }
   }
 
   private var roundKey: CGRect { (isAttached ? layout?.attachedRoundKey : layout?.roundKey) ?? .null }

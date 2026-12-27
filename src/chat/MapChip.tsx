@@ -45,7 +45,7 @@ export interface MapPick {
   /** Leaves it out until someone else is picked. Any map stays out until then. */
   readonly leaveOut: () => void;
   /** Reads the attachment again from the latest version. Fails if it isn't the same any more. */
-  readonly check: () => Promise<Attachment>;
+  readonly check: (readMap?: (mapId: string) => Promise<MapLook>) => Promise<Attachment>;
 }
 
 export interface MapSource {
@@ -86,7 +86,10 @@ function wordsOf(attachment: Attachment): readonly string[] {
   return [nameAt(label, isShared ? at : undefined), plainName(at.mapName)];
 }
 
-async function readLatest({ client, projectId }: MapSource, mapId: string): Promise<MapLook> {
+export async function readLatest(
+  { client, projectId }: MapSource,
+  mapId: string,
+): Promise<MapLook> {
   const params = { project_id: projectId, map_id: mapId };
   const parsed = parseMapLook(await client.invokeCommand("map_look", params));
   if (!parsed.ok) throw new Error(parsed.error);
@@ -100,7 +103,7 @@ async function readLatest({ client, projectId }: MapSource, mapId: string): Prom
 const CHECK_MS = 10_000;
 
 /** Fails when it takes too long, as a check that never ends would keep the message. */
-function inTime<T>(read: Promise<T>): Promise<T> {
+export function inTime<T>(read: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("it took too long")), CHECK_MS);
@@ -121,6 +124,7 @@ export function useMapPick(source: MapSource, store: MapStore | undefined): MapP
   const { client, projectId, headRev, schemas } = source;
   const mapId = useMapPart(store, (state) => state.mapId);
   const key = useMapPart(store, (state) => state.pick?.key ?? null);
+  const askSeq = useMapPart(store, (state) => state.askSeq);
   const [read, setRead] = useState<Read | null>(null);
   useEffect(() => {
     if (mapId === null) return;
@@ -135,11 +139,14 @@ export function useMapPick(source: MapSource, store: MapStore | undefined): MapP
   const subject = `${mapId} ${key}`;
   /** With nobody picked it is any map, as the agent can open another. */
   const toLeave = key === null ? "map" : subject;
-  const [leftOut, setLeftOut] = useState<string | null>(null);
-  const isLeftOut = leftOut === toLeave;
+  const [leftOut, setLeftOut] = useState<{
+    readonly of: string;
+    readonly at: number | null;
+  } | null>(null);
+  const isLeftOut = leftOut !== null && leftOut.of === toLeave && leftOut.at === askSeq;
   // Not while the map is closed, as nothing else is picked then.
   if (store && leftOut !== null && !isLeftOut) setLeftOut(null);
-  const leaveOut = useCallback(() => setLeftOut(toLeave), [toLeave]);
+  const leaveOut = useCallback(() => setLeftOut({ of: toLeave, at: askSeq }), [toLeave, askSeq]);
   /** Who was missing from a newer version than was read here. */
   const [gone, setGone] = useState<{ readonly read: Read; readonly subject: string } | null>(null);
   if (!store) return null;
@@ -157,11 +164,12 @@ export function useMapPick(source: MapSource, store: MapStore | undefined): MapP
     look: now?.look ?? null,
     problem: isMissing ? `Your pick ${why}, so it isn't sent` : null,
     leaveOut,
-    check: async () => {
+    check: async (readMap?: (id: string) => Promise<MapLook>) => {
       if (!found || !now) throw new Error("Nothing is picked");
       const [words] = wordsOf(found);
       const name = found.kind === "place" ? `What's at ${words}` : words;
-      const look = await inTime(readLatest(source, now.mapId)).catch((err) => {
+      const fetchLook = readMap ? readMap(now.mapId) : inTime(readLatest(source, now.mapId));
+      const look = await fetchLook.catch((err) => {
         const reason = parseErrorPayload(err).message.replace(/[.\s]+$/, "");
         const why = `${name} couldn't be checked: ${reason}.`;
         throw notSent(why, "Send it again, or press × to leave this out.");

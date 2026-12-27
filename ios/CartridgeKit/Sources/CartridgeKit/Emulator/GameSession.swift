@@ -140,7 +140,7 @@ public enum PauseReason: Equatable, Sendable {
   /// How many frames the game has played since it opened.
   public nonisolated var framesPlayed: Int { loop.framesPlayed }
 
-  /// Tell it every refresh of the screen, from the drawing thread.
+  /// Tell it every refresh of the screen, from a thread that never draws. A late one makes the sound run dry.
   public nonisolated func screenRefreshed(at time: Double, interval: Double) {
     loop.refreshed(at: time, interval: interval)
   }

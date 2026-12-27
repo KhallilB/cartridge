@@ -24,3 +24,15 @@ it("keeps the starters in one row that scrolls, and cuts a long one short", () =
   expect(rule(".crt-chat-starters > .kb-button")).toMatch(/flex: none;/);
   expect(rule(".crt-chat-starters > .kb-button span")).toMatch(/white-space: nowrap;/);
 });
+
+it("caps points and textarea by chat height and keeps the composer unclipped in short floating chat", () => {
+  const rule = (selector: string) => css.split(`\n${selector} {`).at(-1)?.split("}")[0] ?? "";
+  expect(rule(".crt-chat-foot")).toMatch(/flex: none;/);
+  expect(rule('.crt-chat-foot:has(> [role="alert"])')).toMatch(/flex: 0 1 auto;/);
+  expect(rule('.crt-composer-bar[data-points="true"] > .crt-attachments')).toMatch(
+    /max-height: min\(104px, \d+cqh\);/,
+  );
+  expect(rule(".crt-composer .kb-textarea-control")).toMatch(
+    /max-block-size: min\(40vh, \d+cqh\);/,
+  );
+});

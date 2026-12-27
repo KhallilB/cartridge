@@ -1218,4 +1218,76 @@ describe("When maps can't be read", () => {
     await waitFor(() => expect(screen.queryByText(/list unavailable/)).toBeNull());
     expect(await canvas()).toBeTruthy();
   });
+
+  it("calls points.follow(current) when MapViewer updates the current map", async () => {
+    const { client: fake } = createFakeStudio();
+    let releaseRev1: (() => void) | null = null;
+    const rev1Look = lower({
+      marks: lower({}).marks.map((each) =>
+        each.name === "MOSS WARDEN" ? { ...each, x: 5, y: 4 } : each,
+      ),
+    });
+    const invokeCommand = vi.fn(async (name: string, params: Params) => {
+      if (name === "map_look" && params.rev === 1) {
+        await new Promise<void>((resolve) => {
+          releaseRev1 = resolve;
+        });
+        return lookReply(1, rev1Look);
+      }
+      return fake.invokeCommand(name, params);
+    });
+    const client: StudioClient = {
+      ...fake,
+      invokeCommand,
+      pictures: async ({ ids }) => pictureReply(ids.map(() => 1)),
+    };
+    const follow = vi.fn();
+    const empty: readonly [] = [];
+    const points = {
+      get: () => empty,
+      subscribe: () => () => {},
+      isFull: () => false,
+      focus: () => {},
+      place: () => null,
+      change: () => {},
+      remove: () => {},
+      follow,
+    };
+    const store = createMapStore();
+    const viewer = (headRev: number) => (
+      <MapViewer
+        client={client}
+        projectId={FAKE_PROJECT_ID}
+        headRev={headRev}
+        store={store}
+        onSelectLinkedEntity={() => {}}
+        schemas={[]}
+        capabilities={[]}
+        edits={{
+          hasOwn: () => false,
+          onSaving: () => {},
+          onStay: () => {},
+          onLeave: (run) => run(),
+          onStep: (run) => run(),
+          onBeforeCommit: (run) => run(),
+          onUnsavedChange: () => {},
+        }}
+        onCommitted={() => {}}
+        onNotify={() => {}}
+        points={points}
+      />
+    );
+    const { rerender } = render(viewer(0));
+    await waitFor(() => expect(follow).toHaveBeenCalledTimes(1));
+    expect(follow).toHaveBeenLastCalledWith(
+      expect.objectContaining({ map: expect.objectContaining({ id: "lower" }) }),
+    );
+    // While rev 1 is still loading, follow must not be called with the stale rev 0 look.
+    rerender(viewer(1));
+    await waitFor(() => expect(releaseRev1).not.toBeNull());
+    expect(follow).toHaveBeenCalledTimes(1);
+    act(() => releaseRev1?.());
+    await waitFor(() => expect(follow).toHaveBeenCalledTimes(2));
+    expect(follow).toHaveBeenLastCalledWith(rev1Look);
+  });
 });

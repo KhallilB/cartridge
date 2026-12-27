@@ -157,6 +157,62 @@ const [OUTLINE_PX, APART_PX] = [3, 5];
 /** As many boxes go around each other on one square. Two say that there are several. */
 const MOST_NESTED = 2;
 
+/** A numbered point or area, and what it is on in the map's own pixels. */
+export interface PaintedPoint {
+  readonly n: number;
+  readonly rect: Rect;
+  /** It is over the head of someone, and not in the middle of a square. */
+  readonly isSomeone: boolean;
+  /** Marks a multi-square rectangular area rather than a single person or square. */
+  readonly isArea?: boolean;
+  /** Its chip or number is hovered or focused in the message or points bar. */
+  readonly isLit?: boolean;
+  /** Which of how many on one square it is. */
+  readonly nth: number;
+  readonly of: number;
+}
+/** How large the disc of a point is, how long its tip is, and how far that stays off a head. */
+export const DISC_PX = 10;
+const [STEM_PX, OFF_PX] = [7, 3];
+
+export interface PointPinLayout {
+  readonly box: readonly [x: number, y: number, w: number, h: number];
+  readonly disc: Readonly<{ x: number; y: number }>;
+  readonly tip: Readonly<{ x: number; y: number }> | null;
+}
+
+/** Shared canvas-space layout for a painted point or area, used by both painting and hit testing. */
+export function pointPinLayout(
+  point: PaintedPoint,
+  corner: Readonly<{ x: number; y: number }>,
+  zoom: number,
+  size: Pick<Rect, "w" | "h">,
+): PointPinLayout | null {
+  const { rect, isSomeone, isArea, nth, of } = point;
+  const x = corner.x + rect.x * zoom;
+  const y = corner.y + rect.y * zoom;
+  const w = rect.w * zoom;
+  const h = rect.h * zoom;
+  if (x + w <= 0 || y + h <= 0 || x >= size.w || y >= size.h) return null;
+  const inside = (at: number, end: number) =>
+    Math.min(end - DISC_PX - 1, Math.max(DISC_PX + 1, at));
+  if (isArea) {
+    return {
+      box: [x, y, w, h],
+      disc: { x: inside(x, size.w), y: inside(y, size.h) },
+      tip: null,
+    };
+  }
+  const far = STEM_PX + DISC_PX;
+  const [over, under] = isSomeone ? [y - OFF_PX, y + h + OFF_PX] : [y + h / 2, y + h / 2];
+  // Below them where there is no room above.
+  const isUnder = over - far < DISC_PX + 1;
+  const tip = { x: x + w / 2, y: isUnder ? under : over };
+  const atX = inside(tip.x + (nth - (of - 1) / 2) * (2 * DISC_PX + 2), size.w);
+  const atY = inside(tip.y + (isUnder ? far : -far), size.h);
+  return { box: [x, y, w, h], disc: { x: atX, y: atY }, tip };
+}
+
 interface Painted {
   /** How far from their square whoever is picked still is, in squares. */
   readonly lag?: Square | undefined;
@@ -172,6 +228,12 @@ interface Painted {
   readonly read?: Readonly<{ at: MapMark | Square; by: number }> | undefined;
   /** What waits for an answer. */
   readonly suggested?: readonly Suggested[] | undefined;
+  /** What you point at for your message. */
+  readonly points?: readonly PaintedPoint[] | undefined;
+  /** Live rectangular area preview while dragging or stretching by keyboard. */
+  readonly draftArea?: Rect | undefined;
+  /** Keyboard pointing cursor square on the map. */
+  readonly cursor?: Square | undefined;
   /** Points to what the agent means, while that is out of view. */
   readonly arrow?: EdgeArrow | undefined;
 }
@@ -227,6 +289,9 @@ export function paintMap(
     arrow,
     read,
     suggested = [],
+    points = [],
+    draftArea,
+    cursor,
   }: Painted = {},
 ): void {
   const [width, height] = [size.w * density, size.h * density].map(Math.round);
@@ -503,6 +568,69 @@ export function paintMap(
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
   };
+  /** A dashed rectangular preview while dragging or stretching an area. */
+  const paintDraftArea = (rect: Rect) => {
+    const [x, y, w, h] = onCanvas(rect);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+    ctx.fillRect(x, y, w, h);
+    ctx.setLineDash([6, 4]);
+    edged(ctx, "white", 2, () => ctx.strokeRect(x, y, w, h));
+    ctx.setLineDash([]);
+  };
+  /** Visible square cursor for keyboard pointing. */
+  const paintCursor = (at: Square) => {
+    const [x, y, w, h] = onCanvas(squareRect(at));
+    edged(ctx, "white", 2, () => ctx.strokeRect(x, y, w, h));
+    const [cx, cy, arm] = [x + w / 2, y + h / 2, Math.min(5, Math.max(2, Math.min(w, h) / 4))];
+    ctx.beginPath();
+    ctx.moveTo(cx - arm, cy);
+    ctx.lineTo(cx + arm, cy);
+    ctx.moveTo(cx, cy - arm);
+    ctx.lineTo(cx, cy + arm);
+    edged(ctx, "white", 1.5, () => ctx.stroke());
+  };
+  /** A white disc with a dark edge, and for areas a dashed frame around its squares. */
+  const paintPoint = (point: PaintedPoint) => {
+    const layout = pointPinLayout(point, corner, zoom, size);
+    if (!layout) return;
+    const { n, isArea, isLit } = point;
+    const {
+      box: [x, y, w, h],
+      disc,
+      tip,
+    } = layout;
+    if (isArea) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${isLit ? "0.22" : "0.10"})`;
+      ctx.fillRect(x, y, w, h);
+      ctx.setLineDash([6, 4]);
+      edged(ctx, "white", isLit ? 3.5 : 2, () => ctx.strokeRect(x, y, w, h));
+      ctx.setLineDash([]);
+    } else if (isLit) {
+      edged(ctx, "white", 2.5, () => ctx.strokeRect(x, y, w, h));
+    }
+    if (isLit) {
+      ctx.beginPath();
+      ctx.arc(disc.x, disc.y, DISC_PX + 3, 0, 2 * Math.PI);
+      edged(ctx, "white", 2, () => ctx.stroke());
+    }
+    ctx.beginPath();
+    if (tip) {
+      const side = Math.atan2(tip.y - disc.y, tip.x - disc.x);
+      ctx.arc(disc.x, disc.y, DISC_PX, side + Math.PI / 5, side - Math.PI / 5);
+      ctx.lineTo(tip.x, tip.y);
+      ctx.closePath();
+    } else {
+      ctx.arc(disc.x, disc.y, DISC_PX, 0, 2 * Math.PI);
+    }
+    edged(ctx, "rgb(12, 14, 18)", 2, () => ctx.stroke());
+    ctx.fillStyle = "white";
+    ctx.fill();
+    ctx.font = "600 13px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgb(12, 14, 18)";
+    ctx.fillText(`${n}`, disc.x, disc.y + 0.5);
+  };
   // Smaller squares have no room for a number that can be read.
   const crowds = zoom < ZOOM_MIN ? [] : scene.crowds;
 
@@ -538,6 +666,9 @@ export function paintMap(
     strokeOwn("place", 2, () => ctx.strokeRect(...onCanvas(squareRect(square))));
   for (const crowd of crowds) if (isOn(crowd, picked)) paintCount(crowd);
   if (read) paintRead(read.at, read.by);
+  if (draftArea) paintDraftArea(draftArea);
+  if (cursor) paintCursor(cursor);
+  for (const point of points) paintPoint(point);
   if (arrow) paintArrow(ctx, arrow);
 }
 

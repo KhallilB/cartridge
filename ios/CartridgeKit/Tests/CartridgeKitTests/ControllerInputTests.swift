@@ -101,6 +101,24 @@ private func held(_ buttons: PadButton..., stick: SIMD2<Float> = .zero) -> PadSt
     #expect(input.actions == [.fast, .tray])
   }
 
+  @Test func aWaveringStickIsNoPressButEveryKeyIs() {
+    var input = InputMixer()
+    input.holdUntilReleased()
+    for push in [0.3, 0.4, 0.3, 0.4] as [Float] { input.pad(held(stick: [push, 0]), map: .nintendo) }
+    #expect(input.keys(at: 0) == .right)
+    #expect(!input.isPressed(at: 0))
+    input.pad(held(.right, stick: [0.4, 0]), map: .nintendo)
+    #expect(input.isPressed(at: 0), "the D-pad")
+    input.pad(held(.east), map: .nintendo)
+    #expect(input.isPressed(at: 0), "a button")
+    input.pad(nil, map: .nintendo)
+    input.keyboard(.b)
+    #expect(input.isPressed(at: 0), "a typed key")
+    input.keyboard([])
+    input.touch(.l, at: 0)
+    #expect(input.isPressed(at: 0), "a key on the screen")
+  }
+
   @Test func stickMovesOnlyPastTheDeadZone() {
     var input = InputMixer()
     let places: [(SIMD2<Float>, KeySet)] = [
@@ -171,6 +189,34 @@ private func held(_ buttons: PadButton..., stick: SIMD2<Float> = .zero) -> PadSt
     input.holdUntilReleased()
     input.touch(.a, at: 1)
     #expect(input.keys(at: 1) == .a)
+  }
+
+  @Test func aStickThatNeverComesBackDoesntSilenceTheButtons() {
+    var input = InputMixer()
+    input.pad(held(.r2, stick: [0.4, 0]), map: .nintendo)
+    input.holdUntilReleased()
+    input.pad(held(.r2, .east, stick: [0.4, 0]), map: .nintendo)
+    #expect(input.keys(at: 0).isEmpty, "one more button isn't letting go")
+    #expect(input.actions.isEmpty, "actions wait with the buttons")
+
+    input.pad(held(stick: [0.4, 0]), map: .nintendo)
+    input.pad(held(.r2, .east, stick: [0.4, 0]), map: .nintendo)
+    #expect(input.isPressed(at: 0))
+    #expect(input.keys(at: 0) == .a, "the stick still waits")
+    #expect(input.actions == [.fast])
+
+    input.pad(held(.east), map: .nintendo)
+    input.pad(held(.east, stick: [0.4, 0]), map: .nintendo)
+    #expect(input.keys(at: 0) == [.a, .right], "let go once, the stick counts again")
+  }
+
+  @Test func aHeldButtonDoesntSilenceAStickThatWasLetGo() {
+    var input = InputMixer()
+    input.pad(held(.east, stick: [1, 0]), map: .nintendo)
+    input.holdUntilReleased()
+    input.pad(held(.east), map: .nintendo)
+    input.pad(held(.east, stick: [1, 0]), map: .nintendo)
+    #expect(input.keys(at: 0) == .right)
   }
 
   @Test func slidingAcrossTheDpadNeverPressesBothWays() {

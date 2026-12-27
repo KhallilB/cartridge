@@ -423,20 +423,45 @@ impl Gen3Adapter {
         let mut in_place_ptr_counts: BTreeMap<u32, usize> = BTreeMap::new();
         let mut collected = Vec::with_capacity(self.profile.tables.records.len());
         for (table_id, table) in &self.profile.tables.records {
-            if let Some(check) = &table.shape_check {
-                if check_table_shape(rom, table_id, table, check, &self.profile.name_lists).is_err()
-                {
-                    continue;
-                }
-            }
-            let pairs =
-                collect_table_integrity(rom, base_rom, table_id, table, &mut in_place_ptr_counts)
-                    .map_err(|_| self.unreadable())?;
-            collected.push((table_id.as_str(), table, pairs));
+            let disabled = table.shape_check.as_ref().is_some_and(|check| {
+                check_table_shape(rom, table_id, table, check, &self.profile.name_lists).is_err()
+            });
+            let pairs = collect_table_integrity(
+                rom,
+                base_rom,
+                table_id,
+                table,
+                &mut in_place_ptr_counts,
+                disabled,
+            )
+            .map_err(|_| self.unreadable())?;
+            collected.push((disabled, table_id.as_str(), table, pairs));
         }
         if let Some(base) = base_rom {
             let mut free_space_ledger = Vec::new();
-            for (table_id, table, pairs) in collected {
+            // Seed ledger with resolvable repointed spans from shape-disabled tables first.
+            for &(disabled, _, table, ref pairs) in &collected {
+                if !disabled {
+                    continue;
+                }
+                let Some(members) = table.members.as_ref() else {
+                    continue;
+                };
+                for (_, current, orig) in pairs {
+                    if current.ptr == orig.ptr {
+                        continue;
+                    }
+                    if let Some(bytes) = current.total_bytes(members) {
+                        if let Some(end) = current.offset.checked_add(bytes) {
+                            free_space_ledger.push(current.offset..end);
+                        }
+                    }
+                }
+            }
+            for (disabled, table_id, table, pairs) in collected {
+                if disabled {
+                    continue;
+                }
                 verify_table_integrity(
                     base,
                     table_id,
@@ -840,9 +865,7 @@ impl Gen3Adapter {
     fn live_member_spans(&self, rom: &[u8]) -> Vec<Range<usize>> {
         let mut spans = Vec::new();
         for (schema_id, table) in &self.profile.tables.records {
-            if !self.table_enabled(rom, schema_id) {
-                continue;
-            }
+            // Reserve resolvable spans even on shape-disabled tables so allocations never collide.
             let Some(members) = table.members.as_ref() else {
                 continue;
             };
@@ -881,9 +904,6 @@ impl Gen3Adapter {
     fn member_ptr_counts(&self, rom: &[u8]) -> BTreeMap<u32, usize> {
         let mut counts = BTreeMap::new();
         for (schema_id, table) in &self.profile.tables.records {
-            if !self.table_enabled(rom, schema_id) {
-                continue;
-            }
             if let Some(members) = &table.members {
                 count_member_ptrs(rom, schema_id, table, members, &mut counts);
             }
@@ -1920,6 +1940,7 @@ fn collect_table_integrity<'a>(
     table_id: &str,
     table: &'a TableDescriptor,
     in_place_ptr_counts: &mut BTreeMap<u32, usize>,
+    skip_unresolvable: bool,
 ) -> Result<Vec<(usize, ResolvedMembers<'a>, ResolvedMembers<'a>)>, String> {
     let table_end = table
         .record_size
@@ -1927,6 +1948,9 @@ fn collect_table_integrity<'a>(
         .and_then(|n| table.offset.checked_add(n))
         .ok_or_else(|| format!("table '{table_id}' bounds overflow"))?;
     if table_end > rom.len() {
+        if skip_unresolvable {
+            return Ok(Vec::new());
+        }
         return Err(format!("table '{table_id}' exceeds ROM size"));
     }
     let Some(members) = table.members.as_ref() else {
@@ -1944,14 +1968,25 @@ fn collect_table_integrity<'a>(
         let rec = rom
             .get(start..end)
             .ok_or_else(|| format!("table '{table_id}' record {idx} out of bounds"))?;
-        let current = resolve_members(rom, rec, table, members, start)
-            .map_err(|err| format!("table '{table_id}' record {idx}: {err}"))?;
+        let current = match resolve_members(rom, rec, table, members, start) {
+            Ok(m) => m,
+            Err(_) if skip_unresolvable => continue,
+            Err(err) => return Err(format!("table '{table_id}' record {idx}: {err}")),
+        };
         if let Some(base) = base_rom {
-            let base_rec = base
-                .get(start..end)
-                .ok_or_else(|| format!("table '{table_id}' base record {idx} out of bounds"))?;
-            let orig = resolve_members(base, base_rec, table, members, start)
-                .map_err(|err| format!("table '{table_id}' base record {idx}: {err}"))?;
+            let Some(base_rec) = base.get(start..end) else {
+                if skip_unresolvable {
+                    continue;
+                }
+                return Err(format!(
+                    "table '{table_id}' base record {idx} out of bounds"
+                ));
+            };
+            let orig = match resolve_members(base, base_rec, table, members, start) {
+                Ok(m) => m,
+                Err(_) if skip_unresolvable => continue,
+                Err(err) => return Err(format!("table '{table_id}' base record {idx}: {err}")),
+            };
             if (orig.size > 0 || members.terminator_u16.is_some())
                 && current.ptr == orig.ptr
                 && orig.ptr != 0

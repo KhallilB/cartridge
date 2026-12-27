@@ -1,10 +1,29 @@
 import { formatOffset } from "../hex/hexModel";
+import type { FieldValue } from "../inspector/model";
 import type { Square } from "../map/look";
 import { inWords } from "../map/place";
 
 interface OnMap {
   readonly mapId: string;
   readonly mapName: string;
+}
+
+/** What the user changed in one record and didn't save yet. */
+export interface Changes {
+  readonly kind: "changes";
+  /** The suggestion they changed it in. Null for their own unsaved changes. */
+  readonly suggestionId: string | null;
+  readonly schemaId: string;
+  readonly entityId: string;
+  readonly label: string;
+  /** Where they stand, when someone else on the map has the same name. */
+  readonly at?: Square;
+  /** It is in a suggestion that isn't under review, which the words then say. */
+  readonly isAside?: boolean;
+  /** Each change as the editor says it, in the order of `fields`. */
+  readonly words: readonly string[];
+  /** Null is what the game has, while that isn't read. */
+  readonly fields: readonly (readonly [name: string, value: FieldValue | null])[];
 }
 
 /** Something the user pointed at with @ or picked on a map, sent along with their message. */
@@ -17,32 +36,45 @@ export type Attachment =
       readonly label: string;
       /** Where they stand, when picked on a map. */
       readonly at?: Square & Pick<OnMap, "mapName">;
+      /** Someone else on the map has the same name. */
+      readonly isShared?: boolean;
     }
   | ({ readonly kind: "map" } & OnMap)
   | ({ readonly kind: "place" } & OnMap & Square)
+  | Changes
   | { readonly kind: "bytes"; readonly start: number; readonly end: number };
 
 const HEADER = "\n\nAttached records and bytes:\n";
 const MAX_QUERY = 40;
 const MAX_NAME = 80;
 /** Brackets hold the ids. The rest can't be seen, turns text around, or hides words in a name. */
-const NOT_IN_NAMES = /[[\]\ufff9-\ufffb]|(?![\u200c\u200d])\p{Default_Ignorable_Code_Point}/gu;
+const NOT_IN_NAMES =
+  /[[\]\u2800\ufff9-\ufffb]|(?![\u200c\u200d])\p{Default_Ignorable_Code_Point}/gu;
 /** Some scripts and emoji need these two, but only between what can be seen. */
 const EDGE_JOINERS = /(^|[\s\p{Cc}])[\u200c\u200d]|[\u200c\u200d](?=[\s\p{Cc}]|$)/gu;
 
+/** The same characters in exact text, which has to keep them. */
+const UNSEEN = /[\p{Cc}\p{Zl}\p{Zp}\u2800\ufff9-\ufffb]|\p{Default_Ignorable_Code_Point}/gu;
+
+/** Text from the game on one line, without what can't be seen or looks like an id. */
+export const plainText = (text: string): string =>
+  text
+    .replace(NOT_IN_NAMES, "")
+    .replace(/([\u200c\u200d])[\u200c\u200d]+/g, "$1")
+    .replace(EDGE_JOINERS, "$1")
+    .replace(/[\s\p{Cc}]+/gu, " ")
+    .trim();
+
 /** A name from the game, kept from looking like an id or another line of the message. */
 export function plainName(name: string): string {
-  const letters = [
-    ...name
-      .replace(NOT_IN_NAMES, "")
-      .replace(/([\u200c\u200d])[\u200c\u200d]+/g, "$1")
-      .replace(EDGE_JOINERS, "$1")
-      .replace(/[\s\p{Cc}]+/gu, " ")
-      .trim(),
-  ];
+  const letters = [...plainText(name)];
   if (letters.length > MAX_NAME) return `${letters.slice(0, MAX_NAME).join("")}…`;
   return letters.join("") || "No name";
 }
+
+/** A name with its square, as the list on the map tells apart those who share one. */
+export const nameAt = (name: string, at: Square | undefined): string =>
+  `${plainName(name)}${at ? ` (${at.x}, ${at.y})` : ""}`;
 
 export function attachmentLabel(attachment: Attachment): string {
   switch (attachment.kind) {
@@ -55,11 +87,24 @@ export function attachmentLabel(attachment: Attachment): string {
       return plainName(attachment.mapName);
     case "place":
       return `${inWords(attachment)} on ${plainName(attachment.mapName)}`;
+    case "changes":
+      return `${nameAt(attachment.label, attachment.at)}, with your changes${attachment.isAside ? " to a suggestion" : ""}: ${attachment.words.join(", ")}`;
     case "bytes": {
       const [start, end] = [formatOffset(attachment.start), formatOffset(attachment.end)];
       return start === end ? `Bytes ${start}` : `Bytes ${start}-${end}`;
     }
   }
+}
+
+/** One line of JSON. What can't be seen is escaped, so the value stays exact. */
+function exactValues(fields: Changes["fields"]): string {
+  const values = Object.fromEntries(fields.map(([name, value]) => [name, value?.value ?? null]));
+  const toAscii = (unseen: string) =>
+    Array.from(
+      { length: unseen.length },
+      (_, i) => `\\u${unseen.charCodeAt(i).toString(16).padStart(4, "0")}`,
+    ).join("");
+  return JSON.stringify(values).replace(UNSEEN, toAscii);
 }
 
 /** The exact ids for the agent, which its tools take. Bytes are named by their label. */
@@ -71,6 +116,12 @@ function idsOf(attachment: Attachment): string {
       return `map_id=${attachment.mapId}`;
     case "place":
       return `map_id=${attachment.mapId} x=${attachment.x} y=${attachment.y}`;
+    case "changes": {
+      const { suggestionId, schemaId, entityId, fields } = attachment;
+      const of = suggestionId === null ? "you" : `suggestion suggestion_id=${suggestionId}`;
+      const values = exactValues(fields);
+      return `changes_of=${of} schema_id=${schemaId} entity_id=${entityId} fields=${values}`;
+    }
     case "bytes":
       return "";
   }
@@ -101,7 +152,9 @@ export function splitPrompt(sent: string): {
   }
   return {
     text: sent.slice(0, at),
-    attachments: lines.map((line) => line.slice(2).replace(/ \[(?:schema_id|map_id)=.*\]$/, "")),
+    attachments: lines.map((line) =>
+      line.slice(2).replace(/ \[(?:schema_id|map_id|changes_of)=.*\]$/, ""),
+    ),
   };
 }
 

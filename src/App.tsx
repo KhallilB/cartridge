@@ -35,12 +35,13 @@ import { LibraryHome } from "./library/LibraryHome";
 import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
-import { MapViewer } from "./map/MapViewer";
+import { MapViewer, type MapViewerProps } from "./map/MapViewer";
 import { type MapLook, refKey } from "./map/look";
 import { type MapStore, createMapStore, mapBusy, useMapState } from "./map/mapStore";
 import { useAgentLook } from "./map/useAgentLook";
 import { usePointerNear } from "./map/usePointerNear";
 import type { RecordRef } from "./outcome/model";
+import { type ShownRecords, ShownRecordsContext, createShownRecords } from "./outcome/shownRecords";
 import { useExportPatch } from "./project/ExportPatchButton";
 import type { PickPatchDestination } from "./project/exportPatch";
 import type { PickRom } from "./project/openProject";
@@ -84,6 +85,13 @@ const AppContext = (p: {
   </Toast.Provider>
 );
 
+/** The map, which tells the chat what is changed on it. */
+const TellingMap = ({ shown, ...map }: MapViewerProps & { readonly shown: ShownRecords }) => (
+  <ShownRecordsContext value={shown}>
+    <MapViewer {...map} />
+  </ShownRecordsContext>
+);
+
 export function App({
   client: injectedClient,
   initialProjectId,
@@ -106,6 +114,7 @@ export function App({
     unsavedAdjustments(adjustments, ready?.proposals ?? [], headRev),
   );
   // Read through a ref, as a new `canFollow` would start the studio store again.
+  const [shownOnMap] = useState(createShownRecords);
   const latestAdjustments = useRef(adjustments);
   useEffect(() => {
     latestAdjustments.current = adjustments;
@@ -540,6 +549,7 @@ export function App({
                   agentStatus={agentStatus}
                   message={message}
                   map={hasMaps && isAtMap ? heldMap.store : undefined}
+                  onMap={shownOnMap}
                   onSetUpAgent={openAgents}
                   escapeCloses={escapeCloses}
                   links={links}
@@ -572,7 +582,8 @@ export function App({
               onOpenTool={(tool) => openTool(tool, { focus: true })}
               inspector={inspector}
               map={
-                <MapViewer
+                <TellingMap
+                  shown={shownOnMap}
                   client={client}
                   projectId={project.id}
                   headRev={headRev}

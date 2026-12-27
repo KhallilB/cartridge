@@ -11,6 +11,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { AdjustmentStore } from "../approvals/adjustments";
+import { evaluateProposal } from "../approvals/model";
 import { useCheckpoints } from "../approvals/useCheckpoints";
 import { restoreCheckpoint, restoreRevision, whyNotSaved } from "../approvals/versionActions";
 import type { EditGuard } from "../inspector/useUnsavedEdits";
@@ -19,6 +20,7 @@ import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
 import { LookedAt } from "../map/LookedAt";
 import type { MapStore } from "../map/mapStore";
+import type { ShownRecords } from "../outcome/shownRecords";
 import { isComposing, isPopupOpen } from "../shell/useShortcuts";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
@@ -28,7 +30,7 @@ import { Composer } from "./Composer";
 import { MapChip, useMapPick } from "./MapChip";
 import { Milestone } from "./Milestone";
 import { ToolStrip } from "./ToolStrip";
-import { type Attachment, attachmentKey, splitPrompt, withContext } from "./context";
+import { type Attachment, type Changes, attachmentKey, splitPrompt, withContext } from "./context";
 import { type DraftStore, EMPTY_DRAFT, createDraftStore, joinDrafts } from "./draft";
 import {
   type ChatItem,
@@ -45,6 +47,8 @@ const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
 /** Older checkpoints stay in their own panel, so the chat opens on the conversation. */
 const SAVED_SHOWN = 3;
 const STICK_PX = 64;
+const SETTLED =
+  "The suggestion you changed isn't waiting any more. Your message wasn't sent. Check what goes with it, then send it again.";
 const STARTERS = [
   { label: "Explore changes", text: "What can I change in this game?" },
   { label: "Show records", text: "Show me some of its records" },
@@ -68,6 +72,8 @@ export interface AgentChatPaneProps {
   readonly message?: DraftStore;
   /** The map you look at, if any. What is picked on it goes with your message. */
   readonly map?: MapStore;
+  /** What the editor on that map shows. */
+  readonly onMap?: ShownRecords;
   readonly onSetUpAgent?: () => void;
   /** Escape has a panel to close first, so it shouldn't stop the reply yet. */
   readonly escapeCloses?: boolean;
@@ -195,10 +201,14 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   useEffect(() => setLive(true), []);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const isSetUp = agent !== undefined && agentStatus?.configured === true;
-  const picked = useMapPick(
-    { client, projectId, headRev, schemas },
-    isSetUp ? props.map : undefined,
-  );
+  const source = { client, projectId, headRev, schemas };
+  const map = isSetUp ? props.map : undefined;
+  const picked = useMapPick(source, map);
+  const changes = useRef<readonly Changes[]>([]);
+  const latest = useRef({ proposals, headRev });
+  useLayoutEffect(() => {
+    latest.current = { proposals, headRev };
+  }, [proposals, headRev]);
   const subject = useRef<string | null>(null);
   subject.current = picked?.subject ?? null;
   if (error && error.about !== null && error.about !== subject.current) setError(null);
@@ -273,6 +283,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     const text = draft.text.trim();
     if (!agent || !text || streaming) return;
     const sent = draft;
+    const changed = changes.current;
     const before = lastPrompt.current;
     let isChecked = !picked?.attachment;
     setError(null);
@@ -291,7 +302,12 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           stopCheck.current = null;
         });
         const isOther = (item: Attachment) => attachmentKey(item) !== attachmentKey(about);
-        attachments = [about, ...attachments.filter(isOther)];
+        const { proposals, headRev } = latest.current;
+        const isWaiting = ({ suggestionId }: Changes) =>
+          suggestionId === null ||
+          proposals.some((p) => p.id === suggestionId && evaluateProposal(p, headRev).eligible);
+        if (!changed.every(isWaiting)) throw new Error(SETTLED);
+        attachments = [about, ...changed, ...attachments.filter(isOther)];
         isChecked = true;
       }
       await agent.sendMessage({ project_id: projectId, prompt: withContext(text, attachments) });
@@ -360,8 +376,9 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             <p>{text}</p>
             {attachments.length > 0 && (
               <ul className="crt-attachments" aria-label="Attached">
-                {attachments.map((attachment) => (
-                  <li key={attachment} className="crt-attachment">
+                {attachments.map((attachment, i) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: two can say the same, and none move.
+                  <li key={i} className="crt-attachment">
                     {attachment}
                   </li>
                 ))}
@@ -563,7 +580,22 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           draft={draft}
           onDraftChange={setDraft}
           inputRef={inputRef}
-          picked={picked && <MapChip pick={picked} onLeaveOut={() => inputRef.current?.focus()} />}
+          picked={
+            picked &&
+            map &&
+            props.onMap && (
+              <MapChip
+                {...source}
+                map={map}
+                onMap={props.onMap}
+                proposals={proposals}
+                adjustments={props.adjustments}
+                pick={picked}
+                shown={changes}
+                onLeaveOut={() => inputRef.current?.focus()}
+              />
+            )
+          }
           streaming={streaming}
           onSend={() => void send()}
           onStop={stop}

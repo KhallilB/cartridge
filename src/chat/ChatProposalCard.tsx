@@ -1,5 +1,5 @@
 import { Button } from "@kb.ui/react";
-import { type RefObject, useRef } from "react";
+import { type RefObject, useRef, useState } from "react";
 import { ProposalCard } from "../approvals/ProposalCard";
 import type { AdjustmentStore } from "../approvals/adjustments";
 import { isOutside, placesIn } from "../approvals/bytePlaces";
@@ -71,16 +71,24 @@ function ClosedSuggestion(
 export function ChatProposalCard(props: ChatProposalCardProps) {
   const place = useRef<HTMLDivElement>(null);
   useMakeRoom(place);
+  /** The card, or the line it became by the time it is asked for. */
+  const [now] = useState(() => ({
+    get current() {
+      return place.current?.querySelector<HTMLElement>("[tabindex='-1']") ?? null;
+    },
+  }));
   return (
     <div ref={place} className="crt-chat-suggestion">
-      <Suggestion {...props} />
+      <Suggestion {...props} afterSave={now} />
     </div>
   );
 }
 
 /** Read against the version it was made for. */
-function Suggestion(props: ChatProposalCardProps) {
-  const { proposal, headRev, links, onCommitted, onBeforeCommit, ...card } = props;
+function Suggestion(
+  props: ChatProposalCardProps & { readonly afterSave: RefObject<HTMLElement | null> },
+) {
+  const { proposal, headRev, links, onCommitted, onBeforeCommit, afterSave, ...card } = props;
   const { status, patch_json, expected_revision: madeFor } = proposal;
   const line = useRef<HTMLParagraphElement>(null);
   if (status !== "pending" && status !== "committed")
@@ -125,7 +133,9 @@ function Suggestion(props: ChatProposalCardProps) {
       }
       onCommitted={onCommitted}
       onBeforeApprove={
-        makesVersion && onBeforeCommit ? (run) => onBeforeCommit(run, proposal.id) : undefined
+        makesVersion && onBeforeCommit
+          ? (run) => onBeforeCommit(run, proposal.id, afterSave)
+          : undefined
       }
       onRejected={() => onCommitted?.(headRev)}
     />

@@ -40,6 +40,39 @@ export async function readLook(
   return look;
 }
 
+interface MapReads {
+  readonly art: Promise<DecodedMapImage>;
+  readonly look: Promise<MapLook>;
+}
+/** Enough for the open map and the pictures round it. An art can be large. */
+const MAPS_KEPT = 8;
+const maps = new WeakMap<StudioClient, Map<string, MapReads>>();
+/** A version's maps never change, so each is read once. One that fails is read again. */
+export function readMapOnce(
+  client: StudioClient,
+  projectId: string,
+  mapId: string,
+  rev: number,
+): MapReads {
+  const kept = maps.get(client) ?? new Map<string, MapReads>();
+  maps.set(client, kept);
+  const key = JSON.stringify([projectId, mapId, rev]);
+  const reads = kept.get(key) ?? {
+    art: readMapArt(client, projectId, mapId, rev),
+    look: readLook(client, projectId, mapId, rev),
+  };
+  const isNew = !kept.has(key);
+  // The one that wasn't used for longest is the first to go.
+  kept.delete(key);
+  kept.set(key, reads);
+  for (const oldest of kept.keys()) if (kept.size > MAPS_KEPT) kept.delete(oldest);
+  if (isNew)
+    Promise.all([reads.art, reads.look]).catch(() => {
+      if (kept.get(key) === reads) kept.delete(key);
+    });
+  return reads;
+}
+
 /** Shows a map's art before its marks, but keeps old marks until a newer version has both. */
 export function useMapView(
   client: StudioClient,
@@ -51,13 +84,14 @@ export function useMapView(
   useEffect(() => {
     if (mapId === null) return setHeld(undefined);
     const load = new AbortController();
-    const reading = settle(readMapArt(client, projectId, mapId, rev));
+    const { art, look } = readMapOnce(client, projectId, mapId, rev);
+    const reading = settle(art);
     void reading.then((art) => {
       const now = { mapId, rev, art, look: LOADING };
       const whole = (old: MapView) => old.art.status === "ready" && old.look.status === "ready";
       if (!load.signal.aborted) setHeld((old) => (old?.mapId === mapId && whole(old) ? old : now));
     });
-    void settle(readLook(client, projectId, mapId, rev)).then(async (look) => {
+    void settle(look).then(async (look) => {
       const art = await reading;
       if (!load.signal.aborted) setHeld({ mapId, rev, art, look });
     });

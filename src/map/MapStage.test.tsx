@@ -2173,10 +2173,13 @@ describe("Sprites on the stage", () => {
     const tall = { ...looks("1", 20, 32), y: 0 };
     const from = { x: 20, y: 10 };
     const to = { x: 20, y: 0 };
+    const moved = {
+      ...{ proposalId: "a", key: markKey(who), person: "" },
+      isTheirs: true,
+      room: null,
+    };
     show({
-      suggested: [
-        { proposalId: "a", key: markKey(who), from, to, mark: tall, isTheirs: true, room: null },
-      ],
+      suggested: [{ ...moved, from, to, mark: tall }],
     });
     await arrive();
     expect(copies.map(({ from }) => from.height).sort()).toEqual([16, 32]);
@@ -3648,6 +3651,7 @@ describe("What the agent suggests", () => {
   const moving = (proposalId: string, who: MapMark, x: number, y: number): MapSuggestion => ({
     proposalId,
     key: markKey(who),
+    person: `${who.record?.schema_id}:${who.record?.id}`,
     from: { x: who.x, y: who.y },
     to: { x, y },
     mark: { ...who, x, y },
@@ -3894,6 +3898,41 @@ describe("What the agent suggests", () => {
       expect(rest()?.zoom).toBeGreaterThan(before * 2);
       expect(store.getSnapshot().review).toBeNull();
       expect(waiting.size).toBe(0);
+    });
+
+    it("leave the one that stays to pan the map, which opens and moves nothing", () => {
+      const { canvas, onSquare, rest, store } = ready();
+      for (const id of [1, 2]) fireEvent.pointerDown(canvas, finger(id, 40 + 60 * id));
+      fireEvent.pointerMove(canvas, finger(2, 280));
+      settle();
+      fireEvent.pointerUp(canvas, finger(2, 280, 0));
+      const zoom = rest()?.zoom ?? 0;
+      settle();
+      const before = drawn.at(-1)?.x ?? 0;
+      // A finger is never quite still.
+      fireEvent.pointerMove(canvas, finger(1, 98));
+      settle();
+      expect(drawn.at(-1)?.x).toBe(before);
+      fireEvent.pointerMove(canvas, finger(1, 80));
+      settle();
+      expect(drawn.at(-1)?.x).toBeCloseTo(before - 20);
+      fireEvent.pointerUp(canvas, finger(1, 80, 0));
+      fireEvent.click(canvas, finger(1, 80, 0));
+      letGo();
+      expect([rest()?.zoom, waiting.size]).toEqual([zoom, 0]);
+      expect(store.getSnapshot()).toMatchObject({ review: null, draft: [], drag: null });
+      expect(onSquare).not.toHaveBeenCalled();
+    });
+
+    it("are left to WebKit where it tells of a pinch by itself", () => {
+      vi.stubGlobal("GestureEvent", class {});
+      const { canvas, rest, store } = ready();
+      const before = rest()?.zoom ?? 0;
+      fireEvent.pointerDown(canvas, finger(1, 100));
+      spread(canvas);
+      expect(rest()?.zoom).toBe(before);
+      expect(store.getSnapshot().review).toBeNull();
+      vi.unstubAllGlobals();
     });
 
     it("put an outline back that one of them was moving", () => {

@@ -17,6 +17,8 @@ import { capabilityCopy } from "../shell/capabilityCopy";
 import { SlimAlert } from "../ui/SlimAlert";
 import { ignoreHeld } from "../ui/ignoreHeld";
 import { ByteChange } from "./ByteChange";
+import { SuggestedMaps } from "./SuggestedMaps";
+import { type PeopleSteps, SuggestedPeople } from "./SuggestedPeople";
 import { SuggestedRecordList } from "./SuggestedRecordList";
 import { ShowBytes, WhatChanges } from "./WhatChanges";
 import { type AdjustmentStore, type Decision, useAdjustmentStore } from "./adjustments";
@@ -32,6 +34,8 @@ import {
   patchesToShow,
   recordEditsIn,
 } from "./model";
+import { approveWords, inWords, peopleIn, personAt } from "./people";
+import { usePointedCard } from "./pointedAt";
 import { ReviewedOnMap } from "./reviewedOnMap";
 import { SUBJECTS, severalRecords, summarize } from "./suggestionWords";
 import { useExpiry } from "./useExpiry";
@@ -70,6 +74,8 @@ export interface ProposalCardProps {
   readonly onOpenBytes?: (offset: number) => void;
   /** Reviews it on the map where one of its records has a place. */
   readonly onShowOnMap?: ((mapId: string) => void) | undefined;
+  /** Shows several people one at a time, with a way from one to the next. */
+  readonly steps?: PeopleSteps;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeApprove?: (run: () => void) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
@@ -163,7 +169,9 @@ export function ProposalCard(p: ProposalCardProps) {
   const { records, loading, failed, refused, edited, editsToSave } = suggestion;
   const inBytes = payload?.kind === "byte_patches" ? payload : null;
   const description = inBytes?.description ?? null;
-  const named = known ?? records[0]?.label;
+  const people = peopleIn(records);
+  const own = records.length > 1 ? undefined : p.subject;
+  const named = people.length > 1 ? inWords(people) : (own ?? people[0]?.label);
   const unnamed = payload ? SUBJECTS[payload.kind] : "this game";
   const subject = named ?? unnamed;
   const words = description?.whatChanges;
@@ -352,9 +360,16 @@ export function ProposalCard(p: ProposalCardProps) {
         ? "nothing saved yet"
         : "not saved";
   const outOfDate = open && !busy && !eligibility.eligible;
-  const places = records.map(({ preview: { before, after } }) => before.outcome ?? after?.outcome);
-  const onMap = places.find((outcome) => outcome?.place)?.place?.map.id;
+  const onMap = people.find(({ place }) => place)?.place?.map.id;
+  const steps = people.length > 1 ? p.steps : undefined;
+  const at = p.steps && !loading ? personAt(people, p.steps) : undefined;
+  const only = steps && at;
+  useEffect(() => {
+    if (at && at.key !== p.steps?.person) p.steps?.onStart(at.key);
+  });
   const { onShowOnMap } = p;
+  const canShow = open && eligibility.eligible;
+  const pointing = usePointedCard(card, proposal.id, isFolded);
   const hasResult = records.some(({ preview }) => preview.before.outcome);
   const made = {
     client,
@@ -369,6 +384,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const article = (
     <article
       ref={card}
+      {...pointing}
       // Half-typed text stays in it.
       hidden={isFolded}
       tabIndex={-1}
@@ -403,14 +419,32 @@ export function ProposalCard(p: ProposalCardProps) {
       {loading ? (
         <p className="crt-proposal-summary">Loading…</p>
       ) : (
-        <SuggestedRecordList
-          suggestion={suggestion}
-          locked={!open || busy || !eligibility.eligible}
-          waiting={busy}
-          saved={saved}
-          outdated={outOfDate && eligibility.reason === "stale"}
-          onOpenRecord={p.onOpenRecord}
-        />
+        <>
+          {steps && <SuggestedPeople people={people} at={only} onStep={steps.onStep} />}
+          <SuggestedRecordList
+            suggestion={suggestion}
+            people={people}
+            only={only}
+            locked={!open || busy || !eligibility.eligible}
+            waiting={busy}
+            saved={saved}
+            outdated={outOfDate && eligibility.reason === "stale"}
+            onOpenRecord={p.onOpenRecord}
+            above={
+              onShowOnMap &&
+              client &&
+              ((shown) => (
+                <SuggestedMaps
+                  suggestion={suggestion}
+                  client={client}
+                  people={people}
+                  shown={shown}
+                  onShow={canShow ? onShowOnMap : undefined}
+                />
+              ))
+            }
+          />
+        </>
       )}
       {payload && payload.kind !== "record_edits" && payload.kind !== "byte_patches" && (
         <p className="crt-proposal-summary">{summarize(payload, p.checkpoints)}</p>
@@ -463,7 +497,7 @@ export function ProposalCard(p: ProposalCardProps) {
               Open record
             </Button>
           )}
-          {onShowOnMap && onMap !== undefined && open && eligibility.eligible && (
+          {onShowOnMap && onMap !== undefined && canShow && (
             <Button
               type="button"
               variant="ghost"
@@ -510,7 +544,7 @@ export function ProposalCard(p: ProposalCardProps) {
                 asked = true;
               }}
             >
-              {edited ? "Approve with edits" : "Approve"}
+              {approveWords(people, edited)}
             </Button>
           </div>
         )}

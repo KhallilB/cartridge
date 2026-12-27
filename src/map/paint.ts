@@ -28,9 +28,19 @@ export function paintPicture(image: ImageData): HTMLCanvasElement {
   return picture;
 }
 
-export function paintArt({ widthPx, heightPx, pixels }: DecodedMapImage): HTMLCanvasElement {
-  if (typeof ImageData === "undefined") return canvasOf(widthPx, heightPx);
-  return paintPicture(new ImageData(new Uint8ClampedArray(pixels), widthPx, heightPx));
+const arts = new WeakMap<DecodedMapImage, HTMLCanvasElement>();
+/** Painted once, for the map and every small picture of it. */
+export function paintArt(image: DecodedMapImage): HTMLCanvasElement {
+  const known = arts.get(image);
+  if (known) return known;
+  const { widthPx, heightPx, pixels } = image;
+  const art = canvasOf(widthPx, heightPx);
+  if (typeof ImageData !== "undefined")
+    art
+      .getContext("2d")
+      ?.putImageData(new ImageData(new Uint8ClampedArray(pixels), widthPx, heightPx), 0, 0);
+  arts.set(image, art);
+  return art;
 }
 
 type SightLine = Readonly<{ from: MapMark; to: Square }>;
@@ -137,6 +147,8 @@ export interface Suggested {
   readonly by: number;
   /** Pointed at, so it goes over the others and isn't dimmed. */
   readonly isBright: boolean;
+  /** The one that is meant when several are bright, so its outline is wider. */
+  readonly isLit?: boolean;
   /** How many others have their outline around the same square, inside this one. */
   readonly nth: number;
 }
@@ -455,7 +467,8 @@ export function paintMap(
   };
   /** Dashed and never filled, as nothing is decided. Past every ring that is on that square. */
   const paintSuggested = (each: Suggested) => {
-    const { from, to, mark, sprite, by, isBright, nth } = each;
+    const { from, to, mark, sprite, by, isBright, isLit, nth } = each;
+    const wide = 1 + 1.5 * by + (isLit ? 1.5 : 0);
     // The same faint path or ghost again and again would look bright.
     const isAgain =
       !isBright &&
@@ -479,13 +492,13 @@ export function paintMap(
     ctx.globalAlpha = by;
     ctx.setLineDash([dash, dash * 0.8]);
     const isLeftOut = nth >= MOST_NESTED && !isBright;
-    if (!isLeftOut) edged(ctx, "white", 1 + 1.5 * by, () => ctx.strokeRect(x, y, w, h));
+    if (!isLeftOut) edged(ctx, "white", wide, () => ctx.strokeRect(x, y, w, h));
     if (!to && !isLeftOut) {
       // Struck out, as it takes them away.
       ctx.beginPath();
       ctx.moveTo(x, y + h);
       ctx.lineTo(x + w, y);
-      edged(ctx, "white", 1 + 1.5 * by, () => ctx.stroke());
+      edged(ctx, "white", wide, () => ctx.stroke());
     }
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;

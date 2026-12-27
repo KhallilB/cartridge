@@ -640,6 +640,35 @@ describe("what a person changes in a suggestion", () => {
     await waitFor(() => expect(sent).toHaveBeenCalledWith("changes_commit", "p-ember"));
   });
 
+  it("keeps the focus in the chat after Save anyway there", async () => {
+    const { sent } = await start();
+    await open("EMBER");
+    await isOpen("EMBER");
+    type(await box(await cardIn(records()), "Wick"), "0x0z");
+    const approve = (await cardIn(chat())).getByRole("button", { name: "Approve" });
+    act(() => approve.focus());
+    fireEvent.click(approve);
+    const yes = await screen.findByRole("button", { name: "Save anyway" });
+    act(() => yes.focus());
+    // It is saved before the question has faded out.
+    let faded = () => {};
+    const finished = new Promise<void>((done) => {
+      faded = done;
+    });
+    Element.prototype.getAnimations = function () {
+      const isIt = this.matches("[role=dialog]");
+      return isIt ? [{ finished, pending: false, playState: "running" } as never] : [];
+    };
+    fireEvent.click(yes);
+    await waitFor(() => expect(sent).toHaveBeenCalledWith("changes_commit", "p-ember"));
+    await waitFor(() => expect(approve.isConnected).toBe(false));
+    await act(async () => faded());
+    await waitFor(() => expect(question()).toBeNull());
+    Reflect.deleteProperty(Element.prototype, "getAnimations");
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(chat().contains(document.activeElement)).toBe(true);
+  });
+
   describe("while it is being decided", () => {
     const buttons = (card: Card) =>
       card.getAllByRole<HTMLButtonElement>("button", { name: /^(Approve|Reject)/ });

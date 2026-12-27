@@ -39,6 +39,51 @@
   padding-top: var(--crt-space-3);
   border-top: 1px solid var(--crt-stone-border);
 }
+/* Whoever is pointed at on the map. A line beside them, so nothing moves. */
+.crt-proposal-card [data-person][data-lit],
+.crt-proposal-card[data-lit] {
+  outline: 2px solid var(--kb-color-fg);
+  outline-offset: 3px;
+}
+.crt-suggested-maps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--crt-space-2);
+}
+.crt-suggested-people,
+.crt-people-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
+}
+/* A few rows, so that whoever is chosen stays in view under a long list. */
+.crt-people-list {
+  max-height: 152px;
+  padding: 3px;
+  margin: -3px;
+  overflow-y: auto;
+}
+.crt-people-list > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--crt-space-1);
+}
+.crt-people-list p {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 12px;
+  font-weight: var(--crt-weight-semibold);
+  color: var(--kb-color-muted);
+}
+.crt-suggested-people + .crt-suggested-record {
+  padding-top: var(--crt-space-3);
+  border-top: 1px solid var(--crt-stone-border);
+}
+.crt-people-steps {
+  display: flex;
+  align-items: center;
+  gap: var(--crt-space-2);
+}
 @container crt-card (width >= 600px) {
   .crt-record-change[data-result]:not([data-pictured]:not([data-many])) {
     display: grid;

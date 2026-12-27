@@ -550,3 +550,409 @@ describe("A review on the map", () => {
     expect(screen.queryByText("Reviewing on the map")).toBeNull();
   });
 });
+
+describe("A review of several people", () => {
+  type Edit = readonly [id: string, fields: Fields, schema?: string];
+  /** Three on two maps, of whom two have the same fight, which changes too. */
+  const THREE: readonly Edit[] = [
+    ["lower:1", { x: 4 }],
+    ["lower:2", { x: 10 }],
+    ["hold:1", { x: 4 }],
+    ["0", { level: 30 }, "enemies"],
+  ];
+  const suggestAll = ({ outside }: Awaited<ReturnType<typeof start>>, edits = THREE) =>
+    outside("entity_batch_propose", {
+      edits: edits.map(([entity_id, fields, schema_id = "people"]) => ({
+        schema_id,
+        entity_id,
+        fields: Object.fromEntries(
+          Object.entries(fields).map(([name, value]) => [name, { kind: "u8", value }]),
+        ),
+      })),
+    });
+  const [MOSS, KEEPER, HOLD] = ["People lower:1", "People lower:2", "People hold:1"];
+  const who = () => within(screen.getByRole("navigation", { name: "Who this changes" }));
+  const choose = async (name: string | RegExp) => {
+    fireEvent.click(who().getByRole("button", { name }));
+    await rest();
+  };
+  const chosen = () => who().getByRole("button", { pressed: true }).textContent;
+  /** Whose values can be seen. */
+  const shown = () =>
+    within(review() as HTMLElement)
+      .getAllByRole("group")
+      .map((group) => group.getAttribute("aria-labelledby"))
+      .flatMap((id) => (id ? document.getElementById(id)?.textContent : []));
+  const isOn = (map: string) =>
+    waitFor(() => expect(canvas()?.getAttribute("aria-label")).toContain(`Map of ${map},`));
+  const across = async () =>
+    (await inReview()).findByRole<HTMLInputElement>("textbox", { name: "Across" });
+  const approve = async (name: string) => {
+    const button = await (await inReview()).findByRole<HTMLButtonElement>("button", { name });
+    await waitFor(() => expect(button.disabled).toBe(false));
+    return button;
+  };
+
+  it("folds after three people", async () => {
+    // The fight is theirs, so it isn't a fourth.
+    const studio = await start();
+    await suggestAll(studio);
+    const names = () => chat().queryAllByRole("heading", { level: 5 });
+    await waitFor(() => expect(names()).toHaveLength(4));
+    expect(chat().queryByRole("button", { name: /^Show \d/ })).toBeNull();
+    await suggestAll(studio, [...THREE, ["lower:3", { x: 9 }]]);
+    const more = await chat().findByRole("button", { name: "Show 1 more person" });
+    expect(names()).toHaveLength(8);
+    fireEvent.click(more);
+    expect(names()).toHaveLength(9);
+    expect(more.textContent).toBe("Show fewer people");
+    expect(chat().getByRole("button", { name: "Approve 4 people" })).toBeTruthy();
+  });
+
+  it("lists everyone a suggestion changes and steps through them", async () => {
+    await suggestAll(await start());
+    await open();
+    expect(
+      who()
+        .getAllByRole("group")
+        .map((map) => map.getAttribute("aria-label")),
+    ).toEqual(["Lower Stair", "Hold"]);
+    expect(chosen()).toBe(MOSS);
+    // With what is behind them, which is listed once.
+    expect(shown()).toEqual([MOSS, "Moss Guard"]);
+    const step = (name: string) => who().getByRole<HTMLButtonElement>("button", { name });
+    act(() => step("Next").focus());
+    await choose("Next");
+    expect([chosen(), shown(), who().getByText("2 of 3") !== null]).toEqual([
+      KEEPER,
+      [KEEPER],
+      true,
+    ]);
+    await choose("Previous");
+    expect(chosen()).toBe(MOSS);
+    // There is nobody before the first, and the keyboard stays where it is.
+    expect(step("Previous").getAttribute("aria-disabled")).toBe("true");
+    await choose("Previous");
+    expect([chosen(), document.activeElement === step("Next")]).toEqual([MOSS, true]);
+  });
+
+  it("goes to another map for someone changed there", async () => {
+    await suggestAll(await start());
+    await open();
+    type(await across(), "5");
+    const next = who().getByRole("button", { name: "Next" });
+    act(() => next.focus());
+    await choose("Next");
+    await choose("Next");
+    await isOn("Hold");
+    expect([chosen(), shown()]).toEqual([HOLD, [HOLD]]);
+    // The review never went away, so nor did the keyboard or what was changed.
+    expect(document.activeElement).toBe(next);
+    await approve("Approve 3 people with edits");
+    await choose(MOSS);
+    await isOn("Lower Stair");
+    expect((await across()).value).toBe("5");
+  });
+
+  it("says Approve 3 people, and saves all of them as one version", async () => {
+    const studio = await start();
+    await suggestAll(studio);
+    await chat().findByRole("button", { name: "Approve 3 people" });
+    await open();
+    fireEvent.click(await approve("Approve 3 people"));
+    await waitFor(() => expect(review()).toBeNull());
+    expect([studio.names(), studio.headRev()]).toEqual([["changes_commit"], 1]);
+
+    await suggestAll(studio, [
+      ["lower:1", { x: 5 }],
+      ["lower:2", { x: 9 }],
+      ["hold:1", { x: 5 }],
+      ["1", { level: 31 }, "enemies"],
+    ]);
+    await open();
+    await choose(HOLD);
+    await isOn("Hold");
+    type(await across(), "2");
+    fireEvent.click(await approve("Approve 3 people and 1 record with edits"));
+    await waitFor(() => expect(review()).toBeNull());
+    expect(studio.names().slice(1)).toEqual([
+      "entity_batch_propose",
+      "changes_commit",
+      "changes_reject",
+    ]);
+    const { edits } = studio.sent[1]?.[1] as { edits: { entity_id: string }[] };
+    expect(edits.map(({ entity_id }) => entity_id)).toEqual(["lower:1", "lower:2", "hold:1", "1"]);
+    expect(studio.headRev()).toBe(2);
+    expect(onPage()).toBe(false);
+  });
+
+  const pictures = () => chat().queryAllByRole("button", { name: /^Show on map: / });
+  it("draws one still picture per map, and opens the review from it", async () => {
+    await suggestAll(await start());
+    await waitFor(() => expect(pictures()).toHaveLength(2));
+    expect(pictures().map((picture) => picture.getAttribute("aria-label"))).toEqual([
+      `Show on map: Lower Stair. ${MOSS} goes to 4 across, 4 down. ${KEEPER} goes to 10 across, 3 down.`,
+      `Show on map: Hold. ${HOLD} goes to 4 across, 1 down.`,
+    ]);
+    fireEvent.click(pictures()[1] as HTMLElement);
+    await inReview();
+    await isOn("Hold");
+    await waitFor(() => expect(chosen()).toBe(HOLD));
+    // The map itself is there, so the review has no pictures.
+    expect(document.querySelectorAll(".crt-map-still")).toHaveLength(2);
+    expect(pictures()).toHaveLength(0);
+  });
+
+  it("says in a picture's name only who changes, and how many more", async () => {
+    const lower = { schema_id: "maps", id: "lower" };
+    const studio = await start(async (name, _params, usual) => {
+      const found = await usual();
+      if (name !== "change_preview") return found;
+      // Whoever is in the Hold comes from there, so four are about this map.
+      const words = JSON.stringify(found);
+      const hold = JSON.stringify({ schema_id: "maps", id: "hold" });
+      return JSON.parse(words.replaceAll(hold, JSON.stringify(lower)));
+    });
+    await suggestAll(studio, [...THREE.slice(0, 3), ["lower:3", { x: 9 }]]);
+    await waitFor(() => expect(pictures()).toHaveLength(1));
+    const name = () => pictures()[0]?.getAttribute("aria-label");
+    const [moss, others] = [
+      `${MOSS} goes to 4 across, 4 down.`,
+      `${KEEPER} goes to 10 across, 3 down. ${HOLD} goes to 4 across, 1 down.`,
+    ];
+    expect(name()).toBe(`Show on map: Lower Stair. ${moss} ${others} And 1 more.`);
+    // Put back where they stand, nothing changes about them any more.
+    type((await chat().findAllByRole("textbox", { name: "Across" }))[0] as HTMLElement, "2");
+    const last = "People lower:3 goes to 9 across, 3 down.";
+    expect(name()).toBe(`Show on map: Lower Stair. ${others} ${last}`);
+  });
+
+  it("gives a trainer-only suggestion no picture and no Show on map", async () => {
+    await suggestAll(await start(), [["0", { level: 30 }, "enemies"]]);
+    await chat().findByRole("button", { name: "Approve" });
+    await rest();
+    expect(chat().queryByRole("button", { name: /Show on map/ })).toBeNull();
+    expect(document.querySelector(".crt-map-still")).toBeNull();
+  });
+
+  it("shows the map of someone folded away once they are there", async () => {
+    await suggestAll(await start(), [
+      ["lower:1", { x: 4 }],
+      ["lower:2", { x: 10 }],
+      ["lower:3", { x: 9 }],
+      ["hold:1", { x: 4 }],
+    ]);
+    const more = await chat().findByRole("button", { name: "Show 1 more person" });
+    expect(pictures()).toHaveLength(1);
+    fireEvent.click(more);
+    expect(pictures()).toHaveLength(2);
+  });
+
+  it("keeps the card working when a map can't be drawn", async () => {
+    await suggestAll(
+      await start((name, params, usual) => {
+        if (name === "entity_get" && params.entity_id === "hold")
+          return Promise.reject({ code: "INTERNAL", message: "no art" });
+        return usual();
+      }),
+    );
+    await waitFor(() => expect(pictures()).toHaveLength(1));
+    const approve = chat().getByRole<HTMLButtonElement>("button", { name: "Approve 3 people" });
+    expect(approve.disabled).toBe(false);
+    expect(chat().getByRole("button", { name: "Show on map" })).toBeTruthy();
+  });
+
+  it("only shows the picture once the suggestion is approved", async () => {
+    await suggestAll(await start());
+    await waitFor(() => expect(pictures()).toHaveLength(2));
+    const approve = await chat().findByRole("button", { name: "Approve 3 people" });
+    fireEvent.click(approve);
+    const label = `Lower Stair. ${MOSS} goes to 4 across, 4 down. ${KEEPER} goes to 10 across, 3 down.`;
+    expect(await chat().findByRole("img", { name: label })).toBeTruthy();
+    expect(pictures()).toHaveLength(0);
+  });
+
+  it("keeps the fields of whoever you looked at, and what is typed there", async () => {
+    await suggestAll(await start());
+    await open();
+    const box = await across();
+    type(box, "5");
+    await choose(HOLD);
+    await isOn("Hold");
+    await choose(MOSS);
+    await isOn("Lower Stair");
+    // The same one, as text that isn't a value yet is only kept there.
+    expect(await across()).toBe(box);
+    expect(box.value).toBe("5");
+  });
+
+  it("goes back to whoever you had picked, with your changes, once it closes elsewhere", async () => {
+    const studio = await start();
+    fireEvent.click(mark("MOSS WARDEN"));
+    const own = () => screen.findByRole("form", { name: "Changes to MOSS WARDEN" });
+    type(await within(await own()).findByRole("textbox", { name: "Across" }), "7");
+    const id = await suggestAll(studio);
+    for (const isSettled of [false, true]) {
+      await open();
+      await choose(HOLD);
+      // Nothing of yours is lost by looking, so nothing is asked.
+      await isOn("Hold");
+      await waitFor(() => expect(mark("MOSS WARDEN, 3 across")).toBeTruthy());
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText("Can't be saved here.")).toBeNull();
+      expect(document.querySelector('.crt-map-mark[aria-pressed="true"]')).toBeNull();
+      if (isSettled) await studio.settle("reject", id);
+      else pressEscape();
+      await waitFor(() => expect(review()).toBeNull());
+      await isOn("Lower Stair");
+      const box = await within(await own()).findByRole<HTMLInputElement>("textbox", {
+        name: "Across",
+      });
+      expect(box.value).toBe("7");
+      expect(onPage()).toBe(false);
+    }
+    expect(screen.getByText("The suggestion was rejected.")).toBeTruthy();
+  });
+
+  it("stays on the open map for someone who is on that one too", async () => {
+    const maps = ["hold", "lower"].map((id) => ({ schema_id: "maps", id }));
+    await suggestAll(
+      await start(async (name, _params, usual) => {
+        const found = (await usual()) as { records: { entity_id: string; after: object }[] };
+        if (name !== "change_preview") return found;
+        const share = (each: (typeof found.records)[number]) =>
+          each.entity_id === "hold:1"
+            ? { ...each, after: { ...each.after, shared: { text: "", records: maps } } }
+            : each;
+        return { ...found, records: found.records.map(share) };
+      }),
+    );
+    await open();
+    await choose(HOLD);
+    await rest(150);
+    await isOn("Lower Stair");
+    expect(chosen()).toBe(HOLD);
+  });
+
+  it("brings the name of whoever is chosen into view in the list", async () => {
+    const brought: (string | null)[] = [];
+    Element.prototype.scrollIntoView = function () {
+      brought.push(this.textContent);
+    };
+    try {
+      await suggestAll(await start());
+      await open();
+      brought.length = 0;
+      await choose("Next");
+      expect(brought).toEqual([KEEPER]);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
+
+  it("counts in its title as on its button, and names someone it is all about", async () => {
+    const studio = await start();
+    await suggestAll(studio);
+    await chat().findByRole("button", { name: "Approve 3 people" });
+    // Four records, as one of them is behind two of these.
+    const card = chat().getByRole("article", { name: "Suggestion for 3 people" });
+    expect(within(card).getByRole("heading", { level: 4 }).textContent).toBe("3 people");
+    await suggestAll(studio, [THREE[0] as Edit, THREE[3] as Edit]);
+    expect(await chat().findByRole("article", { name: `Suggestion for ${MOSS}` })).toBeTruthy();
+    await suggestAll(studio, [...THREE.slice(0, 2), ["1", { level: 31 }, "enemies"]]);
+    const all = { name: "Suggestion for 2 people and 1 record" };
+    expect(await chat().findByRole("article", all)).toBeTruthy();
+    expect(chat().getByRole("button", { name: "Approve 2 people and 1 record" })).toBeTruthy();
+  });
+
+  it("asks before half-typed text of yours is lost on the way to another map", async () => {
+    await suggestAll(await start());
+    fireEvent.click(mark("MOSS WARDEN"));
+    const own = () => screen.findByRole("form", { name: "Changes to MOSS WARDEN" });
+    const box = async (name: string) =>
+      within(await own()).findByRole<HTMLInputElement>("textbox", { name });
+    type(await box("Across"), "7");
+    const badge = await box("Badge");
+    const was = badge.value;
+    type(badge, "0");
+    await open();
+    // On this map it is only out of sight.
+    await choose(KEEPER);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const ask = async (answer: string) => {
+      const next = who().getByRole("button", { name: "Next" });
+      act(() => next.focus());
+      await choose("Next");
+      const dialog = await screen.findByRole("dialog", { name: "Discard unsaved edits?" });
+      fireEvent.click(within(dialog).getByRole("button", { name: answer }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(next));
+    };
+    await ask("Keep editing");
+    await isOn("Lower Stair");
+    expect([chosen(), badge.isConnected, badge.value]).toEqual([KEEPER, true, "0"]);
+    await ask("Discard edits");
+    await isOn("Hold");
+    expect(chosen()).toBe(HOLD);
+    // Values of yours are no text, so they come along.
+    pressEscape();
+    await isOn("Lower Stair");
+    expect([(await box("Across")).value, (await box("Badge")).value]).toEqual(["7", was]);
+  });
+
+  it("shows whoever was picked when their suggestion is opened from there", async () => {
+    await suggestAll(await start());
+    fireEvent.click(mark("KEEPER"));
+    await press(screen, "Review it");
+    await inReview();
+    await waitFor(() => expect(chosen()).toBe(KEEPER));
+  });
+
+  it("stays on the map it went to when you had nobody picked, and ends with another you choose", async () => {
+    await suggestAll(await start());
+    await open();
+    await choose(HOLD);
+    await isOn("Hold");
+    pressEscape();
+    await isOn("Hold");
+    expect(review()).toBeNull();
+    await press(chat(), "Show on map");
+    await isOn("Lower Stair");
+    await inReview();
+    const chooser = screen.getByRole("combobox", { name: "Map" });
+    act(() => chooser.focus());
+    fireEvent.input(chooser, { target: { value: "hold" }, inputType: "insertText" });
+    const option = await screen.findByRole("option", { name: "Hold" });
+    fireEvent.pointerDown(option);
+    fireEvent.click(option);
+    await isOn("Hold");
+    expect(review()).toBeNull();
+  });
+
+  it("still lists and counts someone whose map can't be drawn, and goes on from there", async () => {
+    await suggestAll(
+      await start((name, params, usual) => {
+        if (name === "entity_get" && params.entity_id === "hold")
+          return Promise.reject({ code: "INTERNAL", message: "no art" });
+        return usual();
+      }),
+    );
+    await open();
+    await choose(HOLD);
+    await screen.findByText(/This map can't be loaded/);
+    expect([chosen(), (await across()).value]).toEqual([HOLD, "4"]);
+    await approve("Approve 3 people");
+    await choose(MOSS);
+    await isOn("Lower Stair");
+    expect(review()).not.toBeNull();
+  });
+
+  it("counts everyone and keeps the plain word for one", async () => {
+    const studio = await start();
+    await suggestAll(studio, [THREE[0] as Edit, THREE[3] as Edit]);
+    await chat().findByRole("button", { name: "Approve" });
+    await open();
+    expect(screen.queryByRole("navigation", { name: "Who this changes" })).toBeNull();
+    expect(shown()).toEqual([MOSS, "Moss Guard"]);
+  });
+});

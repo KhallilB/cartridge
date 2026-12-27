@@ -19,11 +19,14 @@ export function createSprites() {
     return kept.get(`${mark.picture.set} ${mark.picture.id}`) ?? shown.get(markKey(mark));
   };
   return {
-    read(set: string, pictures: Pictures) {
+    /** Says whether they are others than before. */
+    read(set: string, pictures: Pictures): boolean {
+      const isNew = sets.get(set) !== pictures;
       sets.set(set, pictures);
       for (const [id, image] of pictures)
         if (image) kept.set(`${set} ${id}`, paintPicture(image));
         else kept.delete(`${set} ${id}`);
+      return isNew;
     },
     /** What someone looks like who may not be drawn now, so it changes nothing about who is. */
     peek: spriteOf,

@@ -24,6 +24,7 @@ export function useHeldSuggestions(
 ): readonly ProposalSummary[] {
   const held = useSyncExternalStore(adjustments.subscribe, adjustments.held);
   const decisions = useSyncExternalStore(adjustments.subscribe, adjustments.decisions);
+  const told = useSyncExternalStore(adjustments.subscribe, adjustments.told);
   const replaced = useMemo(() => {
     const older = proposals.filter((each) => replacedBy(each) !== null);
     const pairs = older.map(({ id }) => [id, newestOf(id, proposals)] as const);
@@ -33,6 +34,7 @@ export function useHeldSuggestions(
   useLayoutEffect(() => {
     latest.current = open;
   });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: rechecks replaced suggestions when a send fails.
   useLayoutEffect(() => {
     for (const [id, newer] of replaced) {
       const known = held.get(id);
@@ -42,11 +44,12 @@ export function useHeldSuggestions(
       if (adjustments.isUntold(id) || (isOpen && isChanging()))
         adjustments.hold(id, { newer, isChosen: false });
       else {
-        adjustments.forget(id);
+        adjustments.forgetReplaced(id);
         if (isOpen) onNewer(newer);
       }
     }
-  }, [replaced, held, decisions, adjustments]);
+  }, [replaced, held, decisions, told, adjustments]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: as above.
   return useMemo(() => {
     // Already before the effect, or its card would go and take half-typed text along.
     const isHeld = (id: string) =>
@@ -57,5 +60,5 @@ export function useHeldSuggestions(
       if (!newer || !isHeld(each.id)) return each;
       return holdOn(each, evaluateProposal(newer, headRev).eligible ? newer.id : null);
     });
-  }, [proposals, replaced, held, decisions, adjustments, headRev, open.id]);
+  }, [proposals, replaced, held, decisions, told, adjustments, headRev, open.id]);
 }

@@ -103,6 +103,8 @@ export interface AdjustmentStore {
   set(proposalId: string, change: (old: Adjustments) => Adjustments, name?: string): void;
   /** Copies the changes that a message tells of. Its answer puts the earlier copy back on a failure. */
   sending(told: readonly Told[]): (failed: boolean) => void;
+  /** What messages told of each suggestion, updated when a send starts, rolls back, or forgets. */
+  told(): ReadonlyMap<string, Adjustments>;
   /** Whether it has changes, or half-typed text, that no message told of. */
   isUntold(proposalId: string): boolean;
   /** The replaced ones to hold on to. */
@@ -110,6 +112,8 @@ export interface AdjustmentStore {
   hold(proposalId: string, held: Held): void;
   /** Lets go of a suggestion, and of what was changed in it. */
   forget(proposalId: string): void;
+  /** Lets go of a suggestion replaced mid-turn; restores it if that send fails. */
+  forgetReplaced(proposalId: string): void;
   /** Text on any card that can't be read as a value, by suggestion. The adjustments lack it. */
   halfTyped(): ReadonlyMap<object, HalfTyped>;
   /** Null once the card is gone. */
@@ -136,15 +140,24 @@ export function createAdjustmentStore(): AdjustmentStore {
   let held: ReadonlyMap<string, Held> = new Map();
   let typed: ReadonlyMap<object, HalfTyped> = new Map();
   let decisions: ReadonlyMap<string, Decision> = new Map();
+  const inFlight = new Set<Map<string, Adjustments>>();
+  /** Silently replaced suggestions kept until their in-flight send finishes. */
+  const deferred = new Map<string, { readonly adjusted: Adjusted; readonly copy: Adjustments }>();
   const listeners = new Set<() => void>();
   const tell = () => {
     for (const listener of listeners) listener();
   };
   const get = (id: string) => decisions.get(id)?.changes ?? all.get(id)?.changes ?? NO_ADJUSTMENTS;
-  const drop = (id: string): boolean => {
+  const isInFlight = (id: string) => {
+    const copy = told.get(id);
+    return copy !== undefined && [...inFlight].some((copies) => copies.get(id) === copy);
+  };
+  const drop = (id: string, keepDeferred = false): boolean => {
     const [nextAll, nextTold, nextHeld] = [without(all, id), without(told, id), without(held, id)];
     const hasTyped = [...typed.values()].some((each) => each.id === id);
-    if (nextAll === all && nextTold === told && nextHeld === held && !hasTyped) return false;
+    const hadDeferred = !keepDeferred && deferred.delete(id);
+    if (nextAll === all && nextTold === told && nextHeld === held && !hasTyped && !hadDeferred)
+      return false;
     [all, told, held] = [nextAll, nextTold, nextHeld];
     if (hasTyped) typed = new Map([...typed].filter(([, each]) => each.id !== id));
     return true;
@@ -155,6 +168,13 @@ export function createAdjustmentStore(): AdjustmentStore {
   return {
     get,
     forget,
+    forgetReplaced(id) {
+      const copy = told.get(id);
+      const saved = all.get(id);
+      if (saved && copy && isInFlight(id)) deferred.set(id, { adjusted: saved, copy });
+      if (drop(id, true)) tell();
+    },
+    told: () => told,
     held: () => held,
     hold(id, how) {
       held = new Map(held).set(id, how);
@@ -174,17 +194,34 @@ export function createAdjustmentStore(): AdjustmentStore {
       }
       const earlier = told;
       told = new Map([...told, ...copies]);
+      inFlight.add(copies);
       return (failed) => {
-        if (!failed) return;
+        inFlight.delete(copies);
+        if (!failed) {
+          for (const [id, copy] of copies) {
+            if (deferred.get(id)?.copy === copy) deferred.delete(id);
+          }
+          return;
+        }
         let changed = false;
-        // One that was let go of meanwhile stays that way.
+        // One that was let go of explicitly stays that way; one silently replaced comes back.
         for (const [id, copy] of copies) {
-          if (told.get(id) !== copy) continue;
+          const saved = deferred.get(id);
+          if (saved?.copy === copy) {
+            deferred.delete(id);
+            all = new Map(all).set(id, saved.adjusted);
+          } else if (told.get(id) !== copy) {
+            continue;
+          }
           const before = earlier.get(id);
           told = before ? new Map(told).set(id, before) : without(told, id);
           changed = true;
         }
-        if (changed) tell();
+        if (changed) {
+          // Ensure a new snapshot reference even when `told` had no earlier entry to restore.
+          told = new Map(told);
+          tell();
+        }
       };
     },
     decision: (id) => decisions.get(id),

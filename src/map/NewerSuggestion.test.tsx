@@ -299,6 +299,22 @@ describe("A replaced suggestion that you changed", () => {
     }
   });
 
+  it("brings back edits on a suggestion replaced mid-turn when that turn fails", async () => {
+    const { suggest, replace, send, headRev, stored } = await start();
+    const older = await suggest(["lower:1", { x: 4 }]);
+    await change("6");
+    const end = await send();
+    const newer = await replace(older, ["lower:1", { x: 5 }]);
+    await isReplaced();
+    await end({ code: "TURN_CANCELLED", message: "Stopped" });
+    await waitFor(() => expect([cards(), lines()]).toEqual([2, []]));
+    const own = within(chat().getAllByRole("article")[0] as HTMLElement);
+    expect(box("Across", own).value).toBe("6");
+    await press("Approve with edits", own);
+    await waitFor(() => expect(headRev()).toBe(1));
+    expect(await stored(newer)).toBe("rejected");
+  });
+
   it("tells the agent of its changes also while a newer one waits", async () => {
     const { suggest, replace, send } = await start();
     const older = await suggest(["lower:1", { x: 4 }]);

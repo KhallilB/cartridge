@@ -987,6 +987,44 @@ describe("the adjustment store", () => {
     expect(heard).not.toHaveBeenCalled();
   });
 
+  it("restores silently replaced adjustments and re-holds the suggestion when the send fails", () => {
+    const store = createAdjustmentStore();
+    store.set("p-old", () => ({ "lamps:0": { glow: value } }), "EMBER");
+    const done = store.sending([told("p-old", "glow")]);
+    const proposals = [
+      suggest("p-old", "0", { status: "rejected", reject_reason: "replaced_by:p-new" }),
+      suggest("p-new", "0"),
+    ];
+    let shown: readonly ProposalSummary[] = [];
+    function Harness() {
+      shown = useHeldSuggestions(proposals, store, 0, {
+        id: null,
+        isChanging: () => false,
+        onNewer: () => {},
+      });
+      return null;
+    }
+    render(<Harness />);
+    // While the send is in flight, p-old is silently replaced and not listed as unsaved.
+    expect(shown.find((p) => p.id === "p-old")?.status).toBe("rejected");
+    expect(store.all().has("p-old")).toBe(false);
+
+    // When the send fails, p-old's adjustments are restored and p-old is held again.
+    act(() => done(true));
+    expect(store.all().has("p-old")).toBe(true);
+    expect(store.get("p-old")).toEqual({ "lamps:0": { glow: value } });
+    expect(store.isUntold("p-old")).toBe(true);
+    expect(shown.find((p) => p.id === "p-old")?.status).toBe("pending");
+
+    // Once a later send succeeds, the deferred snapshot is cleared and never restored.
+    const second = store.sending([told("p-old", "glow")]);
+    act(() => store.forgetReplaced("p-old"));
+    act(() => second(false));
+    act(() => second(true));
+    expect(store.all().has("p-old")).toBe(false);
+    expect(store.isUntold("p-old")).toBe(false);
+  });
+
   it("forgets adjusted suggestions on silent replacement and notices decision end while another decides", () => {
     const store = createAdjustmentStore();
     store.set("p-a", () => ({ "lamps:0": { glow: value } }), "EMBER");

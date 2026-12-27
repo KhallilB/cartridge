@@ -53,10 +53,16 @@ function ParsedInput(args: {
   }
   const { onRawError } = p;
   const { name } = p.field;
+  const onRawErrorRef = useRef(onRawError);
+  useEffect(() => {
+    onRawErrorRef.current = onRawError;
+  }, [onRawError]);
   // A value from elsewhere replaces half-typed text, so its error goes too.
   useEffect(() => {
-    if (err === null) onRawError?.(name, null);
-  }, [err, name, onRawError]);
+    if (err === null) onRawErrorRef.current?.(name, null);
+  }, [err, name]);
+  // Unmounting drops half-typed text, so clear any orphaned raw error.
+  useEffect(() => () => onRawErrorRef.current?.(name, null), [name]);
   return (
     <Input
       label={p.field.label}

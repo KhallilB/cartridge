@@ -7,6 +7,8 @@ import type { EntitySchema, FieldDisplay } from "../ipc/types";
 import type { ConnectionState } from "../state/studioStore";
 import { DiscardEditsDialog } from "./DiscardEditsDialog";
 import { SelectedRecord } from "./SelectedRecord";
+import { createDraft, updateDraftField } from "./model";
+import { rebaseRestoredDraft } from "./returnStack";
 import { useUnsavedEdits } from "./useUnsavedEdits";
 
 const BASE_DISPLAY: FieldDisplay = {
@@ -646,5 +648,38 @@ describe("Cross-record jump with return stack", () => {
     await settle();
     expect(screen.getByRole("button", { name: /Back to Origin/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Back to Peer/ })).toBeNull();
+  });
+
+  it("drops removed fields during rebaseRestoredDraft so shrunk records leave no ghost unsaved count", () => {
+    const beforeRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        title: { kind: "text" as const, value: "Harbor Crew" },
+        member_1_lvl: { kind: "u8" as const, value: 12 },
+      },
+    };
+    let stashed = createDraft(beforeRecord);
+    stashed = updateDraftField(stashed, "title", { kind: "text", value: "Storm Crew" });
+    stashed = updateDraftField(stashed, "member_1_lvl", { kind: "u8", value: 25 });
+
+    // Concurrent revision removed member_1_lvl from the record.
+    const afterRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        title: { kind: "text" as const, value: "Harbor Crew" },
+      },
+    };
+    const rebased = rebaseRestoredDraft(afterRecord, {
+      token: 1,
+      schema_id: "squads",
+      entity_id: "0",
+      rev: 1,
+      draft: stashed,
+    });
+    expect(rebased.values.title).toEqual({ kind: "text", value: "Storm Crew" });
+    expect(Object.hasOwn(rebased.values, "member_1_lvl")).toBe(false);
+    expect([...rebased.dirtyFields]).toEqual(["title"]);
   });
 });

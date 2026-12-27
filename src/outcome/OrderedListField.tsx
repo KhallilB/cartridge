@@ -87,6 +87,7 @@ function defaultNewItem(
 export function OrderedListField(p: OrderedListFieldProps) {
   const { field, value, base, names, error, readOnly, onChange, onJump, linkableSchemas } = p;
   const listRef = useRef<HTMLOListElement>(null);
+  const addBtnRef = useRef<HTMLButtonElement>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -170,6 +171,8 @@ export function OrderedListField(p: OrderedListFieldProps) {
     setAnnouncement(
       `Removed ${removedLabel} from position ${index + 1}. ${next.length} ${next.length === 1 ? "item" : "items"} remaining.`,
     );
+    if (next.length > 0) focusRow(Math.min(index, next.length - 1));
+    else requestAnimationFrame(() => addBtnRef.current?.focus());
   };
 
   const addItem = () => {
@@ -364,10 +367,13 @@ export function OrderedListField(p: OrderedListFieldProps) {
                     }}
                     onPointerUp={(e) => {
                       const from = pointerDragRef.current;
+                      if (from === null) return;
                       pointerDragRef.current = null;
-                      e.currentTarget.releasePointerCapture?.(e.pointerId);
+                      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
                       const to = indexFromClientY(e.clientY) ?? dragOver;
-                      if (from !== null && to !== null && from !== to) reorder(from, to);
+                      if (to !== null && from !== to) reorder(from, to);
                       setDragFrom(null);
                       setDragOver(null);
                     }}
@@ -448,6 +454,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
           }
         >
           <Button
+            ref={addBtnRef}
             type="button"
             variant="secondary"
             size="sm"

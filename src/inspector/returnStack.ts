@@ -24,7 +24,7 @@ export function rebaseRestoredDraft(record: EntityRecord, restored: RestoredDraf
   let next = createDraft(record);
   for (const field of restored.draft.dirtyFields) {
     const value = restored.draft.values[field];
-    if (value !== undefined) {
+    if (value !== undefined && Object.hasOwn(record.fields, field)) {
       next = updateDraftField(next, field, value);
     }
   }

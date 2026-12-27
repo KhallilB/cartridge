@@ -118,6 +118,25 @@ describe("fieldRenderers raw hex buffer preservation", () => {
     fireEvent.blur(input);
     expect(input.value).toBe("CA FE");
   });
+
+  it("clears raw hex errors when ParsedInput unmounts (e.g. collapsing a member)", () => {
+    const onRawError = vi.fn();
+    const { unmount } = render(
+      FIELD_RENDERERS.pointer({
+        field: PTR_FIELD,
+        value: { kind: "pointer", value: 0x080000c0 },
+        readOnly: false,
+        onChange: vi.fn(),
+        onRawError,
+      }),
+    );
+    const input = screen.getByLabelText("Entry Pointer") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "zzzz" } });
+    expect(onRawError).toHaveBeenLastCalledWith("entry_ptr", "Not a hex number");
+
+    unmount();
+    expect(onRawError).toHaveBeenLastCalledWith("entry_ptr", null);
+  });
 });
 
 describe("ScaledIntBox", () => {

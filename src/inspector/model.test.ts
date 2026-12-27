@@ -402,7 +402,7 @@ describe("inspector model", () => {
       validateFieldValue(boundedScaled, { kind: "scaled_int", value: { raw: 124 } }),
     ).toBeNull();
 
-    // List min_len counts non-empty items when empty_value is declared.
+    // List min_len counts non-empty items; gapless lists also refuse trailing empty_value below min.
     const listField = {
       name: "skills",
       label: "Skills",
@@ -417,11 +417,24 @@ describe("inspector model", () => {
       },
       constraints: { min: null, max: null, readonly: false },
     };
+    const sparseListField = {
+      ...listField,
+      field_type: { ...listField.field_type, gapless: false },
+    };
     expect(
       validateFieldValue(listField, { kind: "list", value: [{ kind: "u16", value: 0 }] }),
     ).not.toBeNull();
     expect(
       validateFieldValue(listField, {
+        kind: "list",
+        value: [
+          { kind: "u16", value: 5 },
+          { kind: "u16", value: 0 },
+        ],
+      }),
+    ).toBe("Must be 1 to 350");
+    expect(
+      validateFieldValue(sparseListField, {
         kind: "list",
         value: [
           { kind: "u16", value: 5 },

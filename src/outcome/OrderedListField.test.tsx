@@ -360,4 +360,60 @@ describe("OrderedListField", () => {
     expect(slashOption.getAttribute("aria-disabled")).not.toBe("true");
     expect(row0Combo.value).toContain("Slash");
   });
+
+  it("ignores stray pointerUp without active drag and restores focus on item removal", async () => {
+    const optionalField: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      field_type: {
+        kind: "list",
+        item_type: { kind: "u16" },
+        item_constraints: { min: 1, max: 350, readonly: false },
+        min_len: 0,
+        max_len: 4,
+        empty_value: { kind: "u16", value: 0 },
+        gapless: true,
+      },
+    };
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>(() => listVal(1, 2));
+      return (
+        <OrderedListField
+          field={optionalField}
+          value={val}
+          names={SKILLS}
+          readOnly={false}
+          onChange={setVal}
+        />
+      );
+    }
+
+    render(<Harness />);
+    const handle0 = screen.getByRole("button", { name: "Drag item 1 to reorder" });
+    const releaseSpy = vi.fn(() => {
+      throw new DOMException("No active pointer", "NotFoundError");
+    });
+    handle0.releasePointerCapture = releaseSpy;
+    handle0.hasPointerCapture = () => false;
+
+    // Stray pointerUp without pointerDown must not call releasePointerCapture or throw.
+    expect(() => fireEvent.pointerUp(handle0, { pointerId: 9, clientY: 10 })).not.toThrow();
+    expect(releaseSpy).not.toHaveBeenCalled();
+
+    // Removing the last item restores focus to the previous remaining row's control.
+    const remove2 = screen.getByRole("button", { name: "Remove item 2" });
+    remove2.focus();
+    fireEvent.click(remove2);
+    await waitFor(() => {
+      const remaining = screen.getAllByRole("listitem");
+      expect(remaining).toHaveLength(1);
+      const combo = within(remaining[0] as HTMLElement).getByRole("combobox");
+      expect(document.activeElement).toBe(combo);
+    });
+
+    // Removing the final item focuses the Add button instead of dropping focus to body.
+    fireEvent.click(screen.getByRole("button", { name: "Remove item 1" }));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add" }));
+    });
+  });
 });

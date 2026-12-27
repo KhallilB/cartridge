@@ -20,11 +20,14 @@ export interface MemberAccordionProps {
   readonly pictures?: PictureSource;
   readonly base: Readonly<Record<string, FieldValue>>;
   readonly values: Readonly<Record<string, FieldValue>>;
+  readonly errors?: Readonly<Record<string, string>>;
   readonly source: ValueSource;
   readonly opening?: { readonly field: string } | null;
   readonly renderRow: (field: FieldDescriptor) => ReactNode;
   readonly renderDerived?: (slot: number) => ReactNode;
 }
+
+const NO_ERRORS: Readonly<Record<string, string>> = {};
 
 /** True only when a declared member has >2 fields, multiple sub-groups, lists, or extra states. */
 export function shouldUseMemberAccordion(
@@ -110,7 +113,18 @@ function orderMemberGroups(
 
 /** One-at-a-time member editor with 1-line summaries and profile-ordered sub-groups. */
 export function MemberAccordion(p: MemberAccordionProps) {
-  const { members, slots, memberTitles, memberPieces, pictures, base, values, source, opening } = p;
+  const {
+    members,
+    slots,
+    memberTitles,
+    memberPieces,
+    pictures,
+    base,
+    values,
+    errors = NO_ERRORS,
+    source,
+    opening,
+  } = p;
   const id = useId();
   const [openSlot, setOpenSlot] = useState<number | null>(() => slots[0]?.slot ?? null);
   const [lastOpening, setLastOpening] = useState(opening ?? null);
@@ -147,6 +161,8 @@ export function MemberAccordion(p: MemberAccordionProps) {
             base[f.name] !== undefined &&
             !fieldValuesEqual(base[f.name], values[f.name]),
         );
+        const errorCount = fields.filter((f) => Boolean(errors[f.name])).length;
+        const hasError = errorCount > 0;
         const subGroups = isOpen ? orderMemberGroups(fields, declaredGroups) : [];
 
         return (
@@ -155,6 +171,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
             className="crt-member-item"
             data-member={slot}
             data-open={isOpen || undefined}
+            data-invalid={hasError || undefined}
           >
             <button
               id={triggerId}
@@ -173,6 +190,12 @@ export function MemberAccordion(p: MemberAccordionProps) {
                 <span className="crt-member-summary crt-voice-reads crt-one-line">{summary}</span>
               )}
               <span className="crt-member-tail">
+                {hasError && (
+                  <span className="crt-member-mark crt-member-error-mark crt-voice-names">
+                    <span aria-hidden="true">! </span>
+                    {errorCount === 1 ? "Error" : `${errorCount} errors`}
+                  </span>
+                )}
                 {dirty && (
                   <span className="crt-member-mark crt-voice-names" data-source={source}>
                     {source === "agent" ? "Suggested" : "Edited"}

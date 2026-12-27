@@ -370,4 +370,34 @@ describe("MemberAccordion", () => {
     const second = screen.getByRole("button", { name: /2\. Navigator/ });
     expect(second.querySelector(".crt-member-tail .crt-member-chevron")).toBeTruthy();
   });
+
+  it("shows a danger-outlined error mark on collapsed members with validation errors", () => {
+    function Harness() {
+      const highlight = useHighlight();
+      return (
+        <ValueRows
+          schema={RICH_SCHEMA}
+          base={RICH_BASE}
+          values={RICH_BASE}
+          limits={{}}
+          names={new Map()}
+          memberTitles={["1. Helmsman", "2. Navigator"]}
+          memberPieces={MEMBER_PIECES}
+          notes={[]}
+          errors={{ crew_1_lvl: "Must be 1 to 100" }}
+          source="you"
+          locked={false}
+          highlight={highlight}
+          onChange={vi.fn()}
+        />
+      );
+    }
+
+    render(<Harness />);
+    // Member 2 starts collapsed, yet its row surfaces data-invalid and an Error mark.
+    const secondTrigger = screen.getByRole("button", { name: /2\. Navigator/ });
+    expect(secondTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(secondTrigger.closest(".crt-member-item")?.hasAttribute("data-invalid")).toBe(true);
+    expect(within(secondTrigger).getByText(/Error/)).toBeTruthy();
+  });
 });

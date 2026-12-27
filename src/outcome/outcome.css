@@ -501,6 +501,19 @@
 .crt-value-row[data-multiline][data-state="committed"] .crt-ordered-item {
   border-color: var(--kb-color-accent-ink);
 }
+.crt-value-row[data-multiline][data-state="committed"] .crt-bitset {
+  padding: var(--crt-space-1) var(--crt-space-2);
+  border: 1px solid var(--kb-color-accent-ink);
+  border-radius: var(--crt-radius-control);
+}
+.crt-value-row[data-multiline][data-state="proposed"] :is(.crt-ordered-item, .crt-bitset) {
+  border-color: transparent;
+  box-shadow: var(--crt-clear-cut);
+}
+.crt-value-row[data-multiline][data-state="proposed"] .crt-bitset {
+  padding: var(--crt-space-1) var(--crt-space-2);
+  border-radius: var(--crt-radius-control);
+}
 .crt-value-row[data-multiline] .crt-value-undo {
   grid-area: auto;
   grid-column: 2;
@@ -577,6 +590,9 @@
   border-radius: var(--crt-radius-control);
   min-width: 0;
 }
+.crt-member-item[data-invalid] {
+  border-color: var(--kb-color-danger);
+}
 .crt-member-trigger {
   display: flex;
   align-items: center;
@@ -639,6 +655,10 @@
   border-color: var(--crt-stone-border);
   color: var(--kb-color-fg);
   box-shadow: var(--crt-clear-cut);
+}
+.crt-member-error-mark {
+  border-color: var(--kb-color-danger);
+  color: var(--kb-color-danger);
 }
 .crt-member-chevron {
   flex: none;

@@ -289,7 +289,7 @@ export function validateFieldValue(
       constraints: ft.item_constraints,
     };
     for (const item of v.value) {
-      if (empty && fieldValuesEqual(item, empty)) continue;
+      if (!ft.gapless && empty && fieldValuesEqual(item, empty)) continue;
       const itemErr = validateFieldValue(itemDesc, item);
       if (itemErr) return itemErr;
     }

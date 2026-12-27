@@ -281,6 +281,7 @@ export function ValueRows(p: ValueRowsProps) {
         pictures={p.pictures}
         base={p.base}
         values={p.values}
+        errors={p.errors}
         source={p.source}
         opening={opening}
         renderRow={row}

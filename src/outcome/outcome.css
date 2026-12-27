@@ -466,6 +466,13 @@
   gap: var(--crt-space-2);
   margin-top: var(--crt-space-1);
 }
+.crt-value-pending {
+  padding: 1px 6px;
+  border: 1px solid var(--kb-color-accent-ink);
+  border-radius: var(--crt-radius-mark);
+  color: var(--kb-color-accent-ink);
+  font-size: 12px;
+}
 
 /* Out-of-scale ScaledInt raw display on matte stone. */
 .crt-scaled-raw-wrap {

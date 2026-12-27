@@ -45,9 +45,16 @@ export function readShown(shown: ShownRecord) {
   const base = before.record.fields;
   const latest = (after ?? before).record.fields;
   // A member that is removed takes its values with it.
-  const values = Object.fromEntries(
+  const values: Record<string, FieldValue> = Object.fromEntries(
     Object.entries(shown.values).filter(([name]) => failed !== null || isStillThere(preview, name)),
   );
+  if (failed === null && after !== null && error === null) {
+    for (const [name, value] of Object.entries(after.record.fields)) {
+      if (!Object.hasOwn(values, name) && !Object.hasOwn(base, name)) {
+        values[name] = value;
+      }
+    }
+  }
   const availability =
     failed === null && after && error === null
       ? (after.availability ?? NO_AVAILABILITY)

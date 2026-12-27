@@ -44,7 +44,7 @@ export interface RecordChangeProps
   readonly outdated?: boolean;
   /** The version these values were last saved as from here, once it is on screen. */
   readonly savedAt?: number;
-  readonly onChange: (field: string, value: FieldValue) => void;
+  readonly onChange?: (field: string, value: FieldValue) => void;
   /** A number box holds text that isn't a value yet, or null once none does. */
   readonly onHalfTyped?: (field: string | null) => void;
   /** For an owner that shows the values somewhere else too. */
@@ -198,6 +198,7 @@ export function RecordChange(p: RecordChangeProps) {
         source={p.source}
         only={only}
         locked={locked}
+        waiting={waiting}
         saved={p.saved}
         highlight={highlight}
         opening={opening}

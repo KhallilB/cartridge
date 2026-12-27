@@ -157,7 +157,10 @@ export function SchemaInspector(p: SchemaInspectorProps) {
 
   const availability = p.availability ?? NO_AVAILABILITY;
   const activeFields = p.schema.fields.filter(
-    (f) => Object.hasOwn(draft.baseline, f.name) || Object.hasOwn(availability, f.name),
+    (f) =>
+      Object.hasOwn(draft.baseline, f.name) ||
+      Object.hasOwn(draft.values, f.name) ||
+      Object.hasOwn(availability, f.name),
   );
   const activeSchema: EntitySchema = { ...p.schema, fields: activeFields };
   const editCap = resolveEditCapability(p.capabilities);

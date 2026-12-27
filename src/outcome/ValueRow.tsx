@@ -239,6 +239,8 @@ export interface AvailabilityRowProps {
   readonly value?: FieldValue;
   readonly names?: readonly NameEntry[];
   readonly locked: boolean;
+  readonly actionValue?: FieldValue;
+  readonly actionBase?: FieldValue;
   readonly onEnable?: (field: string, value: FieldValue) => void;
 }
 
@@ -249,15 +251,31 @@ export function AvailabilityRow({
   value,
   names,
   locked,
+  actionValue,
+  actionBase,
   onEnable,
 }: AvailabilityRowProps) {
-  const action = availability.state === "can_be_stored" ? availability.enable_action : null;
+  const action =
+    availability.state === "can_be_stored" ? (availability.enable_action ?? null) : null;
+  const staged =
+    action !== null &&
+    fieldValuesEqual(actionValue, action.value) &&
+    !fieldValuesEqual(actionBase, action.value);
+  const revertValue =
+    action !== null
+      ? (actionBase ??
+        (action.value.kind === "bool"
+          ? ({ kind: "bool", value: !action.value.value } as FieldValue)
+          : undefined))
+      : undefined;
+
   return (
     <div
       className="crt-value-row crt-value-unavailable"
       data-field={field.name}
       data-state="unavailable"
       data-availability={availability.state}
+      data-staged={staged ? "true" : undefined}
     >
       <span className="crt-value-label">{field.label}</span>
       <div className="crt-value-unavailable-body">
@@ -267,18 +285,36 @@ export function AvailabilityRow({
           </span>
         )}
         <p className="crt-value-reason crt-voice-reads">{availability.reason}</p>
-        {action && (
+        {action && onEnable && (
           <div className="crt-value-enable">
+            {staged ? (
+              <>
+                <span className="crt-value-pending crt-voice-names">Pending</span>
+                {revertValue !== undefined && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={locked}
+                    aria-label={`Undo ${action.label.toLowerCase()}`}
+                    onClick={() => onEnable(action.field, revertValue)}
+                  >
+                    Undo
+                  </Button>
+                )}
+              </>
+            ) : (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={locked}
+                onClick={() => onEnable(action.field, action.value)}
+              >
+                {action.label}
+              </Button>
+            )}
             {action.impact && <p className="crt-value-impact crt-voice-reads">{action.impact}</p>}
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={locked || !onEnable}
-              onClick={() => onEnable?.(action.field, action.value)}
-            >
-              {action.label}
-            </Button>
           </div>
         )}
       </div>

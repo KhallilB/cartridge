@@ -31,6 +31,7 @@ export type { ValueSource } from "./ValueRow";
 
 const NO_AVAILABILITY: Readonly<Record<string, FieldAvailability>> = {};
 const NO_DERIVED: readonly DerivedValue[] = [];
+const NOOP_CHANGE = () => {};
 
 export interface ValueRowsProps {
   readonly schema: EntitySchema;
@@ -54,6 +55,8 @@ export interface ValueRowsProps {
   /** Lists just these values, without technical details. */
   readonly only?: ReadonlySet<string>;
   readonly locked: boolean;
+  /** True when `locked` only lasts until a save or refresh finishes. */
+  readonly waiting?: boolean;
   /** Shows what was saved as plain labels, with nothing to change. */
   readonly saved?: boolean;
   readonly highlight: Highlight;
@@ -62,7 +65,7 @@ export interface ValueRowsProps {
   readonly onFocusField?: (field: string) => void;
   readonly onJump?: (target: RecordRef, label?: string) => void;
   readonly linkableSchemas?: ReadonlySet<string>;
-  readonly onChange: (field: string, value: FieldValue) => void;
+  readonly onChange?: (field: string, value: FieldValue) => void;
   /** Reports text that isn't a value yet, such as half an address. */
   readonly onRawError?: (field: string, error: string | null) => void;
   /** Changing this drops such text. */
@@ -187,10 +190,13 @@ export function ValueRows(p: ValueRowsProps) {
   const groups = groupFields(p, present, availability, useAccordion);
   const namesOf = (field: FieldDescriptor) => namesFor(field, p.names, p.named ?? []);
 
+  const readOnly = Boolean(p.saved) || (p.locked && !p.waiting) || !p.onChange;
+
   const row = (field: FieldDescriptor) => {
     const avail = availability[field.name];
     const limited = { ...withLimit(field, p.limits[field.name]), label: rowLabel(field) };
     if (isUnavailable(avail)) {
+      const action = avail.state === "can_be_stored" ? (avail.enable_action ?? null) : null;
       return (
         <AvailabilityRow
           key={field.name}
@@ -199,7 +205,9 @@ export function ValueRows(p: ValueRowsProps) {
           value={p.values[field.name]}
           names={namesOf(field)}
           locked={p.locked}
-          onEnable={p.saved ? undefined : p.onChange}
+          actionValue={action ? p.values[action.field] : undefined}
+          actionBase={action ? p.base[action.field] : undefined}
+          onEnable={readOnly ? undefined : p.onChange}
         />
       );
     }
@@ -221,9 +229,9 @@ export function ValueRows(p: ValueRowsProps) {
         notes={p.notes.filter((note) => note.field === field.name)}
         error={p.errors[field.name]}
         source={p.source}
-        locked={p.locked}
+        locked={p.locked || !p.onChange}
         highlight={p.highlight}
-        onChange={p.onChange}
+        onChange={p.onChange ?? NOOP_CHANGE}
         onRawError={p.onRawError}
         onJump={p.onJump}
         linkableSchemas={p.linkableSchemas}

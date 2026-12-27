@@ -151,3 +151,30 @@ it("treats omitted after.availability as empty in readShown instead of keeping s
   };
   expect(readShown(upgraded).editable.map((f) => f.name)).toContain("crew");
 });
+
+it("surfaces newly-appeared fields from after.record.fields without overwriting draft edits", () => {
+  const beforeFields: Values = { sails: num(1) };
+  const afterFields: Values = { sails: num(5), crew: num(0) };
+  const shown: ShownRecord = {
+    schema: SCHEMA,
+    preview: {
+      schema_id: "boats",
+      entity_id: "7",
+      before: {
+        ...view(beforeFields),
+        availability: { crew: { state: "can_be_stored", reason: "Needs upgrade." } },
+      },
+      after: view(afterFields),
+      notes: [],
+      error: null,
+      edits: { sails: num(5) },
+    },
+    values: { sails: num(5) },
+    names: new Map(),
+    errors: {},
+    failed: null,
+  };
+  const result = readShown(shown);
+  expect(result.values.crew).toEqual(num(0));
+  expect(result.editable.map((f) => f.name)).toContain("crew");
+});

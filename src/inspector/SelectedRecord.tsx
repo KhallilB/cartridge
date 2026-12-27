@@ -59,7 +59,7 @@ export function SelectedRecord({
   readonly onBeforeCommit: EditGuard["onBeforeCommit"];
   /** Guards returning from a jumped child record when that child has unsaved edits. */
   readonly onLeaveCurrent?: (run: () => void) => void;
-  readonly onJumpedChange?: (jumped: boolean) => void;
+  readonly onJumpedChange?: (target: RecordRef | null) => void;
   /** Incremented by the host when re-selecting the root record to clear any jump stack. */
   readonly resetToken?: number;
   readonly onNotify: (notice: InspectorNotice) => void;
@@ -82,7 +82,10 @@ export function SelectedRecord({
     readonly title: string | null;
   } | null>(null);
   const [restoredDraft, setRestoredDraft] = useState<RestoredDraft | null>(null);
-  const [confirmBack, setConfirmBack] = useState(false);
+  const [pendingLeave, setPendingLeave] = useState<{
+    readonly message: string;
+    readonly run: () => void;
+  } | null>(null);
   const tokenRef = useRef(0);
   const childDirtyRef = useRef(new Set<string>());
 
@@ -91,7 +94,7 @@ export function SelectedRecord({
     setJumpStack([]);
     setJumpedTarget(null);
     setRestoredDraft(null);
-    setConfirmBack(false);
+    setPendingLeave(null);
     childDirtyRef.current.clear();
   }
 
@@ -101,11 +104,16 @@ export function SelectedRecord({
   const activeTitle = jumpedTarget ? jumpedTarget.title : title;
   const entityKey = `${projectId}:${activeSchema.id}:${activeEntityId}`;
 
-  const isJumped = jumpedTarget !== null;
+  const jumpedSchemaId = jumpedTarget?.schemaId ?? null;
+  const jumpedEntityId = jumpedTarget?.entityId ?? null;
   useEffect(() => {
-    onJumpedChange?.(isJumped);
-    return () => onJumpedChange?.(false);
-  }, [onJumpedChange, isJumped]);
+    onJumpedChange?.(
+      jumpedSchemaId !== null && jumpedEntityId !== null
+        ? { schema_id: jumpedSchemaId, id: jumpedEntityId }
+        : null,
+    );
+    return () => onJumpedChange?.(null);
+  }, [onJumpedChange, jumpedSchemaId, jumpedEntityId]);
 
   const hasStashedDirty = jumpStack.some((frame) => frame.draft.dirtyFields.size > 0);
   useEffect(() => {
@@ -154,7 +162,7 @@ export function SelectedRecord({
     if (!top) return;
     const remaining = jumpStack.slice(0, -1);
     tokenRef.current += 1;
-    setConfirmBack(false);
+    setPendingLeave(null);
     childDirtyRef.current.clear();
     setJumpStack(remaining);
     setJumpedTarget(
@@ -175,23 +183,48 @@ export function SelectedRecord({
     if (onLeaveCurrent) {
       onLeaveCurrent(popBack);
     } else if (childDirtyRef.current.size > 0) {
-      setConfirmBack(true);
+      setPendingLeave({
+        message: "Going back will drop unsaved changes to this record.",
+        run: popBack,
+      });
     } else {
       popBack();
     }
   };
-  const handleJumpRecord = (target: RecordRef, frame: ReturnFrame, targetLabel?: string) => {
+  const handleJumpRecord = (
+    target: RecordRef,
+    frame: ReturnFrame,
+    targetLabel?: string,
+    hasUnstashedText = false,
+  ) => {
     if (target.schema_id === activeSchema.id && target.id === activeEntityId) return;
     if (!ready.schemas.some((s) => s.id === target.schema_id)) return;
-    setConfirmBack(false);
-    childDirtyRef.current.clear();
-    setJumpStack((prev) => [...prev, frame]);
-    setJumpedTarget({
-      schemaId: target.schema_id,
-      entityId: target.id,
-      title: targetLabel ?? null,
-    });
-    setRestoredDraft(null);
+    const doJump = () => {
+      setPendingLeave(null);
+      childDirtyRef.current.clear();
+      setJumpStack((prev) => [...prev, frame]);
+      setJumpedTarget({
+        schemaId: target.schema_id,
+        entityId: target.id,
+        title: targetLabel ?? null,
+      });
+      setRestoredDraft(null);
+    };
+    const hasSuggestionText = [...childDirtyRef.current].some(
+      (part) => part !== "draft" && part !== "stashed",
+    );
+    if (hasUnstashedText || hasSuggestionText) {
+      if (onLeaveCurrent) {
+        onLeaveCurrent(doJump);
+      } else {
+        setPendingLeave({
+          message: "Opening this record will drop half-typed text that can't be saved yet.",
+          run: doJump,
+        });
+      }
+      return;
+    }
+    doJump();
   };
 
   const backBar = topFrame ? (
@@ -230,7 +263,7 @@ export function SelectedRecord({
 
   return (
     <>
-      {confirmBack && (
+      {pendingLeave && (
         <SlimAlert
           tone="warning"
           title="Discard unsaved changes?"
@@ -240,17 +273,17 @@ export function SelectedRecord({
                 type="button"
                 variant="secondary"
                 size="sm"
-                onClick={() => setConfirmBack(false)}
+                onClick={() => setPendingLeave(null)}
               >
                 Keep editing
               </Button>
-              <Button type="button" variant="secondary" size="sm" onClick={popBack}>
+              <Button type="button" variant="secondary" size="sm" onClick={pendingLeave.run}>
                 Discard
               </Button>
             </>
           }
         >
-          Going back will drop unsaved changes to this record.
+          {pendingLeave.message}
         </SlimAlert>
       )}
       <SchemaInspector

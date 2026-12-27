@@ -251,13 +251,18 @@ export function App({
     );
     return { map_id: mapId, name, picked, points: pts };
   }, [hasMaps, openMapId, activePoints, lastMapLook, projectId, mapPick]);
+  const [jumpedRecord, setJumpedRecord] = useState<RecordRef | null>(null);
   const lastSynced = useRef<{ readonly client: StudioClient; readonly json: string } | null>(null);
   /** Tells MCP clients what is open here. */
   const syncWorkspace = useCallback(
     (activeProjectId: string | null) => {
       if (client.mode !== "tauri") return;
       const isCurrent = activeProjectId !== null && activeProjectId === projectId;
-      const current = isCurrent ? selection : null;
+      const current = isCurrent
+        ? jumpedRecord
+          ? { schemaId: jumpedRecord.schema_id, entityId: jumpedRecord.id }
+          : selection
+        : null;
       const payload = {
         active_project_id: activeProjectId,
         active_pane: activePane,
@@ -271,7 +276,7 @@ export function App({
       lastSynced.current = { client, json };
       void syncWorkspaceState(client, payload).catch(() => {});
     },
-    [activePane, client, projectId, selection, workspaceMap],
+    [activePane, client, jumpedRecord, projectId, selection, workspaceMap],
   );
   useEffect(() => {
     if (targetProjectId && !isMapDragging) syncWorkspace(targetProjectId);
@@ -354,8 +359,9 @@ export function App({
 
   const isJumpedRef = useRef(false);
   const [jumpReset, setJumpReset] = useState(0);
-  const handleJumpedChange = useCallback((jumped: boolean) => {
-    isJumpedRef.current = jumped;
+  const handleJumpedChange = useCallback((target: RecordRef | null) => {
+    isJumpedRef.current = target !== null;
+    setJumpedRecord(target);
   }, []);
 
   const openEntity = useCallback(

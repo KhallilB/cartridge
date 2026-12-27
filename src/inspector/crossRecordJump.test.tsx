@@ -682,4 +682,177 @@ describe("Cross-record jump with return stack", () => {
     expect(Object.hasOwn(rebased.values, "member_1_lvl")).toBe(false);
     expect([...rebased.dirtyFields]).toEqual(["title"]);
   });
+
+  it("guards jumping away when a pointer input holds half-typed invalid text", async () => {
+    const ptrSchema: EntitySchema = {
+      id: "nodes",
+      label: "Nodes",
+      fields: [
+        {
+          name: "next",
+          label: "Next",
+          field_type: { kind: "u16" },
+          constraints: { min: 0, max: 10, readonly: false },
+          display: { ...BASE_DISPLAY, link_schema: "nodes" },
+        },
+        {
+          name: "addr",
+          label: "Address",
+          field_type: { kind: "pointer" },
+          constraints: { min: null, max: null, readonly: false },
+          display: BASE_DISPLAY,
+        },
+      ],
+    };
+    const ptrClient: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (command, params) => {
+        const { project_id, rev, entity_id } = params as Record<string, unknown>;
+        if (command === "change_preview" || command === "entity_search") {
+          throw { code: "UNKNOWN_COMMAND", message: "unused" };
+        }
+        return {
+          project_id,
+          rev,
+          record: {
+            schema_id: "nodes",
+            id: String(entity_id),
+            fields: {
+              next: { kind: "u16", value: 1 },
+              addr: { kind: "pointer", value: 0x08000100 },
+            },
+          },
+          names: {},
+          limits: {},
+        };
+      },
+    };
+    const onLeaveCurrent = vi.fn((run: () => void) => run());
+
+    render(
+      <SelectedRecord
+        ready={{ ...readyAt(1), schemas: [ptrSchema] }}
+        schema={ptrSchema}
+        entityId="0"
+        client={ptrClient}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onLeaveCurrent={onLeaveCurrent}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Node 0"
+      />,
+    );
+    await settle();
+
+    // Type invalid hex into the pointer box, then click the link to jump.
+    const addrInput = screen.getByLabelText("Address");
+    fireEvent.change(addrInput, { target: { value: "0xZZZ" } });
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Open 1" }));
+    await settle();
+
+    expect(onLeaveCurrent).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: /Back to Node 0/ })).toBeTruthy();
+  });
+
+  it("preserves edits to preview-created fields whose enable_action is also restored", () => {
+    const record = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        has_gear: { kind: "bool" as const, value: false },
+      },
+    };
+    let stashed = createDraft(record);
+    stashed = updateDraftField(stashed, "has_gear", { kind: "bool", value: true });
+    stashed = updateDraftField(stashed, "gear", { kind: "u16", value: 42 });
+
+    const availability = {
+      gear: {
+        state: "can_be_stored" as const,
+        reason: "Not stored yet.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Makes room for gear.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+    };
+    const rebased = rebaseRestoredDraft(
+      record,
+      { token: 1, schema_id: "squads", entity_id: "0", rev: 1, draft: stashed },
+      availability,
+    );
+    expect(rebased.values.has_gear).toEqual({ kind: "bool", value: true });
+    expect(rebased.values.gear).toEqual({ kind: "u16", value: 42 });
+    expect([...rebased.dirtyFields].sort()).toEqual(["gear", "has_gear"]);
+  });
+
+  it("reports the active jumped RecordRef via onJumpedChange on jump and null on return", async () => {
+    const onJumpedChange = vi.fn();
+    const selfSchema: EntitySchema = {
+      id: "nodes",
+      label: "Nodes",
+      fields: [
+        {
+          name: "next",
+          label: "Next",
+          field_type: { kind: "u16" },
+          constraints: { min: 0, max: 10, readonly: false },
+          display: { ...BASE_DISPLAY, link_schema: "nodes" },
+        },
+      ],
+    };
+    const selfClient: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (command, params) => {
+        const { project_id, rev, entity_id } = params as Record<string, unknown>;
+        if (command === "change_preview" || command === "entity_search") {
+          throw { code: "UNKNOWN_COMMAND", message: "unused" };
+        }
+        return {
+          project_id,
+          rev,
+          record: {
+            schema_id: "nodes",
+            id: String(entity_id),
+            fields: { next: { kind: "u16", value: 1 } },
+          },
+          names: {},
+          limits: {},
+        };
+      },
+    };
+    render(
+      <SelectedRecord
+        ready={{ ...readyAt(1), schemas: [selfSchema] }}
+        schema={selfSchema}
+        entityId="0"
+        client={selfClient}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onJumpedChange={onJumpedChange}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Node 0"
+      />,
+    );
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Open 1" }));
+    await settle();
+    expect(onJumpedChange).toHaveBeenLastCalledWith({ schema_id: "nodes", id: "1" });
+    fireEvent.click(screen.getByRole("button", { name: /Back to Node 0/ }));
+    await settle();
+    expect(onJumpedChange).toHaveBeenLastCalledWith(null);
+  });
 });

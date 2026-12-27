@@ -416,4 +416,334 @@ describe("OrderedListField", () => {
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add" }));
     });
   });
+
+  it("renders editable controls for scaled_int and pointer list items", () => {
+    const scaledList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "ratings",
+      label: "Ratings",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "scaled_int", storage: "u8", raw_max: 255, display_max: 31 },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const onChange = vi.fn();
+    render(
+      <OrderedListField
+        field={scaledList}
+        value={{ kind: "list", value: [{ kind: "scaled_int", value: { display: 10, raw: 83 } }] }}
+        readOnly={false}
+        onChange={onChange}
+      />,
+    );
+    const box = screen.getByRole<HTMLInputElement>("textbox", { name: "Ratings 1" });
+    expect(box.value).toBe("10");
+    fireEvent.change(box, { target: { value: "20" } });
+    fireEvent.blur(box);
+    expect(onChange).toHaveBeenCalledWith({
+      kind: "list",
+      value: [{ kind: "scaled_int", value: { display: 20 } }],
+    });
+  });
+
+  it("propagates raw parse errors from pointer list items under the parent list field", () => {
+    const ptrList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "addrs",
+      label: "Addresses",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "pointer" },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const onRawError = vi.fn();
+    render(
+      <OrderedListField
+        field={ptrList}
+        value={{ kind: "list", value: [{ kind: "pointer", value: 0x08000100 }] }}
+        readOnly={false}
+        onChange={vi.fn()}
+        onRawError={onRawError}
+      />,
+    );
+    const input = screen.getByLabelText("Addresses 1");
+    fireEvent.change(input, { target: { value: "0xZZZ" } });
+    expect(onRawError).toHaveBeenLastCalledWith("addrs", expect.any(String));
+    fireEvent.change(input, { target: { value: "0x08000200" } });
+    expect(onRawError).toHaveBeenLastCalledWith("addrs", null);
+  });
+
+  it("preserves half-typed pointer input text and error when reordering list items", () => {
+    const ptrList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "addrs",
+      label: "Addresses",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "pointer" },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const onRawError = vi.fn();
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>({
+        kind: "list",
+        value: [
+          { kind: "pointer", value: 0x08000100 },
+          { kind: "pointer", value: 0x08000200 },
+        ],
+      });
+      return (
+        <OrderedListField
+          field={ptrList}
+          value={val}
+          readOnly={false}
+          onChange={setVal}
+          onRawError={onRawError}
+        />
+      );
+    }
+    render(<Harness />);
+    const first = screen.getByLabelText<HTMLInputElement>("Addresses 1");
+    fireEvent.change(first, { target: { value: "0xZZZ" } });
+    expect(onRawError).toHaveBeenLastCalledWith("addrs", expect.any(String));
+
+    // Move item 1 down to position 2: its half-typed text and raw error must travel with it.
+    fireEvent.click(screen.getByRole("button", { name: "Move item 1 down" }));
+    expect(screen.getByLabelText<HTMLInputElement>("Addresses 2").value).toBe("0xZZZ");
+    expect(onRawError).toHaveBeenLastCalledWith("addrs", expect.any(String));
+  });
+
+  it("allows editing newly added entity_ref list items", () => {
+    const refList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "targets",
+      label: "Targets",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "entity_ref", target_schema: "trainers" },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const onChange = vi.fn();
+    render(
+      <OrderedListField
+        field={refList}
+        value={{ kind: "list", value: [{ kind: "entity_ref", value: "" }] }}
+        readOnly={false}
+        onChange={onChange}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("Targets 1"), { target: { value: "42" } });
+    expect(onChange).toHaveBeenCalledWith({
+      kind: "list",
+      value: [{ kind: "entity_ref", value: "42" }],
+    });
+  });
+
+  it("keeps each scaled_int list item's original raw baseline attached across reorder", () => {
+    const scaledList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "ratings",
+      label: "Ratings",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "scaled_int", storage: "u16", raw_max: 1000, display_max: 100 },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const base: FieldValue = {
+      kind: "list",
+      value: [
+        { kind: "scaled_int", value: { display: 0, raw: 1 } },
+        { kind: "scaled_int", value: { display: 0, raw: 2 } },
+      ],
+    };
+    let latest: FieldValue = base;
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>(base);
+      return (
+        <OrderedListField
+          field={scaledList}
+          value={val}
+          base={base}
+          readOnly={false}
+          onChange={(next) => {
+            latest = next;
+            setVal(next);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+    // Move item 2 (raw 2) to position 1, edit its display to 1, then back to 0: raw must stay 2.
+    fireEvent.click(screen.getByRole("button", { name: "Move item 2 up" }));
+    const first = screen.getByRole<HTMLInputElement>("textbox", { name: "Ratings 1" });
+    fireEvent.change(first, { target: { value: "1" } });
+    fireEvent.blur(first);
+    fireEvent.change(first, { target: { value: "0" } });
+    fireEvent.blur(first);
+    expect(latest).toEqual({
+      kind: "list",
+      value: [
+        { kind: "scaled_int", value: { display: 0, raw: 2 } },
+        { kind: "scaled_int", value: { display: 0, raw: 1 } },
+      ],
+    });
+  });
+
+  it("preserves half-typed pointer input across semantically equivalent baseline object refreshes", () => {
+    const ptrList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "addrs",
+      label: "Addresses",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "pointer" },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const makeBase = (): FieldValue => ({
+      kind: "list",
+      value: [{ kind: "pointer", value: 0x08000100 }],
+    });
+    const { rerender } = render(
+      <OrderedListField
+        field={ptrList}
+        value={makeBase()}
+        base={makeBase()}
+        readOnly={false}
+        onChange={vi.fn()}
+      />,
+    );
+    const input = screen.getByLabelText<HTMLInputElement>("Addresses 1");
+    fireEvent.change(input, { target: { value: "0xZZZ" } });
+
+    // Re-render with a fresh but semantically equal base object (as usePreview produces).
+    rerender(
+      <OrderedListField
+        field={ptrList}
+        value={makeBase()}
+        base={makeBase()}
+        readOnly={false}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText<HTMLInputElement>("Addresses 1").value).toBe("0xZZZ");
+  });
+
+  it("keeps item editors read-only when item_constraints.readonly is true while list remains reorderable", () => {
+    const lockedItems: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "tags",
+      label: "Tags",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "text", max_len: 12 },
+        item_constraints: { min: null, max: null, readonly: true },
+        min_len: 1,
+        max_len: 3,
+      },
+    };
+    const onChange = vi.fn();
+    render(
+      <OrderedListField
+        field={lockedItems}
+        value={{
+          kind: "list",
+          value: [
+            { kind: "text", value: "Alpha" },
+            { kind: "text", value: "Beta" },
+          ],
+        }}
+        readOnly={false}
+        onChange={onChange}
+      />,
+    );
+    const input = screen.getByLabelText<HTMLInputElement>("Tags 1");
+    expect(input.readOnly).toBe(true);
+    fireEvent.change(input, { target: { value: "Gamma" } });
+    expect(onChange).not.toHaveBeenCalled();
+    // Structural reorder remains enabled on the writable parent list.
+    fireEvent.click(screen.getByRole("button", { name: "Move item 1 down" }));
+    expect(onChange).toHaveBeenCalledWith({
+      kind: "list",
+      value: [
+        { kind: "text", value: "Beta" },
+        { kind: "text", value: "Alpha" },
+      ],
+    });
+  });
+
+  it("preserves restored scaled_int raw values after unmount and remount with a reordered draft", () => {
+    const scaledList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "ratings",
+      label: "Ratings",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "scaled_int", storage: "u16", raw_max: 1000, display_max: 100 },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 1,
+        max_len: 3,
+      },
+    };
+    const base: FieldValue = {
+      kind: "list",
+      value: [
+        { kind: "scaled_int", value: { display: 0, raw: 1 } },
+        { kind: "scaled_int", value: { display: 0, raw: 2 } },
+      ],
+    };
+    const restoredDraft: FieldValue = {
+      kind: "list",
+      value: [
+        { kind: "scaled_int", value: { display: 0, raw: 2 } },
+        { kind: "scaled_int", value: { display: 0, raw: 1 } },
+      ],
+    };
+    const onChange = vi.fn();
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>(restoredDraft);
+      return (
+        <OrderedListField
+          field={scaledList}
+          value={val}
+          base={base}
+          readOnly={false}
+          onChange={(next) => {
+            onChange(next);
+            setVal(next);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+    const first = screen.getByRole<HTMLInputElement>("textbox", { name: "Ratings 1" });
+    fireEvent.change(first, { target: { value: "1" } });
+    fireEvent.blur(first);
+    fireEvent.change(first, { target: { value: "0" } });
+    fireEvent.blur(first);
+    expect(onChange).toHaveBeenLastCalledWith({
+      kind: "list",
+      value: [
+        { kind: "scaled_int", value: { display: 0, raw: 2 } },
+        { kind: "scaled_int", value: { display: 0, raw: 1 } },
+      ],
+    });
+  });
 });

@@ -373,7 +373,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
         );
         const errorCount = fields.filter((f) => Boolean(errors[f.name])).length;
         const hasError = errorCount > 0;
-        const subGroups = isOpen ? orderMemberGroups(fields, declaredGroups) : [];
+        const subGroups = orderMemberGroups(fields, declaredGroups);
         const showRowActions = canReorder || canRemove;
         const derivedSlot = slotGroup ? slotGroup.slot : null;
 
@@ -488,42 +488,38 @@ export function MemberAccordion(p: MemberAccordionProps) {
               className="crt-member-panel"
               hidden={!isOpen}
             >
-              {isOpen && (
-                <>
-                  {moved && (
-                    <p className="crt-member-pending-note crt-voice-reads">
-                      Moved from position {sourceSlot + 1}. Save order before editing its values.
-                    </p>
-                  )}
-                  {isNew && fields.length === 0 && (
-                    <p className="crt-member-pending-note crt-voice-reads">
-                      New {itemWord} will be added with default values when saved.
-                    </p>
-                  )}
-                  {fixed.length > 0 && (
-                    <p className="crt-member-fixed crt-voice-reads">{fixed.join(", ")}</p>
-                  )}
-                  {subGroups.map((sub, i) => {
-                    const headingId = sub.heading ? `${panelId}-g-${i}` : undefined;
-                    return (
-                      <div
-                        key={sub.key}
-                        className="crt-member-group"
-                        role={sub.heading ? "group" : undefined}
-                        aria-labelledby={headingId}
-                      >
-                        {sub.heading && (
-                          <h5 id={headingId} className="crt-member-group-heading crt-voice-names">
-                            {sub.heading}
-                          </h5>
-                        )}
-                        {sub.fields.map((field) => p.renderRow(field))}
-                      </div>
-                    );
-                  })}
-                  {derivedSlot !== null && p.renderDerived?.(derivedSlot)}
-                </>
+              {moved && (
+                <p className="crt-member-pending-note crt-voice-reads">
+                  Moved from position {sourceSlot + 1}. Save order before editing its values.
+                </p>
               )}
+              {isNew && fields.length === 0 && (
+                <p className="crt-member-pending-note crt-voice-reads">
+                  New {itemWord} will be added with default values when saved.
+                </p>
+              )}
+              {fixed.length > 0 && (
+                <p className="crt-member-fixed crt-voice-reads">{fixed.join(", ")}</p>
+              )}
+              {subGroups.map((sub, i) => {
+                const headingId = sub.heading ? `${panelId}-g-${i}` : undefined;
+                return (
+                  <div
+                    key={sub.key}
+                    className="crt-member-group"
+                    role={sub.heading ? "group" : undefined}
+                    aria-labelledby={headingId}
+                  >
+                    {sub.heading && (
+                      <h5 id={headingId} className="crt-member-group-heading crt-voice-names">
+                        {sub.heading}
+                      </h5>
+                    )}
+                    {sub.fields.map((field) => p.renderRow(field))}
+                  </div>
+                );
+              })}
+              {derivedSlot !== null && p.renderDerived?.(derivedSlot)}
             </section>
           </div>
         );

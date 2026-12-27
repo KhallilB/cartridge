@@ -1,5 +1,5 @@
 import { Button, Select, type SurfaceState } from "@kb.ui/react";
-import { useMemo, useRef } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
 import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
 import { type FieldValue, fieldValuesEqual, isNumberKind } from "../inspector/model";
 import type { FieldAvailability, FieldDescriptor, RecordRef } from "../ipc/types";
@@ -94,6 +94,7 @@ export interface ValueRowProps {
 export function ValueRow(p: ValueRowProps) {
   const { field, base, value, names, error, locked, highlight, onChange } = p;
   const row = useRef<HTMLDivElement>(null);
+  const [undoEpoch, setUndoEpoch] = useState(0);
   const changed = base !== undefined && !fieldValuesEqual(base, value);
   const surfaceState = !changed ? "default" : p.source === "agent" ? "proposed" : "committed";
   const number = numberIn(value);
@@ -114,6 +115,7 @@ export function ValueRow(p: ValueRowProps) {
   const replace = (next: FieldValue) => {
     onChange(field.name, next);
     p.onRawError?.(field.name, null);
+    if (field.field_type.kind === "list") setUndoEpoch((n) => n + 1);
     row.current?.querySelector<HTMLElement>(CONTROL)?.focus();
   };
 
@@ -160,19 +162,21 @@ export function ValueRow(p: ValueRowProps) {
         ) : named ? (
           <NamedValue {...named} surfaceState={surfaceState} />
         ) : (
-          FIELD_RENDERERS[field.field_type.kind]({
-            field,
-            value,
-            base,
-            names,
-            error,
-            readOnly: locked,
-            surfaceState,
-            onChange: (next) => onChange(field.name, next),
-            onRawError: p.onRawError,
-            onJump: p.onJump,
-            linkableSchemas: p.linkableSchemas,
-          })
+          <Fragment key={undoEpoch}>
+            {FIELD_RENDERERS[field.field_type.kind]({
+              field,
+              value,
+              base,
+              names,
+              error,
+              readOnly: locked,
+              surfaceState,
+              onChange: (next) => onChange(field.name, next),
+              onRawError: p.onRawError,
+              onJump: p.onJump,
+              linkableSchemas: p.linkableSchemas,
+            })}
+          </Fragment>
         )}
       </div>
       {linkSchema && jumpId !== null && jumpLabel !== null && (

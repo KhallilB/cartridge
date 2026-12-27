@@ -767,8 +767,12 @@ describe("game-agnostic crew and racing records with zero production src edits",
     expect(moraleRow?.getAttribute("data-availability")).toBe("not_stored");
     expect(spareRow?.getAttribute("data-state")).not.toBe("proposed");
     expect(moraleRow?.getAttribute("data-state")).not.toBe("proposed");
-    expect(screen.getByText("This hull layout has no second gear locker yet.")).toBeTruthy();
-    expect(screen.getByText("Always worked out from leader, gear, and skills.")).toBeTruthy();
+    expect(
+      within(panel1 as HTMLElement).getByText("This hull layout has no second gear locker yet."),
+    ).toBeTruthy();
+    expect(
+      within(panel1 as HTMLElement).getByText("Always worked out from leader, gear, and skills."),
+    ).toBeTruthy();
 
     // Switching accordion members works and preserves one-open-at-a-time.
     fireEvent.click(secondMember);

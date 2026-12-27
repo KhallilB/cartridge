@@ -306,7 +306,7 @@ export function ValueRows(p: ValueRowsProps) {
       names: namesOf(field),
     };
     if (p.saved) return <SavedRow key={field.name} {...shared} />;
-    const keepsText = value.kind === "pointer" || value.kind === "bytes";
+    const keepsText = value.kind === "pointer" || value.kind === "bytes" || value.kind === "list";
     const fieldNotes = p.notes.filter(
       (note) => note.field === field.name && !surfacedNotes.includes(note),
     );

@@ -178,3 +178,26 @@ it("surfaces newly-appeared fields from after.record.fields without overwriting 
   expect(result.values.crew).toEqual(num(0));
   expect(result.editable.map((f) => f.name)).toContain("crew");
 });
+
+it("populates newly enabled fields from after.record.fields while preserving draft edits", () => {
+  const baseShown = shownWith({ sails: num(5) });
+  const upgraded: ShownRecord = {
+    ...baseShown,
+    values: { sails: num(7) },
+    preview: {
+      ...baseShown.preview,
+      before: {
+        ...baseShown.preview.before,
+        record: { ...baseShown.preview.before.record, fields: { sails: num(5) } },
+        availability: { crew: { state: "can_be_stored", reason: "Needs upgrade." } },
+      },
+      after: {
+        ...baseShown.preview.before,
+        record: { ...baseShown.preview.before.record, fields: { sails: num(7), crew: num(4) } },
+      },
+    },
+  };
+  const res = readShown(upgraded);
+  expect(res.values).toEqual({ sails: num(7), crew: num(4) });
+  expect(res.editable.map((f) => f.name)).toEqual(["sails", "crew"]);
+});

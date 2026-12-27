@@ -846,4 +846,219 @@ describe("inspector model", () => {
       "crew_2_lvl",
     ]);
   });
+
+  it("includes edits to a can_be_stored field when its enable_action is staged in draft", () => {
+    const schema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      fields: [
+        {
+          name: "has_gear",
+          label: "Has gear",
+          field_type: { kind: "bool" },
+          constraints: { min: null, max: null, readonly: false },
+        },
+        {
+          name: "gear",
+          label: "Gear",
+          field_type: { kind: "u16" },
+          constraints: { readonly: false, min: 0, max: 300 },
+        },
+      ],
+    };
+    const availability = {
+      gear: {
+        state: "can_be_stored" as const,
+        reason: "Not stored yet.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Makes room for gear.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+    };
+    let draft = createDraft({
+      schema_id: "squads",
+      id: "0",
+      fields: { has_gear: { kind: "bool", value: false } },
+    });
+    draft = updateDraftField(draft, "gear", { kind: "u16", value: 12 });
+    expect(buildChangedFields(schema, draft, availability)).toEqual({});
+    draft = updateDraftField(draft, "has_gear", { kind: "bool", value: true });
+    expect(buildChangedFields(schema, draft, availability)).toEqual({
+      has_gear: { kind: "bool", value: true },
+      gear: { kind: "u16", value: 12 },
+    });
+  });
+
+  it("preserves baseline reserved bits when validating bitset list items", () => {
+    const field: EntitySchema["fields"][number] = {
+      name: "flag_list",
+      label: "Flags",
+      field_type: {
+        kind: "list",
+        item_type: {
+          kind: "bitset",
+          bits: [{ bit: 0, label: "Active" }],
+        },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 4,
+      },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    const base = { kind: "list" as const, value: [{ kind: "bitset" as const, value: 128 }] };
+    // Toggling declared bit 0 while keeping reserved bit 7 (128 -> 129) is valid.
+    expect(
+      validateFieldValue(field, { kind: "list", value: [{ kind: "bitset", value: 129 }] }, base),
+    ).toBeNull();
+    // Inventing an undeclared bit not present in baseline (128 -> 64) is refused.
+    expect(
+      validateFieldValue(field, { kind: "list", value: [{ kind: "bitset", value: 64 }] }, base),
+    ).toContain("undeclared");
+    // Removing an item and adding a fresh 0 item ([128, 256] -> [256, 0]) is valid.
+    const twoReserved = {
+      kind: "list" as const,
+      value: [
+        { kind: "bitset" as const, value: 128 },
+        { kind: "bitset" as const, value: 256 },
+      ],
+    };
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "bitset", value: 256 },
+            { kind: "bitset", value: 0 },
+          ],
+        },
+        twoReserved,
+      ),
+    ).toBeNull();
+    // Reordering bitset items with distinct reserved bits ([128, 0] -> [0, 128]) is valid.
+    const multiBase = {
+      kind: "list" as const,
+      value: [
+        { kind: "bitset" as const, value: 128 },
+        { kind: "bitset" as const, value: 0 },
+      ],
+    };
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "bitset", value: 0 },
+            { kind: "bitset", value: 128 },
+          ],
+        },
+        multiBase,
+      ),
+    ).toBeNull();
+  });
+
+  it("allows reordering read-only list items against baseline while still rejecting edited values", () => {
+    const field: EntitySchema["fields"][number] = {
+      name: "tags",
+      label: "Tags",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "text", max_len: 12 },
+        item_constraints: { min: null, max: null, readonly: true },
+        min_len: 1,
+        max_len: 3,
+      },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    const base = {
+      kind: "list" as const,
+      value: [
+        { kind: "text" as const, value: "Alpha" },
+        { kind: "text" as const, value: "Beta" },
+      ],
+    };
+    // Reordering unchanged read-only items is allowed.
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "text", value: "Beta" },
+            { kind: "text", value: "Alpha" },
+          ],
+        },
+        base,
+      ),
+    ).toBeNull();
+    // Introducing an edited item value is still refused.
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "text", value: "Gamma" },
+            { kind: "text", value: "Beta" },
+          ],
+        },
+        base,
+      ),
+    ).toContain("can't be changed");
+  });
+
+  it("exempts unchanged loaded out-of-range list items when editing another item", () => {
+    const field: EntitySchema["fields"][number] = {
+      name: "moves",
+      label: "Moves",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "u16" },
+        item_constraints: { min: 1, max: 350, readonly: false },
+        min_len: 1,
+        max_len: 4,
+        empty_value: { kind: "u16", value: 0 },
+        gapless: true,
+      },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    const base = {
+      kind: "list" as const,
+      value: [
+        { kind: "u16" as const, value: 999 },
+        { kind: "u16" as const, value: 1 },
+      ],
+    };
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "u16", value: 999 },
+            { kind: "u16", value: 2 },
+          ],
+        },
+        base,
+      ),
+    ).toBeNull();
+    // Newly introduced out-of-range item is still refused.
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "u16", value: 999 },
+            { kind: "u16", value: 500 },
+          ],
+        },
+        base,
+      ),
+    ).toContain("1 to 350");
+  });
 });

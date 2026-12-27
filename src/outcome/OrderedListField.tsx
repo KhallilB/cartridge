@@ -1,6 +1,7 @@
 import { Button, Input, NumberField, Select, Switch } from "@kb.ui/react";
-import { type KeyboardEvent, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { formatFieldValue } from "../approvals/model";
+import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
 import {
   type FieldValue,
   NUMBER_RANGE,
@@ -21,6 +22,7 @@ export interface OrderedListFieldProps {
   readonly error?: string;
   readonly readOnly: boolean;
   readonly onChange: (next: FieldValue) => void;
+  readonly onRawError?: (name: string, err: string | null) => void;
   readonly onJump?: (target: RecordRef, label?: string) => void;
   readonly linkableSchemas?: ReadonlySet<string>;
 }
@@ -85,9 +87,35 @@ function defaultNewItem(
 
 /** Numbered ordered-list editor with add, remove, keyboard/drag reorder, and searchable choices. */
 export function OrderedListField(p: OrderedListFieldProps) {
-  const { field, value, base, names, error, readOnly, onChange, onJump, linkableSchemas } = p;
+  const {
+    field,
+    value,
+    base,
+    names,
+    error,
+    readOnly,
+    onChange,
+    onRawError,
+    onJump,
+    linkableSchemas,
+  } = p;
   const listRef = useRef<HTMLOListElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
+  const nextRowKeyRef = useRef(0);
+  const rowMetaRef = useRef<{ readonly key: number; readonly base?: FieldValue }[]>([]);
+  const prevBaseRef = useRef<FieldValue | undefined>(base);
+  const itemErrsRef = useRef<Record<string, string>>({});
+  const onRawErrorRef = useRef(onRawError);
+  useEffect(() => {
+    onRawErrorRef.current = onRawError;
+  }, [onRawError]);
+  useEffect(() => () => onRawErrorRef.current?.(field.name, null), [field.name]);
+  const handleItemRawError = (itemName: string, err: string | null) => {
+    if (err === null) delete itemErrsRef.current[itemName];
+    else itemErrsRef.current[itemName] = err;
+    const first = Object.values(itemErrsRef.current)[0] ?? null;
+    onRawErrorRef.current?.(field.name, first);
+  };
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -112,7 +140,39 @@ export function OrderedListField(p: OrderedListFieldProps) {
     return <span className="crt-list-summary crt-voice-reads">{formatFieldValue(value)}</span>;
   }
 
+  const baseItems = base?.kind === "list" ? base.value : undefined;
+  const initialItemBase = (item: FieldValue | undefined, idx: number): FieldValue | undefined => {
+    const positional = baseItems?.[idx];
+    if (!item || spec.item_type.kind !== "scaled_int" || !baseItems) return positional;
+    if (positional && fieldValuesEqual(item, positional)) return positional;
+    // Restored scaled-int rows keep their own raw value when order no longer matches base.
+    return item;
+  };
+  const sameBase =
+    (prevBaseRef.current === undefined && base === undefined) ||
+    fieldValuesEqual(prevBaseRef.current, base);
+  if (!sameBase) {
+    prevBaseRef.current = base;
+    rowMetaRef.current = items.map((item, i) => ({
+      key: nextRowKeyRef.current++,
+      base: initialItemBase(item, i),
+    }));
+  } else {
+    while (rowMetaRef.current.length < items.length) {
+      const idx = rowMetaRef.current.length;
+      rowMetaRef.current.push({
+        key: nextRowKeyRef.current++,
+        base: initialItemBase(items[idx], idx),
+      });
+    }
+    if (rowMetaRef.current.length > items.length) {
+      rowMetaRef.current.length = items.length;
+    }
+  }
+  const rowMeta = rowMetaRef.current;
+
   const isReadOnly = readOnly || field.constraints.readonly;
+  const itemReadOnly = isReadOnly || spec.item_constraints.readonly;
   const empty = spec.empty_value ?? null;
   const isEmpty = (item: FieldValue) => empty !== null && fieldValuesEqual(item, empty);
   const nonEmptyCount = items.filter((item) => !isEmpty(item)).length;
@@ -147,6 +207,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
       return;
     }
     const movedLabel = shownValue(items[from], names);
+    rowMetaRef.current = [...moveItem(rowMetaRef.current, from, to)];
     const next = moveItem(items, from, to);
     emit(next);
     setAnnouncement(`Moved ${movedLabel} to position ${to + 1} of ${next.length}.`);
@@ -154,7 +215,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
   };
 
   const replaceAt = (index: number, nextItem: FieldValue) => {
-    if (isReadOnly) return;
+    if (itemReadOnly) return;
     const next = [...items];
     next[index] = nextItem;
     emit(next);
@@ -166,6 +227,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
     if (!target) return;
     if (!isEmpty(target) && nonEmptyCount <= spec.min_len) return;
     const removedLabel = shownValue(target, names);
+    rowMetaRef.current = rowMetaRef.current.filter((_, i) => i !== index);
     const next = items.filter((_, i) => i !== index);
     emit(next);
     setAnnouncement(
@@ -178,6 +240,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
   const addItem = () => {
     if (isReadOnly || items.length >= spec.max_len) return;
     const created = defaultNewItem(spec, items, names);
+    rowMetaRef.current = [...rowMetaRef.current, { key: nextRowKeyRef.current++, base: undefined }];
     const next = [...items, created];
     emit(next);
     const addedLabel = shownValue(created, names);
@@ -243,7 +306,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
           label={itemLabel}
           options={options}
           value={String(num)}
-          readOnly={isReadOnly}
+          readOnly={itemReadOnly}
           onPick={(nextStr) => replaceAt(index, { kind: numKind, value: Number(nextStr) })}
         />
       );
@@ -261,7 +324,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
           value={num}
           min={min}
           max={max}
-          readOnly={isReadOnly}
+          readOnly={itemReadOnly}
           onValueChange={(n) => n !== null && replaceAt(index, { kind: numKind, value: n })}
         />
       );
@@ -283,8 +346,8 @@ export function OrderedListField(p: OrderedListFieldProps) {
             label: v,
             ...(usedElsewhere?.has(v) ? { disabled: true } : {}),
           }))}
-          readOnly={isReadOnly}
-          disabled={isReadOnly}
+          readOnly={itemReadOnly}
+          disabled={itemReadOnly}
           container={document.body}
           onValueChange={(v) => v !== null && replaceAt(index, { kind: "enum", value: v })}
         />
@@ -296,7 +359,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
           label={itemLabel}
           size="sm"
           value={item.kind === "text" ? item.value : ""}
-          readOnly={isReadOnly}
+          readOnly={itemReadOnly}
           onChange={(e) => replaceAt(index, { kind: "text", value: e.currentTarget.value })}
         />
       );
@@ -307,9 +370,50 @@ export function OrderedListField(p: OrderedListFieldProps) {
           label={itemLabel}
           size="sm"
           checked={item.kind === "bool" && item.value}
-          readOnly={isReadOnly}
-          disabled={isReadOnly}
+          readOnly={itemReadOnly}
+          disabled={itemReadOnly}
           onCheckedChange={(v) => replaceAt(index, { kind: "bool", value: v })}
+        />
+      );
+    }
+    if (itemType.kind === "entity_ref") {
+      return (
+        <Input
+          label={itemLabel}
+          size="sm"
+          value={item.kind === "entity_ref" ? item.value : ""}
+          readOnly={itemReadOnly}
+          onChange={(e) => replaceAt(index, { kind: "entity_ref", value: e.currentTarget.value })}
+        />
+      );
+    }
+    if (
+      itemType.kind === "scaled_int" ||
+      itemType.kind === "bitset" ||
+      itemType.kind === "pointer" ||
+      itemType.kind === "bytes"
+    ) {
+      const meta = rowMeta[index];
+      const rowKey = meta?.key ?? index;
+      const itemField: FieldDescriptor = {
+        name: `${field.name}_${rowKey}`,
+        label: itemLabel,
+        field_type: itemType,
+        constraints: {
+          min: spec.item_constraints?.min ?? null,
+          max: spec.item_constraints?.max ?? null,
+          readonly: itemReadOnly,
+        },
+      };
+      const Renderer = FIELD_RENDERERS[itemType.kind];
+      return (
+        <Renderer
+          field={itemField}
+          value={item}
+          base={meta?.base}
+          readOnly={itemReadOnly}
+          onChange={(nextVal) => replaceAt(index, nextVal)}
+          onRawError={handleItemRawError}
         />
       );
     }
@@ -339,8 +443,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
 
           return (
             <li
-              // biome-ignore lint/suspicious/noArrayIndexKey: ordered list slots are identified by position and may repeat values.
-              key={index}
+              key={rowMeta[index]?.key ?? index}
               className="crt-ordered-item"
               data-dragging={dragFrom === index || undefined}
               data-drop-target={dropSide}

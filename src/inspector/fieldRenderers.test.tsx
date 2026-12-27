@@ -119,3 +119,104 @@ describe("fieldRenderers raw hex buffer preservation", () => {
     expect(input.value).toBe("CA FE");
   });
 });
+
+describe("ScaledIntBox", () => {
+  const STRENGTH: FieldDescriptor = {
+    name: "strength",
+    label: "Strength",
+    field_type: { kind: "scaled_int", storage: "u16", raw_max: 255, display_max: 31 },
+    constraints: { min: null, max: null, readonly: false },
+  };
+
+  it("edits on display scale and leaves unchanged raw value untouched when reverted", () => {
+    const base: FieldValue = { kind: "scaled_int", value: { display: 12, raw: 100 } };
+    const onChange = vi.fn();
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>(base);
+      return FIELD_RENDERERS.scaled_int({
+        field: STRENGTH,
+        value: val,
+        base,
+        readOnly: false,
+        onChange: (next) => {
+          onChange(next);
+          setVal(next);
+        },
+      });
+    }
+    render(<Harness />);
+    const input = screen.getByLabelText<HTMLInputElement>("Strength");
+    expect(input.value).toBe("12");
+
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(onChange).toHaveBeenLastCalledWith({ kind: "scaled_int", value: { display: 13 } });
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(onChange).toHaveBeenLastCalledWith({
+      kind: "scaled_int",
+      value: { display: 12, raw: 100 },
+    });
+  });
+
+  it("shows out-of-scale raw > raw_max honestly without guessing", () => {
+    const onChange = vi.fn();
+    render(
+      FIELD_RENDERERS.scaled_int({
+        field: STRENGTH,
+        value: { kind: "scaled_int", value: { display: null, raw: 300 } },
+        readOnly: false,
+        onChange,
+      }),
+    );
+    expect(screen.getByText("300")).toBeTruthy();
+    expect(screen.getByText(/above 255/i)).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("BitsetField", () => {
+  const CERTS: FieldDescriptor = {
+    name: "certs",
+    label: "Certifications",
+    field_type: {
+      kind: "bitset",
+      bits: [
+        { bit: 0, label: "Helm", description: "Can steer" },
+        { bit: 1, label: "Engine" },
+        { bit: 2, label: "Radio" },
+      ],
+      min_selected: 1,
+      max_selected: 2,
+    },
+    constraints: { min: null, max: null, readonly: false },
+  };
+
+  it("toggles named switches, preserves undeclared bits, and shows inline error", () => {
+    const onChange = vi.fn();
+    // Bit 7 (128) is an undeclared bit that must be preserved across edits.
+    const { rerender } = render(
+      FIELD_RENDERERS.bitset({
+        field: CERTS,
+        value: { kind: "bitset", value: 0b1000_0001 },
+        readOnly: false,
+        onChange,
+      }),
+    );
+    expect(screen.getByText(/1 of 3/i)).toBeTruthy();
+    const engine = screen.getByRole("switch", { name: "Engine" });
+    fireEvent.click(engine);
+    expect(onChange).toHaveBeenLastCalledWith({ kind: "bitset", value: 0b1000_0011 });
+
+    rerender(
+      FIELD_RENDERERS.bitset({
+        field: CERTS,
+        value: { kind: "bitset", value: 0 },
+        error: "Choose at least 1",
+        readOnly: false,
+        onChange,
+      }),
+    );
+    expect(screen.getByRole("alert").textContent).toContain("Choose at least 1");
+  });
+});

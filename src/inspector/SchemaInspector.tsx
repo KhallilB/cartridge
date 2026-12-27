@@ -6,7 +6,12 @@ import type { AgentFocus } from "../approvals/model";
 import { commitEdit, revisionOf, stageEdits } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
+import type {
+  CapabilityDescriptor,
+  EntitySchema,
+  FieldAvailability,
+  ProposalSummary,
+} from "../ipc/types";
 import { RecordChange } from "../outcome/RecordChange";
 import type { ValueRowsProps } from "../outcome/ValueRows";
 import {
@@ -47,6 +52,7 @@ export interface InspectorNotice {
 /** What slides when a suggestion comes or goes. The footer stays at the pane's edge. */
 const PARTS = ":scope > :not(.crt-inspector-foot)";
 const NO_NAMES: ValueRowsProps["names"] = new Map();
+const NO_AVAILABILITY: Readonly<Record<string, FieldAvailability>> = {};
 
 export interface SchemaInspectorProps {
   readonly projectId: string;
@@ -58,6 +64,8 @@ export interface SchemaInspectorProps {
   readonly record: EntityRecord;
   /** Limits this record adds to its schema's. */
   readonly limits?: ValueRowsProps["limits"];
+  readonly availability?: RecordDetail["availability"];
+  readonly derived?: RecordDetail["derived"];
   readonly names?: ValueRowsProps["names"];
   /** What this record calls the values it holds. */
   readonly ownNames?: RecordDetail["names"];
@@ -129,10 +137,13 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     setSavedFields({});
   }
 
-  const activeFields = p.schema.fields.filter((f) => Object.hasOwn(draft.baseline, f.name));
+  const availability = p.availability ?? NO_AVAILABILITY;
+  const activeFields = p.schema.fields.filter(
+    (f) => Object.hasOwn(draft.baseline, f.name) || Object.hasOwn(availability, f.name),
+  );
   const activeSchema: EntitySchema = { ...p.schema, fields: activeFields };
   const editCap = resolveEditCapability(p.capabilities);
-  const changedFields = buildChangedFields(activeSchema, draft);
+  const changedFields = buildChangedFields(activeSchema, draft, availability);
   const schemas = useMemo(() => [p.schema], [p.schema]);
   const target = { schemaId: p.schema.id, entityId: p.record.id };
   const edited = { ...savedFields, ...changedFields };
@@ -152,6 +163,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       record: p.record,
       names: p.ownNames ?? {},
       limits,
+      ...(p.availability !== undefined ? { availability: p.availability } : {}),
+      ...(p.derived !== undefined ? { derived: p.derived } : {}),
       outcome: p.outcome ?? null,
       shared: p.shared,
     },
@@ -160,13 +173,18 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     error: null,
     edits: {},
   };
+  const liveAvailability =
+    (preview.status === "ready" ? shown.after?.availability : undefined) ??
+    shown.before.availability ??
+    availability;
   const updating = p.client !== undefined && (preview.status === "loading" || preview.updating);
   const refused = preview.status === "ready" && shown.error !== null;
   const isKept = (name: string) => preview.status === "failed" || isStillThere(shown, name);
   const errors = Object.fromEntries(
-    Object.entries({ ...validateDraft(activeSchema, draft, limits), ...rawErrs }).filter(([name]) =>
-      isKept(name),
-    ),
+    Object.entries({
+      ...validateDraft(activeSchema, draft, limits, liveAvailability),
+      ...rawErrs,
+    }).filter(([name]) => isKept(name)),
   );
   const hasErrs = Object.keys(errors).length > 0 || refused;
   const allChanges = [...new Set([...draft.dirtyFields, ...Object.keys(rawErrs)])];

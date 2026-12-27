@@ -3,6 +3,7 @@ import type {
   AgentStatus,
   AgentTestResult,
   AgentTurnReply,
+  BitFlagSpec,
   CapabilityDescriptor,
   CapabilityKind,
   CheckpointKind,
@@ -10,18 +11,27 @@ import type {
   CheckpointPinnedEvent,
   CheckpointRecord,
   CommandMeta,
+  DerivedListItem,
+  DerivedValue,
+  EnableStorageAction,
   EntitySchema,
   EntitySchemasResponse,
   EntitySearchResponse,
   EntitySummary,
   ErrorPayload,
   ExportedPatch,
+  FieldAvailability,
+  FieldConstraints,
   FieldDescriptor,
   FieldDisplay,
   FieldType,
+  FieldValue,
+  IntStorage,
   LayerSummary,
   LocalModel,
   McpConnection,
+  MemberSchema,
+  NumberKind,
   OutsideAgent,
   ParseResult,
   ProjectListItem,
@@ -29,11 +39,13 @@ import type {
   ProjectSummary,
   ProposalSummary,
   ProviderKind,
+  RecordRef,
   RiskLevel,
   RomHeader,
   RomLibraryEntry,
   RomProbeResult,
   StudioEvent,
+  ValueOrigin,
   VersionName,
 } from "./types";
 
@@ -359,7 +371,114 @@ export function parseExportedPatch(raw: unknown): ParseResult<ExportedPatch> {
   });
 }
 
-function parseFieldType(raw: unknown): ParseResult<FieldType> {
+/** What each kind of number can hold. */
+export const NUMBER_RANGE: Readonly<
+  Record<NumberKind, { readonly min: number; readonly max: number }>
+> = {
+  u8: { min: 0, max: 255 },
+  u16: { min: 0, max: 65535 },
+  u32: { min: 0, max: 4294967295 },
+  i8: { min: -128, max: 127 },
+  i16: { min: -32768, max: 32767 },
+  i32: { min: -2147483648, max: 2147483647 },
+};
+
+const MAX_U32 = 4294967295;
+const STORAGE_MAX: Readonly<Record<IntStorage, number>> = { u8: 255, u16: 65535, u32: MAX_U32 };
+export const isNumberKind = (kind: string): kind is NumberKind => Object.hasOwn(NUMBER_RANGE, kind);
+const isIntStorage = (v: unknown): v is IntStorage => v === "u8" || v === "u16" || v === "u32";
+const inIntRange = (v: unknown, max: number, min = 0): v is number =>
+  isSafeInt(v) && v >= min && v <= max;
+
+export function parseWireField(raw: unknown, depth = 0): ParseResult<FieldValue> {
+  if (!isRecord(raw) || typeof raw.kind !== "string") return fail("invalid FieldValue");
+  if (isNumberKind(raw.kind) || raw.kind === "pointer") {
+    const { min, max } = raw.kind === "pointer" ? { min: 0, max: MAX_U32 } : NUMBER_RANGE[raw.kind];
+    return inIntRange(raw.value, max, min)
+      ? ok({ kind: raw.kind, value: raw.value })
+      : fail(`invalid ${raw.kind}`);
+  }
+  if (raw.kind === "bool" && typeof raw.value === "boolean") {
+    return ok({ kind: "bool", value: raw.value });
+  }
+  if (
+    (raw.kind === "text" || raw.kind === "enum" || raw.kind === "entity_ref") &&
+    typeof raw.value === "string"
+  ) {
+    return ok({ kind: raw.kind, value: raw.value });
+  }
+  if (
+    raw.kind === "bytes" &&
+    Array.isArray(raw.value) &&
+    raw.value.every((n) => inIntRange(n, 255))
+  ) {
+    return ok({ kind: "bytes", value: raw.value });
+  }
+  if (raw.kind === "scaled_int") {
+    if (!isRecord(raw.value)) return fail("invalid scaled_int");
+    for (const k of Object.keys(raw.value)) {
+      if (k !== "display" && k !== "raw") return fail("invalid scaled_int");
+    }
+    const { display, raw: rawVal } = raw.value;
+    if (display !== undefined && display !== null && !inIntRange(display, MAX_U32)) {
+      return fail("invalid scaled_int");
+    }
+    if (rawVal !== undefined && rawVal !== null && !inIntRange(rawVal, MAX_U32)) {
+      return fail("invalid scaled_int");
+    }
+    if ((display ?? null) === null && (rawVal ?? null) === null) return fail("invalid scaled_int");
+    return ok({
+      kind: "scaled_int",
+      value: {
+        ...(display !== undefined ? { display } : {}),
+        ...(rawVal !== undefined ? { raw: rawVal } : {}),
+      },
+    });
+  }
+  if (raw.kind === "bitset") {
+    return inIntRange(raw.value, MAX_U32)
+      ? ok({ kind: "bitset", value: raw.value })
+      : fail("invalid bitset");
+  }
+  if (raw.kind === "list") {
+    if (depth >= 1) return fail("nested list FieldValue is not allowed");
+    if (!Array.isArray(raw.value)) return fail("invalid list");
+    const items: FieldValue[] = [];
+    for (const item of raw.value) {
+      const parsed = parseWireField(item, depth + 1);
+      if (!parsed.ok) return parsed;
+      items.push(parsed.value);
+    }
+    return ok({ kind: "list", value: items });
+  }
+  return fail(`invalid ${raw.kind}`);
+}
+
+function parseConstraints(raw: unknown): ParseResult<FieldConstraints> {
+  if (!isRecord(raw) || typeof raw.readonly !== "boolean") return fail("invalid FieldConstraints");
+  const min = raw.min === undefined || raw.min === null ? null : raw.min;
+  const max = raw.max === undefined || raw.max === null ? null : raw.max;
+  if ((min !== null && !isSafeInt(min)) || (max !== null && !isSafeInt(max))) {
+    return fail("invalid FieldConstraints");
+  }
+  return ok({ min, max, readonly: raw.readonly });
+}
+
+function parseBitFlag(raw: unknown): ParseResult<BitFlagSpec> {
+  if (!isRecord(raw) || !inIntRange(raw.bit, 31) || !isNonEmpty(raw.label)) {
+    return fail("invalid BitFlagSpec");
+  }
+  if (raw.description !== undefined && !isNullableStr(raw.description)) {
+    return fail("invalid BitFlagSpec");
+  }
+  return ok({
+    bit: raw.bit,
+    label: raw.label,
+    ...(raw.description !== undefined ? { description: raw.description } : {}),
+  });
+}
+
+function parseFieldType(raw: unknown, depth = 0): ParseResult<FieldType> {
   if (!isRecord(raw) || typeof raw.kind !== "string") return fail("invalid FieldType");
   switch (raw.kind) {
     case "u8":
@@ -367,6 +486,7 @@ function parseFieldType(raw: unknown): ParseResult<FieldType> {
     case "u32":
     case "i8":
     case "i16":
+    case "i32":
     case "bool":
     case "pointer":
       return ok({ kind: raw.kind });
@@ -386,6 +506,90 @@ function parseFieldType(raw: unknown): ParseResult<FieldType> {
       return isNonEmpty(raw.target_schema)
         ? ok({ kind: "entity_ref", target_schema: raw.target_schema })
         : fail("invalid entity_ref FieldType");
+    case "scaled_int": {
+      if (!isIntStorage(raw.storage)) return fail("invalid scaled_int FieldType");
+      const storageMax = STORAGE_MAX[raw.storage];
+      if (!inIntRange(raw.raw_max, storageMax, 1)) return fail("invalid scaled_int FieldType");
+      if (!inIntRange(raw.display_max, raw.raw_max, 1)) return fail("invalid scaled_int FieldType");
+      return ok({
+        kind: "scaled_int",
+        storage: raw.storage,
+        raw_max: raw.raw_max,
+        display_max: raw.display_max,
+      });
+    }
+    case "bitset": {
+      const bits = parseArray(raw.bits, "bitset.bits", parseBitFlag);
+      if (!bits.ok) return bits;
+      const seen = new Set<number>();
+      for (const flag of bits.value) {
+        if (seen.has(flag.bit)) return fail("duplicate bit in bitset FieldType");
+        seen.add(flag.bit);
+      }
+      const { min_selected, max_selected } = raw;
+      if (
+        min_selected !== undefined &&
+        min_selected !== null &&
+        !inIntRange(min_selected, bits.value.length)
+      ) {
+        return fail("invalid bitset min_selected");
+      }
+      if (
+        max_selected !== undefined &&
+        max_selected !== null &&
+        !inIntRange(max_selected, bits.value.length)
+      ) {
+        return fail("invalid bitset max_selected");
+      }
+      if (
+        typeof min_selected === "number" &&
+        typeof max_selected === "number" &&
+        min_selected > max_selected
+      ) {
+        return fail("invalid bitset selection range");
+      }
+      return ok({
+        kind: "bitset",
+        bits: bits.value,
+        ...(min_selected !== undefined ? { min_selected } : {}),
+        ...(max_selected !== undefined ? { max_selected } : {}),
+      });
+    }
+    case "list": {
+      if (depth >= 1) return fail("nested list FieldType is not allowed");
+      const itemType = parseFieldType(raw.item_type, depth + 1);
+      if (!itemType.ok) return itemType;
+      const itemConstraints = parseConstraints(raw.item_constraints);
+      if (!itemConstraints.ok) return itemConstraints;
+      if (!isNonNegInt(raw.min_len) || !isNonNegInt(raw.max_len) || raw.min_len > raw.max_len) {
+        return fail("invalid list FieldType");
+      }
+      let emptyValue: FieldValue | null | undefined;
+      if (raw.empty_value !== undefined) {
+        if (raw.empty_value === null) emptyValue = null;
+        else {
+          const ev = parseWireField(raw.empty_value, depth + 1);
+          if (!ev.ok) return ev;
+          emptyValue = ev.value;
+        }
+      }
+      if (raw.gapless !== undefined && typeof raw.gapless !== "boolean") {
+        return fail("invalid list gapless");
+      }
+      if (raw.unique !== undefined && typeof raw.unique !== "boolean") {
+        return fail("invalid list unique");
+      }
+      return ok({
+        kind: "list",
+        item_type: itemType.value,
+        item_constraints: itemConstraints.value,
+        min_len: raw.min_len,
+        max_len: raw.max_len,
+        ...(emptyValue !== undefined ? { empty_value: emptyValue } : {}),
+        ...(raw.gapless !== undefined ? { gapless: raw.gapless } : {}),
+        ...(raw.unique !== undefined ? { unique: raw.unique } : {}),
+      });
+    }
     default:
       return fail(`unknown FieldType: ${raw.kind}`);
   }
@@ -399,39 +603,99 @@ function parseDisplay(raw: unknown): ParseResult<FieldDisplay> {
     !(raw.member === null || isNonNegInt(raw.member)) ||
     !isNullableStr(raw.names) ||
     !isNullableStr(raw.picture) ||
-    typeof raw.technical !== "boolean"
+    typeof raw.technical !== "boolean" ||
+    (raw.member_group !== undefined && !isNullableStr(raw.member_group)) ||
+    (raw.link_schema !== undefined && !isNullableStr(raw.link_schema))
   ) {
     return fail("invalid FieldDisplay");
   }
-  const { short_label, group, member, names, picture, technical } = raw;
-  return ok({ short_label, group, member, names, picture, technical });
+  const { short_label, group, member, member_group, names, picture, link_schema, technical } = raw;
+  return ok({
+    short_label,
+    group,
+    member,
+    ...(member_group !== undefined ? { member_group } : {}),
+    names,
+    picture,
+    ...(link_schema !== undefined ? { link_schema } : {}),
+    technical,
+  });
 }
 
 function parseField(raw: unknown): ParseResult<FieldDescriptor> {
-  if (
-    !isRecord(raw) ||
-    !isNonEmpty(raw.name) ||
-    typeof raw.label !== "string" ||
-    !isRecord(raw.constraints) ||
-    typeof raw.constraints.readonly !== "boolean"
-  ) {
+  if (!isRecord(raw) || !isNonEmpty(raw.name) || typeof raw.label !== "string") {
     return fail("invalid FieldDescriptor");
   }
   const ft = parseFieldType(raw.field_type);
   if (!ft.ok) return ft;
-  const min = raw.constraints.min === null ? null : raw.constraints.min;
-  const max = raw.constraints.max === null ? null : raw.constraints.max;
-  if ((min !== null && !isSafeInt(min)) || (max !== null && !isSafeInt(max))) {
-    return fail("invalid FieldConstraints");
-  }
+  const constraints = parseConstraints(raw.constraints);
+  if (!constraints.ok) return constraints;
   const display = raw.display === undefined ? ok(undefined) : parseDisplay(raw.display);
   if (!display.ok) return display;
   return ok({
     name: raw.name,
     label: raw.label,
     field_type: ft.value,
-    constraints: { min, max, readonly: raw.constraints.readonly },
+    constraints: constraints.value,
     display: display.value,
+  });
+}
+
+function parseMemberSchema(raw: unknown): ParseResult<MemberSchema> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.label) ||
+    !isNonEmpty(raw.item_label) ||
+    !inIntRange(raw.min_count, 255) ||
+    !inIntRange(raw.max_count, 255) ||
+    raw.min_count > raw.max_count
+  ) {
+    return fail("invalid MemberSchema");
+  }
+  if (raw.count_field !== undefined && !isNullableStr(raw.count_field)) {
+    return fail("invalid MemberSchema.count_field");
+  }
+  if (raw.order_field !== undefined && !isNullableStr(raw.order_field)) {
+    return fail("invalid MemberSchema.order_field");
+  }
+  if (
+    raw.new_slot_sentinel !== undefined &&
+    raw.new_slot_sentinel !== null &&
+    !inIntRange(raw.new_slot_sentinel, 255)
+  ) {
+    return fail("invalid MemberSchema.new_slot_sentinel");
+  }
+  if (
+    raw.groups !== undefined &&
+    (!Array.isArray(raw.groups) || !raw.groups.every((g) => typeof g === "string"))
+  ) {
+    return fail("invalid MemberSchema.groups");
+  }
+  if (raw.can_add !== undefined && typeof raw.can_add !== "boolean") {
+    return fail("invalid MemberSchema.can_add");
+  }
+  if (raw.can_remove !== undefined && typeof raw.can_remove !== "boolean") {
+    return fail("invalid MemberSchema.can_remove");
+  }
+  if (raw.can_reorder !== undefined && typeof raw.can_reorder !== "boolean") {
+    return fail("invalid MemberSchema.can_reorder");
+  }
+  if (raw.resize_reason !== undefined && !isNullableStr(raw.resize_reason)) {
+    return fail("invalid MemberSchema.resize_reason");
+  }
+  return ok({
+    label: raw.label,
+    item_label: raw.item_label,
+    min_count: raw.min_count,
+    max_count: raw.max_count,
+    ...(raw.count_field !== undefined ? { count_field: raw.count_field } : {}),
+    ...(raw.order_field !== undefined ? { order_field: raw.order_field } : {}),
+    ...(raw.new_slot_sentinel !== undefined ? { new_slot_sentinel: raw.new_slot_sentinel } : {}),
+    ...(raw.groups !== undefined ? { groups: raw.groups } : {}),
+    ...(raw.can_add !== undefined ? { can_add: raw.can_add } : {}),
+    ...(raw.can_remove !== undefined ? { can_remove: raw.can_remove } : {}),
+    ...(raw.can_reorder !== undefined ? { can_reorder: raw.can_reorder } : {}),
+    ...(raw.resize_reason !== undefined ? { resize_reason: raw.resize_reason } : {}),
   });
 }
 
@@ -441,7 +705,129 @@ function parseSchema(raw: unknown): ParseResult<EntitySchema> {
   }
   const fields = parseArray(raw.fields, "EntitySchema.fields", parseField);
   if (!fields.ok) return fields;
+  if (raw.members !== undefined && raw.members !== null) {
+    const members = parseMemberSchema(raw.members);
+    if (!members.ok) return members;
+    return ok({ id: raw.id, label: raw.label, fields: fields.value, members: members.value });
+  }
   return ok({ id: raw.id, label: raw.label, fields: fields.value });
+}
+
+function parseRecordRef(raw: unknown): ParseResult<RecordRef> {
+  if (!isRecord(raw) || typeof raw.schema_id !== "string" || typeof raw.id !== "string") {
+    return fail("invalid RecordRef");
+  }
+  return ok({ schema_id: raw.schema_id, id: raw.id });
+}
+
+function parseEnableAction(raw: unknown): ParseResult<EnableStorageAction> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.label) ||
+    typeof raw.impact !== "string" ||
+    !isNonEmpty(raw.field)
+  ) {
+    return fail("invalid EnableStorageAction");
+  }
+  const value = parseWireField(raw.value);
+  if (!value.ok) return value;
+  return ok({ label: raw.label, impact: raw.impact, field: raw.field, value: value.value });
+}
+
+export function parseFieldAvailability(raw: unknown): ParseResult<FieldAvailability> {
+  if (!isRecord(raw) || typeof raw.state !== "string") return fail("invalid FieldAvailability");
+  if (raw.state === "stored") return ok({ state: "stored" });
+  if (raw.state === "not_stored") {
+    return typeof raw.reason === "string"
+      ? ok({ state: "not_stored", reason: raw.reason })
+      : fail("invalid FieldAvailability");
+  }
+  if (raw.state === "can_be_stored") {
+    if (typeof raw.reason !== "string") return fail("invalid FieldAvailability");
+    if (raw.enable_action === undefined || raw.enable_action === null) {
+      return ok({
+        state: "can_be_stored",
+        reason: raw.reason,
+        ...(raw.enable_action === null ? { enable_action: null } : {}),
+      });
+    }
+    const action = parseEnableAction(raw.enable_action);
+    if (!action.ok) return action;
+    return ok({ state: "can_be_stored", reason: raw.reason, enable_action: action.value });
+  }
+  return fail("invalid FieldAvailability");
+}
+
+function parseDerivedListItem(raw: unknown): ParseResult<DerivedListItem> {
+  if (!isRecord(raw) || typeof raw.text !== "string") return fail("invalid DerivedListItem");
+  if (raw.detail !== undefined && !isNullableStr(raw.detail))
+    return fail("invalid DerivedListItem");
+  let target: RecordRef | null | undefined;
+  if (raw.target !== undefined) {
+    if (raw.target === null) target = null;
+    else {
+      const ref = parseRecordRef(raw.target);
+      if (!ref.ok) return ref;
+      target = ref.value;
+    }
+  }
+  return ok({
+    text: raw.text,
+    ...(raw.detail !== undefined ? { detail: raw.detail } : {}),
+    ...(target !== undefined ? { target } : {}),
+  });
+}
+
+function parseValueOrigin(raw: unknown): ParseResult<ValueOrigin> {
+  if (!isRecord(raw) || typeof raw.kind !== "string" || typeof raw.label !== "string") {
+    return fail("invalid ValueOrigin");
+  }
+  if (raw.kind === "field" && isNonEmpty(raw.field)) {
+    return ok({ kind: "field", field: raw.field, label: raw.label });
+  }
+  if (raw.kind === "record") {
+    const rec = parseRecordRef(raw.record);
+    return rec.ok ? ok({ kind: "record", record: rec.value, label: raw.label }) : rec;
+  }
+  return fail("invalid ValueOrigin");
+}
+
+export function parseDerivedValue(raw: unknown): ParseResult<DerivedValue> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.id) ||
+    typeof raw.label !== "string" ||
+    typeof raw.value !== "string" ||
+    typeof raw.reason !== "string"
+  ) {
+    return fail("invalid DerivedValue");
+  }
+  if (raw.member !== undefined && raw.member !== null && !isNonNegInt(raw.member)) {
+    return fail("invalid DerivedValue.member");
+  }
+  if (raw.group !== undefined && !isNullableStr(raw.group)) {
+    return fail("invalid DerivedValue.group");
+  }
+  const items =
+    raw.items === undefined
+      ? ok(undefined)
+      : parseArray(raw.items, "derived.items", parseDerivedListItem);
+  if (!items.ok) return items;
+  const decidedBy =
+    raw.decided_by === undefined
+      ? ok(undefined)
+      : parseArray(raw.decided_by, "derived.decided_by", parseValueOrigin);
+  if (!decidedBy.ok) return decidedBy;
+  return ok({
+    id: raw.id,
+    label: raw.label,
+    value: raw.value,
+    reason: raw.reason,
+    ...(raw.member !== undefined ? { member: raw.member } : {}),
+    ...(raw.group !== undefined ? { group: raw.group } : {}),
+    ...(items.value !== undefined ? { items: items.value } : {}),
+    ...(decidedBy.value !== undefined ? { decided_by: decidedBy.value } : {}),
+  });
 }
 
 export function parseEntitySchemasResponse(raw: unknown): ParseResult<EntitySchemasResponse> {

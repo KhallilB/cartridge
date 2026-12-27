@@ -102,6 +102,8 @@ export function SelectedRecord({
       schemas={ready.schemas}
       record={shown.record.record}
       limits={shown.record.limits}
+      availability={shown.record.availability}
+      derived={shown.record.derived}
       outcome={shown.record.outcome}
       shared={shown.record.shared}
       names={shown.names}

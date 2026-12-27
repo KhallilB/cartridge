@@ -1,8 +1,8 @@
-import { Combobox, type ComboboxProps, Select, type SurfaceState } from "@kb.ui/react";
+import { Button, Combobox, type ComboboxProps, Select, type SurfaceState } from "@kb.ui/react";
 import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
 import { type FieldValue, fieldValuesEqual } from "../inspector/model";
-import type { FieldDescriptor } from "../ipc/types";
+import type { FieldAvailability, FieldDescriptor } from "../ipc/types";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { MAX_GRID_PICTURES, PicturePicker } from "./PicturePicker";
 import { type NameEntry, type OutcomeNote, numberIn, shownValue } from "./model";
@@ -163,7 +163,7 @@ export function ValueRow(p: ValueRowProps) {
   const changed = base !== undefined && !fieldValuesEqual(base, value);
   const surfaceState = !changed ? "default" : p.source === "agent" ? "proposed" : "committed";
   const number = numberIn(value);
-  const old = shownValue(base, names);
+  const old = shownValue(base, names, field);
   const pictureSet = field.display?.picture;
 
   const named = names &&
@@ -211,6 +211,7 @@ export function ValueRow(p: ValueRowProps) {
           FIELD_RENDERERS[field.field_type.kind]({
             field,
             value,
+            base,
             error,
             readOnly: locked,
             surfaceState,
@@ -220,7 +221,7 @@ export function ValueRow(p: ValueRowProps) {
         )}
       </div>
       {changed && base && (
-        <span className="crt-value-undo" data-value={shownValue(value, names)}>
+        <span className="crt-value-undo" data-value={shownValue(value, names, field)}>
           <ActionTooltip label={`Put back to ${old}`}>
             <button
               type="button"
@@ -258,9 +259,62 @@ export function SavedRow({ field, base, value, names }: SavedRowProps) {
     <div className="crt-value-row" data-field={field.name} data-state="committed">
       <span className="crt-value-label">{field.label}</span>
       <span className="crt-value-saved crt-filled">
-        <span>{shownValue(value, names)}</span>
-        {changed && <span className="crt-value-was">was {shownValue(base, names)}</span>}
+        <span>{shownValue(value, names, field)}</span>
+        {changed && <span className="crt-value-was">was {shownValue(base, names, field)}</span>}
       </span>
+    </div>
+  );
+}
+
+export interface AvailabilityRowProps {
+  readonly field: FieldDescriptor;
+  readonly availability: Exclude<FieldAvailability, { readonly state: "stored" }>;
+  readonly value?: FieldValue;
+  readonly names?: readonly NameEntry[];
+  readonly locked: boolean;
+  readonly onEnable?: (field: string, value: FieldValue) => void;
+}
+
+/** Honest matte-stone row for values that can be stored later or are never stored directly. */
+export function AvailabilityRow({
+  field,
+  availability,
+  value,
+  names,
+  locked,
+  onEnable,
+}: AvailabilityRowProps) {
+  const action = availability.state === "can_be_stored" ? availability.enable_action : null;
+  return (
+    <div
+      className="crt-value-row crt-value-unavailable"
+      data-field={field.name}
+      data-state="unavailable"
+      data-availability={availability.state}
+    >
+      <span className="crt-value-label">{field.label}</span>
+      <div className="crt-value-unavailable-body">
+        {value !== undefined && (
+          <span className="crt-value-unavailable-val crt-voice-counts">
+            {shownValue(value, names, field)}
+          </span>
+        )}
+        <p className="crt-value-reason crt-voice-reads">{availability.reason}</p>
+        {action && (
+          <div className="crt-value-enable">
+            {action.impact && <p className="crt-value-impact crt-voice-reads">{action.impact}</p>}
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={locked || !onEnable}
+              onClick={() => onEnable?.(action.field, action.value)}
+            >
+              {action.label}
+            </Button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

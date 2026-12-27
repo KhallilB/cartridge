@@ -169,9 +169,9 @@
     .kb-combobox-label,
     .kb-numberfield-label,
     .kb-input-label,
-    .kb-switch-label,
     .kb-input-description
-  ) {
+  ),
+.crt-value-control > .kb-switch .kb-switch-label {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -218,12 +218,12 @@
   min-inline-size: 0;
   min-block-size: 100%;
 }
-/* In words, like every other value. */
-.crt-value-control .kb-switch-field::after {
+/* In words, like every other value (single Bool switches only, not Bitset flags). */
+.crt-value-control > .kb-switch .kb-switch-field::after {
   content: "Off";
   margin-left: var(--crt-space-2);
 }
-.crt-value-control .kb-switch-field:has(:checked)::after {
+.crt-value-control > .kb-switch .kb-switch-field:has(:checked)::after {
   content: "On";
 }
 
@@ -424,4 +424,195 @@
 }
 .crt-value-details dl > div {
   display: contents;
+}
+
+/* Matte-stone unavailable rows (CanBeStored / NotStored): never clear glass or resin sentences. */
+.crt-value-unavailable {
+  --crt-value-face: transparent;
+  --crt-value-clear: 0;
+  --crt-value-depth: none;
+  margin-block: var(--crt-space-1);
+  padding: var(--crt-space-2);
+  border: 1px solid var(--crt-stone-border);
+  border-radius: var(--crt-radius-control);
+}
+.crt-value-unavailable[data-availability="not_stored"] {
+  background: var(--crt-stone-well);
+}
+.crt-value-unavailable .crt-value-label {
+  min-height: 0;
+  color: var(--kb-color-muted);
+}
+.crt-value-unavailable-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.crt-value-unavailable-val {
+  color: var(--kb-color-fg);
+}
+.crt-value-reason,
+.crt-value-impact {
+  color: var(--kb-color-muted);
+  font-size: 12px;
+  line-height: var(--crt-leading-body);
+}
+.crt-value-enable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--crt-space-2);
+  margin-top: var(--crt-space-1);
+}
+
+/* Out-of-scale ScaledInt raw display on matte stone. */
+.crt-scaled-raw {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--crt-space-2);
+  padding: var(--crt-space-1) var(--crt-space-2);
+  background: var(--crt-stone-well);
+  border: 1px solid var(--crt-stone-border);
+  border-radius: var(--crt-radius-control);
+  min-width: 0;
+}
+.crt-scaled-raw-note {
+  color: var(--kb-color-muted);
+  font-size: 12px;
+}
+
+/* Bitset control: compact switches on matte stone with visible labels. */
+.crt-bitset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.crt-bitset-summary {
+  color: var(--kb-color-muted);
+  font-size: 12px;
+}
+.crt-bitset-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--crt-space-2) var(--crt-space-3);
+}
+.crt-bitset .kb-switch-field {
+  width: auto;
+  height: auto;
+  padding: var(--crt-space-1) 0;
+  gap: var(--crt-space-2);
+  background: none;
+  box-shadow: none;
+}
+.crt-bitset-error {
+  color: var(--kb-color-danger);
+  font-size: 12px;
+}
+.crt-list-summary {
+  display: inline-block;
+  padding: var(--crt-space-1) 0;
+  color: var(--kb-color-fg);
+  overflow-wrap: anywhere;
+}
+
+/* Member accordion: 1-line closed rows on matte stone, profile-ordered groups when open. */
+.crt-member-accordion {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.crt-member-item {
+  border: 1px solid var(--crt-stone-border);
+  border-radius: var(--crt-radius-control);
+  min-width: 0;
+}
+.crt-member-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--crt-space-2);
+  width: 100%;
+  min-width: 0;
+  min-height: var(--crt-value-height);
+  padding: var(--crt-space-1) var(--crt-space-2);
+  background: transparent;
+  border: 0;
+  border-radius: var(--crt-radius-control);
+  color: var(--kb-color-fg);
+  font-size: var(--crt-text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.crt-member-trigger:hover {
+  background: var(--crt-slab);
+}
+.crt-member-trigger:focus-visible {
+  outline: 2px solid var(--kb-color-ring);
+  outline-offset: -2px;
+}
+.crt-member-sprite {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.crt-member-title {
+  flex: 0 1 auto;
+  font-weight: var(--crt-weight-semibold);
+}
+.crt-member-primary {
+  flex: none;
+  color: var(--kb-color-muted);
+  font-size: 12px;
+}
+.crt-member-summary {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--kb-color-muted);
+  font-size: 12px;
+}
+.crt-member-mark {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--kb-color-accent-ink);
+  border-radius: var(--crt-radius-mark);
+  color: var(--kb-color-accent-ink);
+  font-size: 12px;
+}
+.crt-member-mark[data-source="agent"] {
+  border-color: var(--crt-stone-border);
+  color: var(--kb-color-fg);
+  box-shadow: var(--crt-clear-cut);
+}
+.crt-member-chevron {
+  flex: none;
+  color: var(--kb-color-muted);
+}
+.crt-member-panel {
+  padding: var(--crt-space-2) var(--crt-space-3) var(--crt-space-3);
+  border-top: 1px solid var(--crt-stone-border);
+  min-width: 0;
+}
+.crt-member-fixed {
+  margin-bottom: var(--crt-space-2);
+  color: var(--kb-color-muted);
+  font-size: 12px;
+}
+.crt-member-group + .crt-member-group {
+  margin-top: var(--crt-space-3);
+}
+.crt-member-group-heading {
+  margin: 0 0 var(--crt-space-1);
+  color: var(--kb-color-muted);
+  font-size: 12px;
+  font-weight: var(--crt-weight-semibold);
 }

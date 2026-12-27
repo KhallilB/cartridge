@@ -177,12 +177,15 @@ export function RecordChange(p: RecordChangeProps) {
         base={base}
         values={values}
         limits={before.limits}
+        availability={live.availability ?? before.availability}
+        derived={live.derived ?? before.derived}
         names={p.names}
         named={after ? [before, after] : [before]}
         pictures={p.pictures}
         memberTitles={namedAs.map(({ title: { text } }, i) =>
           isNumbered(text) && text !== nameMember(i) ? `${i + 1}. ${text}` : text,
         )}
+        memberPieces={namedAs}
         notes={preview.notes}
         errors={errors}
         source={p.source}

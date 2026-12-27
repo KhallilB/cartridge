@@ -46,10 +46,16 @@ export function readShown(shown: ShownRecord) {
   const values = Object.fromEntries(
     Object.entries(shown.values).filter(([name]) => failed !== null || isStillThere(preview, name)),
   );
-  const editable = schema.fields.filter(
-    ({ name, constraints }) =>
-      !constraints.readonly && Object.hasOwn(values, name) && (only?.has(name) ?? true),
-  );
+  const availability = (after ?? before).availability ?? before.availability;
+  const editable = schema.fields.filter(({ name, constraints }) => {
+    const avail = availability?.[name];
+    return (
+      !constraints.readonly &&
+      (!avail || avail.state === "stored") &&
+      Object.hasOwn(values, name) &&
+      (only?.has(name) ?? true)
+    );
+  });
   const asked = { ...base, ...preview.edits };
   const changedSinceAfter = editable.filter(
     ({ name }) => Object.hasOwn(latest, name) && !fieldValuesEqual(asked[name], latest[name]),

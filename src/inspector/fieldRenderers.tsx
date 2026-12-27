@@ -1,5 +1,6 @@
 import { Input, NumberField, Select, type SurfaceState, Switch } from "@kb.ui/react";
 import { type ReactElement, useEffect, useRef, useState } from "react";
+import { formatFieldValue } from "../approvals/model";
 import type { FieldDescriptor, FieldType, ParseResult } from "../ipc/types";
 import {
   type FieldValue,
@@ -9,11 +10,13 @@ import {
   parseBytesText,
   parsePointerText,
   resolveIntBounds,
+  scaledRawToDisplay,
 } from "./model";
 
 export type FieldRendererProps = {
   readonly field: FieldDescriptor;
   readonly value: FieldValue;
+  readonly base?: FieldValue;
   readonly error?: string;
   readonly readOnly: boolean;
   readonly onChange: (next: FieldValue) => void;
@@ -106,12 +109,121 @@ function NumberBox(p: FieldRendererProps) {
 }
 const renderInt: FieldRenderer = (p) => <NumberBox {...p} />;
 
+function ScaledIntBox(p: FieldRendererProps) {
+  const { field, value, base, error, readOnly, onChange, surfaceState } = p;
+  if (field.field_type.kind !== "scaled_int" || value.kind !== "scaled_int") {
+    return <span className="crt-voice-counts">—</span>;
+  }
+  const spec = field.field_type;
+  const displayOf = (v?: FieldValue): number | null => {
+    if (v?.kind !== "scaled_int") return null;
+    if (v.value.display != null) return v.value.display;
+    if (v.value.raw != null) return scaledRawToDisplay(v.value.raw, spec);
+    return null;
+  };
+  const display = displayOf(value);
+  if (display === null && value.value.raw != null && value.value.raw > spec.raw_max) {
+    return (
+      <div className="crt-scaled-raw" aria-label={`${field.label}: raw ${value.value.raw}`}>
+        <span className="crt-voice-counts">{value.value.raw}</span>
+        <span className="crt-scaled-raw-note crt-voice-reads">
+          Raw value above {spec.raw_max}, shown as stored
+        </span>
+      </div>
+    );
+  }
+  const baseDisplay = displayOf(base);
+  const min = Math.max(0, field.constraints.min ?? 0);
+  const max = Math.min(spec.display_max, field.constraints.max ?? spec.display_max);
+  return (
+    <NumberField
+      label={field.label}
+      size="sm"
+      classNames={{ input: "crt-voice-counts" }}
+      value={display}
+      min={min}
+      max={max}
+      readOnly={readOnly || field.constraints.readonly}
+      error={error}
+      surfaceState={surfaceState}
+      onValueChange={(n) => {
+        if (n === null) return;
+        // Returning to baseline display keeps exact raw bytes untouched.
+        if (base?.kind === "scaled_int" && baseDisplay === n) onChange(base);
+        else onChange({ kind: "scaled_int", value: { display: n } });
+      }}
+    />
+  );
+}
+
+function BitsetField(p: FieldRendererProps) {
+  const { field, value, error, readOnly, onChange } = p;
+  if (field.field_type.kind !== "bitset" || value.kind !== "bitset") {
+    return <span className="crt-voice-counts">—</span>;
+  }
+  const { bits, min_selected: minSel, max_selected: maxSel } = field.field_type;
+  const mask = value.value >>> 0;
+  const isReadOnly = readOnly || field.constraints.readonly;
+  const selected = bits.filter((flag) => ((mask >>> flag.bit) & 1) === 1).length;
+  const rangeHint =
+    minSel != null && maxSel != null
+      ? ` (${minSel}–${maxSel})`
+      : minSel != null
+        ? ` (at least ${minSel})`
+        : maxSel != null
+          ? ` (at most ${maxSel})`
+          : "";
+  return (
+    <fieldset className="crt-bitset" aria-label={field.label}>
+      <div className="crt-bitset-summary crt-voice-counts">
+        {selected} of {bits.length} selected{rangeHint}
+      </div>
+      <div className="crt-bitset-grid">
+        {bits.map((flag) => {
+          const checked = ((mask >>> flag.bit) & 1) === 1;
+          return (
+            <Switch
+              key={flag.bit}
+              label={flag.label}
+              description={flag.description ?? undefined}
+              size="sm"
+              checked={checked}
+              readOnly={isReadOnly}
+              disabled={isReadOnly}
+              onCheckedChange={(next) => {
+                // Preserve undeclared/reserved bits outside the declared flag set.
+                const updated = next
+                  ? (mask | (1 << flag.bit)) >>> 0
+                  : (mask & ~(1 << flag.bit)) >>> 0;
+                onChange({ kind: "bitset", value: updated });
+              }}
+            />
+          );
+        })}
+      </div>
+      {error && (
+        <p className="crt-bitset-error crt-voice-reads" role="alert">
+          {error}
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
 export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>> = {
   u8: renderInt,
   u16: renderInt,
   u32: renderInt,
   i8: renderInt,
   i16: renderInt,
+  i32: renderInt,
+  scaled_int: (p) => <ScaledIntBox {...p} />,
+  bitset: (p) => <BitsetField {...p} />,
+  list: ({ field, value }) => (
+    <span className="crt-list-summary crt-voice-reads" aria-label={field.label}>
+      {formatFieldValue(value)}
+    </span>
+  ),
   bool: ({ field, value, error, readOnly, onChange }) => (
     <Switch
       label={field.label}

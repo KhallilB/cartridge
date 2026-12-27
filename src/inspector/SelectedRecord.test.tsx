@@ -195,4 +195,82 @@ describe("SelectedRecord names", () => {
     expect(document.activeElement).toBe(numbered());
     expect(numbered()?.value).toBe("2");
   });
+
+  it("forwards availability from entity_get so CanBeStored and NotStored fields render", async () => {
+    const schemaWithUnavailable: EntitySchema = {
+      ...SCHEMA,
+      fields: [
+        ...SCHEMA.fields,
+        {
+          name: "gear",
+          label: "Gear",
+          field_type: { kind: "u16" },
+          constraints: { min: 0, max: 200, readonly: false },
+          display: {
+            short_label: "Gear",
+            group: "Loadout",
+            member: null,
+            names: null,
+            picture: null,
+            technical: false,
+          },
+        },
+        {
+          name: "trait",
+          label: "Trait",
+          field_type: { kind: "u8" },
+          constraints: { min: 0, max: 255, readonly: true },
+          display: {
+            short_label: "Trait",
+            group: "Loadout",
+            member: null,
+            names: null,
+            picture: null,
+            technical: false,
+          },
+        },
+      ],
+    };
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (command, { project_id, rev, list }) => {
+        if (command === "change_preview") throw { code: "UNKNOWN_COMMAND", message: "no previews" };
+        if (command === "entity_search") throw { code: "UNKNOWN_COMMAND", message: "no list" };
+        if (command === "entity_get") {
+          return {
+            project_id,
+            rev,
+            record: { schema_id: "enemies", id: "0", fields: { kind: { kind: "u8", value: 1 } } },
+            names: {},
+            limits: {},
+            availability: {
+              gear: { state: "can_be_stored", reason: "Layout lacks gear slot." },
+              trait: { state: "not_stored", reason: "Always worked out." },
+            },
+          };
+        }
+        return { project_id, rev, list, names: [{ value: 1, name: "Beast" }] };
+      },
+    };
+    render(
+      <SelectedRecord
+        ready={{ ...readyAt("p-avail", 2), schemas: [schemaWithUnavailable] }}
+        schema={schemaWithUnavailable}
+        entityId="0"
+        client={client}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Moss Guard"
+      />,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("Layout lacks gear slot.")).toBeTruthy();
+    expect(screen.getByText("Always worked out.")).toBeTruthy();
+  });
 });

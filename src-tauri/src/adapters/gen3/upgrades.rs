@@ -517,10 +517,13 @@ fn write_list_items(
     buf: &mut [u8],
     base_off: usize,
     item_len: usize,
+    max_len: usize,
+    empty_val: u32,
     items: &[u32],
 ) -> Result<(), AdapterError> {
     let buf_len = buf.len();
-    for (i, &val) in items.iter().enumerate() {
+    for i in 0..max_len {
+        let val = items.get(i).copied().unwrap_or(empty_val);
         let item_off = base_off.saturating_add(i.saturating_mul(item_len));
         let Some(dst) = item_off
             .checked_add(item_len)
@@ -697,11 +700,18 @@ fn fill_member_defaults(
                 }
                 let min_len = mf.min_len.unwrap_or(0);
                 let max_len = mf.max_len.unwrap_or(0);
-                if min_len == 0 || max_len == 0 {
+                if max_len == 0 {
                     continue;
                 }
                 let item_len = mf.item_length.unwrap_or(2);
+                let empty_val = mf.empty_value.unwrap_or(0) as u32;
                 let base_off = entry_start.saturating_add(rel_off);
+                if min_len == 0 {
+                    if empty_val != 0 {
+                        write_list_items(new_buf, base_off, item_len, max_len, empty_val, &[])?;
+                    }
+                    continue;
+                }
                 let is_moves_field = table
                     .derived
                     .as_ref()
@@ -711,20 +721,17 @@ fn fill_member_defaults(
                     if let Some(moves) = default_moves.as_ref().filter(|m| !m.is_empty()) {
                         let items: Vec<u32> =
                             moves.iter().take(max_len).map(|&m| u32::from(m)).collect();
-                        write_list_items(new_buf, base_off, item_len, &items)?;
+                        write_list_items(new_buf, base_off, item_len, max_len, empty_val, &items)?;
                         continue;
                     }
                 }
                 let fallback = fallback_list_items(mf, min_len.min(max_len))?;
-                write_list_items(new_buf, base_off, item_len, &fallback)?;
+                write_list_items(new_buf, base_off, item_len, max_len, empty_val, &fallback)?;
             }
             continue;
         }
 
         for up in newly_enabled {
-            if up.default_fill != UpgradeDefaultFill::DefaultMoves {
-                continue;
-            }
             for enabled_name in &up.enables {
                 let Some(mf) = members.fields.iter().find(|f| f.name == *enabled_name) else {
                     continue;
@@ -740,19 +747,30 @@ fn fill_member_defaults(
                     continue;
                 }
                 let item_len = mf.item_length.unwrap_or(2);
+                let empty_val = mf.empty_value.unwrap_or(0) as u32;
                 let base_off = entry_start.saturating_add(rel_off);
+                if up.default_fill != UpgradeDefaultFill::DefaultMoves {
+                    if empty_val != 0 {
+                        write_list_items(new_buf, base_off, item_len, max_len, empty_val, &[])?;
+                    }
+                    continue;
+                }
                 if let Some(move_ids) = default_moves.as_ref().filter(|m| !m.is_empty()) {
                     let items: Vec<u32> = move_ids
                         .iter()
                         .take(max_len)
                         .map(|&m| u32::from(m))
                         .collect();
-                    write_list_items(new_buf, base_off, item_len, &items)?;
+                    write_list_items(new_buf, base_off, item_len, max_len, empty_val, &items)?;
                 } else {
                     let min_len = mf.min_len.unwrap_or(0);
                     if min_len > 0 {
                         let fallback = fallback_list_items(mf, min_len.min(max_len))?;
-                        write_list_items(new_buf, base_off, item_len, &fallback)?;
+                        write_list_items(
+                            new_buf, base_off, item_len, max_len, empty_val, &fallback,
+                        )?;
+                    } else if empty_val != 0 {
+                        write_list_items(new_buf, base_off, item_len, max_len, empty_val, &[])?;
                     }
                 }
             }
@@ -2910,7 +2928,7 @@ pub(crate) mod tests {
 
         let mut tiny = [0u8; 2];
         assert!(matches!(
-            super::write_list_items(&mut tiny, 0, 2, &[1, 2]),
+            super::write_list_items(&mut tiny, 0, 2, 2, 0, &[1, 2]),
             Err(AdapterError::OutOfBounds { .. })
         ));
     }
@@ -2958,5 +2976,16 @@ pub(crate) mod tests {
             size_limit.reason.as_deref(),
             Some("Not enough free space left in this game file to copy this shared group.")
         );
+    }
+
+    #[test]
+    fn write_list_items_pads_unused_slots_with_nonzero_empty_value() {
+        let mut buf = [0u8; 8];
+        super::write_list_items(&mut buf, 0, 2, 4, 0xFFFF, &[7]).expect("pad partial list");
+        assert_eq!(buf, [7, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+
+        let mut empty_buf = [0u8; 8];
+        super::write_list_items(&mut empty_buf, 0, 2, 4, 0xFFFF, &[]).expect("pad empty list");
+        assert_eq!(empty_buf, [0xFF; 8]);
     }
 }

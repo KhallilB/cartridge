@@ -496,6 +496,7 @@ async fn an_older_change_gets_a_plain_name_and_never_a_guess() {
             expected_revision: rev,
             patch_json: patch.to_string(),
             expires_at: 10,
+            replaces: None,
         };
         store.propose(suggestion).expect("suggest");
         for patch in patch["patches"].as_array().into_iter().flatten() {

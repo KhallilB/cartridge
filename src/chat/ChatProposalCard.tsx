@@ -8,6 +8,7 @@ import {
   firstPatchOffset,
   parseProposalPayload,
   patchesToShow,
+  wasReplaced,
 } from "../approvals/model";
 import { nameOf, peopleIn } from "../approvals/people";
 import { useSuggestionWords } from "../approvals/suggestionWords";
@@ -38,6 +39,8 @@ export interface ChatProposalCardProps {
   /** Undefined when the game's size isn't known. */
   readonly romSize: number | undefined;
   readonly proposal: ProposalSummary;
+  /** Every suggestion, to know the one that replaced this. */
+  readonly proposals?: readonly ProposalSummary[];
   readonly schemas: readonly EntitySchema[];
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly links?: ChatLinks;
@@ -66,6 +69,12 @@ function ClosedSuggestion(
     asSuggested: true,
   });
   const subject = nameOf(peopleIn(records)) ?? one.subject;
+  if (wasReplaced(proposal, p.proposals))
+    return (
+      <p ref={line} tabIndex={-1} className="crt-chat-aside">
+        Replaced by a newer suggestion
+      </p>
+    );
   if (stagedByPlayer(proposal))
     return (
       <p ref={line} tabIndex={-1} className="crt-chat-aside">

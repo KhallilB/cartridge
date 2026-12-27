@@ -429,6 +429,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             headRev={headRev}
             romSize={props.romSize}
             proposal={row.proposal}
+            proposals={proposals}
             schemas={schemas}
             checkpoints={saved.items}
             links={props.links}

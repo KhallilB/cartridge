@@ -64,6 +64,33 @@ it("says what a suggestion changes and what became of it, never an internal ID",
   ]);
 });
 
+it("doesn't call a replaced suggestion rejected, as nobody turned it down", async () => {
+  const { client, suggest, rows } = await openActivity();
+  const first = await suggest("agent-1", 0, level(12));
+  const second = await suggest("agent-2", 0, level(13));
+  await reject(client, first, `replaced_by:${second}`);
+  await rows([
+    "ReplacedClay Knight: Level",
+    "SuggestionClay Knight: Level",
+    "SuggestionClay Knight: Level",
+  ]);
+});
+
+it("names a replacement by the same rule as the chat card", async () => {
+  const { client, suggest, rows } = await openActivity();
+  const own = await suggest(newRequestId("edit"), 0, level(12));
+  const unknown = await suggest("agent-1", 0, level(13));
+  const newer = await suggest("agent-2", 0, level(14));
+  await reject(client, own, `replaced_by:${newer}`);
+  await reject(client, unknown, "replaced_by:nobody");
+  await rows([
+    "RejectedClay Knight: Level",
+    "ReplacedClay Knight: Level",
+    "SuggestionClay Knight: Level",
+    "SuggestionClay Knight: Level",
+  ]);
+});
+
 it("calls a person's own edits saved, and a suggestion they edited approved with their edits", async () => {
   const { client, suggest, rows } = await openActivity();
   const original = await suggest("agent-1", 0, level(12));

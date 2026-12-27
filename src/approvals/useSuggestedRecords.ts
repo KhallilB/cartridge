@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   type EntityRecord,
   type FieldValue,
@@ -66,6 +66,8 @@ export interface SuggestedRecords {
   readonly editsToSave: readonly RecordEdit[];
   readonly onChange: (record: SuggestedRecord, field: string, value: FieldValue) => void;
   readonly onRawError: (record: SuggestedRecord, field: string, error: string | null) => void;
+  /** For what only the chat leaves out, as the box drops it once it is left. */
+  readonly onHalfTyped: (record: SuggestedRecord, field: string | null) => void;
   /** What the person changed, as this card shows it. */
   readonly changes: Adjustments;
   /** Goes on showing what this card saved, once it is forgotten everywhere else. */
@@ -129,6 +131,12 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
   const [shared, change] = useAdjustments(adjustments, proposalId);
   const [savedChanges, setSavedChanges] = useState<Adjustments | null>(null);
   const [ownErrors, setRawErrors] = useState<ByRecord<string>>({});
+  const [card] = useState(() => ({}));
+  const tellHalfTyped = (errors: ByRecord<string>) => {
+    const isAny = Object.values(errors).some((own) => Object.keys(own).length > 0);
+    adjustments.setHalfTyped(card, isAny ? { id: proposalId, errors } : null);
+  };
+  useEffect(() => () => adjustments.setHalfTyped(card, null), [adjustments, card]);
   const changes = asSuggested ? NO_ADJUSTMENTS : (savedChanges ?? shared);
   const rawErrors = asSuggested ? {} : ownErrors;
   const schemaOf = (edit: RecordEdit) => schemas?.find((s) => s.id === edit.schemaId);
@@ -240,8 +248,12 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
       const name = suggestion.subject ?? label;
       change(proposalId, (all) => adjustField(all, edit, field, value, old), name);
     },
-    onRawError: ({ key }, field, error) =>
-      setRawErrors((all) => setField(all, key, field, error ?? undefined)),
+    onRawError: ({ key }, field, error) => {
+      setRawErrors((all) => setField(all, key, field, error ?? undefined));
+      tellHalfTyped(setField(ownErrors, key, field, error ?? undefined));
+    },
+    onHalfTyped: ({ key }, field) =>
+      tellHalfTyped(field === null ? ownErrors : setField(ownErrors, key, field, "Half typed")),
     changes,
     onSaved: () => setSavedChanges(changes),
   };

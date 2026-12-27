@@ -1,0 +1,132 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createElement } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { FieldValue } from "../inspector/model";
+import type { EntitySchema, FieldDescriptor } from "../ipc/types";
+import { RecordChange } from "./RecordChange";
+import type { PreviewRecord, RecordView } from "./model";
+import {
+  type ShownRecord,
+  ShownRecordsContext,
+  changesIn,
+  createShownRecords,
+} from "./shownRecords";
+
+afterEach(cleanup);
+
+type Values = Readonly<Record<string, FieldValue>>;
+const num = (value: number): FieldValue => ({ kind: "u8", value });
+const u8 = (name: string, label: string, readonly = false): FieldDescriptor => ({
+  name,
+  label,
+  field_type: { kind: "u8" },
+  constraints: { min: 0, max: 99, readonly },
+});
+const SCHEMA: EntitySchema = {
+  id: "boats",
+  label: "Boats",
+  fields: [u8("sails", "Sails"), u8("crew", "Crew"), u8("oars", "Oars"), u8("hull", "Hull", true)],
+};
+const BASE: Values = { sails: num(1), crew: num(2), oars: num(3), hull: num(4) };
+const view = (fields: Values): RecordView => ({
+  record: { schema_id: "boats", id: "7", fields },
+  names: {},
+  limits: {},
+  outcome: null,
+});
+
+/** The record with these edits, and what the game says of them. */
+function shownWith(
+  edits: Values,
+  {
+    preview,
+    ...more
+  }: Partial<Omit<ShownRecord, "preview">> & { preview?: Partial<PreviewRecord> } = {},
+): ShownRecord {
+  const values = { ...BASE, ...edits };
+  const whole = { before: view(BASE), after: view(values), notes: [], error: null, edits };
+  return {
+    schema: SCHEMA,
+    preview: { schema_id: "boats", entity_id: "7", ...whole, ...preview },
+    values,
+    names: new Map(),
+    errors: {},
+    failed: null,
+    ...more,
+  };
+}
+const wordsOf = (shown: ShownRecord, asked?: readonly string[]) =>
+  changesIn(shown, asked).map(({ field, words }) => `${field.name} ${words}`);
+
+it("counts what differs from the game, in the order of the fields", () => {
+  expect(wordsOf(shownWith({ oars: num(9), sails: num(5), crew: num(2) }))).toEqual([
+    "sails 5",
+    "oars 9",
+  ]);
+  expect(wordsOf(shownWith({}))).toEqual([]);
+  // What is only shown can't have been changed.
+  expect(wordsOf(shownWith({ hull: num(8) }))).toEqual([]);
+});
+
+it("counts the values it is asked about, also one that is put back", () => {
+  const shown = shownWith({ sails: num(5), crew: num(6) });
+  expect(wordsOf(shown, ["crew", "oars"])).toEqual(["crew 6", "oars 3"]);
+});
+
+const { crew: _, ...withoutCrew } = BASE;
+const dropped = { after: view({ ...withoutCrew, sails: num(5) }) };
+it("leaves out a member that another change drops", () => {
+  const edits = { sails: num(5), crew: num(6) };
+  const shown = shownWith(edits, { preview: dropped });
+  expect(wordsOf(shown)).toEqual(["sails 5"]);
+  expect(wordsOf(shown, ["sails", "crew"])).toEqual(["sails 5"]);
+  // Nobody knows what is dropped when the change can't be shown, and Save then takes them all.
+  expect(wordsOf({ ...shown, failed: "No answer" })).toEqual(["sails 5", "crew 6"]);
+});
+
+it("leaves out a value with an error of its own, and keeps the others", () => {
+  const shown = shownWith({ sails: num(5), crew: num(6) }, { errors: { crew: "Not a number" } });
+  expect(wordsOf(shown)).toEqual(["sails 5"]);
+});
+
+const edits = { sails: num(5), crew: num(6) };
+it("leaves out the value that the game refuses, until another is typed", () => {
+  const preview = { after: null, error: "Crew: too many", edits };
+  expect(wordsOf(shownWith(edits, { preview }))).toEqual(["sails 5"]);
+  const corrected = { ...BASE, ...edits, crew: num(3) };
+  const next = shownWith(edits, { preview, values: corrected, updating: true });
+  expect(wordsOf(next)).toEqual(["sails 5", "crew 3"]);
+});
+
+it("leaves out every change when the game refuses the record as a whole", () => {
+  const preview = { after: null, error: "This boat would sink", edits };
+  expect(wordsOf(shownWith(edits, { preview }))).toEqual([]);
+  expect(wordsOf(shownWith(edits, { preview }), ["sails", "crew"])).toEqual([]);
+});
+
+it("tells what is on screen, without what is half typed, until it is gone", () => {
+  const told = createShownRecords();
+  const onHalfTyped = vi.fn();
+  const { preview, values, ...rest } = shownWith({ sails: num(5), crew: num(6) });
+  const card = createElement(RecordChange, {
+    ...{ ...rest, preview, values, onHalfTyped, source: "you", locked: false, saved: false },
+    onChange: () => {},
+  });
+  const { unmount } = render(createElement(ShownRecordsContext, { value: told }, card));
+  const now = () => [...told.get()].map(([key, shown]) => [key, wordsOf(shown)]);
+  expect(now()).toEqual([["boats:7", ["sails 5", "crew 6"]]]);
+
+  const box = screen.getByRole("textbox", { name: "Crew" });
+  act(() => box.focus());
+  fireEvent.change(box, { target: { value: "" } });
+  expect(now()).toEqual([["boats:7", ["sails 5"]]]);
+  expect(onHalfTyped).toHaveBeenLastCalledWith("crew");
+  // Left, the box goes back to its value.
+  act(() => box.blur());
+  expect(now()).toEqual([["boats:7", ["sails 5", "crew 6"]]]);
+  expect(onHalfTyped).toHaveBeenLastCalledWith(null);
+
+  unmount();
+  expect(now()).toEqual([]);
+});

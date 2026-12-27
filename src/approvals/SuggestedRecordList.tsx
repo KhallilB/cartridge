@@ -75,6 +75,7 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
               outdated={p.outdated}
               onChange={(field, value) => suggestion.onChange(record, field, value)}
               onRawError={(field, error) => suggestion.onRawError(record, field, error)}
+              onHalfTyped={(field) => suggestion.onHalfTyped(record, field)}
             />
             {record.readOnlyChanges.map(({ label, before, after }) => (
               <p key={label} className="crt-proposal-summary">

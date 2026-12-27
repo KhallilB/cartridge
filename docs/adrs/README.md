@@ -42,3 +42,4 @@ Routine bug fixes, local refactors, and new `.toml` game profiles under an exist
 | [ADR-0018](ADR-0018-native-iphone-app-with-its-own-emulator.md) | A native iPhone app that runs the game itself | Accepted |
 | [ADR-0019](ADR-0019-paired-phone-over-private-networks.md) | A paired phone may connect over private networks and approve changes | Accepted |
 | [ADR-0020](ADR-0020-one-device-holds-a-projects-game.md) | One device at a time holds a project's running game | Accepted |
+| [ADR-0021](ADR-0021-declared-members-derived-values-and-safe-repointing.md) | Declared members, derived values, three honest states, and safe repointing | Accepted |

@@ -5,21 +5,29 @@ export interface Pointed {
   readonly proposalId: string;
   readonly person?: string | undefined;
 }
-type From = "card" | "map";
+/** A card has a pointer over it, or the keyboard in it. */
+type From = "hover" | "focus" | "map";
 const NOBODY: readonly Pointed[] = [];
 
 /** Who is pointed at on a card and on the map. Each lights them in the other, without React. */
 function createPointedAt() {
-  const now = { card: NOBODY, map: NOBODY };
+  const now = { hover: NOBODY, focus: NOBODY, map: NOBODY };
   const listeners = new Set<() => void>();
   return {
-    get: (from: From): readonly Pointed[] => now[from],
+    /** The keyboard counts again once the pointer is on no card. */
+    get: (on: "card" | "map"): readonly Pointed[] =>
+      on === "map" ? now.map : now.hover.length > 0 ? now.hover : now.focus,
     set(from: From, next: readonly Pointed[]) {
       const isSame = (a: Pointed, i: number) =>
         a.proposalId === next[i]?.proposalId && a.person === next[i]?.person;
       if (now[from].length === next.length && now[from].every(isSame)) return;
       now[from] = next;
       for (const listener of listeners) listener();
+    },
+    /** Its card goes away, which tells of no pointer or keyboard leaving it. */
+    forget(proposalId: string) {
+      for (const from of ["hover", "focus"] as const)
+        if (now[from][0]?.proposalId === proposalId) this.set(from, NOBODY);
     },
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -53,13 +61,19 @@ export function usePointedCard(
     const unsubscribe = pointedAt.subscribe(light);
     return () => {
       unsubscribe();
-      if (pointedAt.get("card")[0]?.proposalId === proposalId) pointedAt.set("card", NOBODY);
+      pointedAt.forget(proposalId);
     };
   }, [card, proposalId, isHidden]);
-  const point = ({ target }: PointerEvent | FocusEvent) => {
-    const part = target instanceof Element ? target.closest<HTMLElement>("[data-person]") : null;
-    pointedAt.set("card", [{ proposalId, person: part?.dataset.person }]);
+  const point =
+    (from: From) =>
+    ({ target }: PointerEvent | FocusEvent) => {
+      const part = target instanceof Element ? target.closest<HTMLElement>("[data-person]") : null;
+      pointedAt.set(from, [{ proposalId, person: part?.dataset.person }]);
+    };
+  return {
+    onPointerOver: point("hover"),
+    onPointerLeave: () => pointedAt.set("hover", NOBODY),
+    onFocus: point("focus"),
+    onBlur: () => pointedAt.set("focus", NOBODY),
   };
-  const leave = () => pointedAt.set("card", NOBODY);
-  return { onPointerOver: point, onFocus: point, onPointerLeave: leave, onBlur: leave };
 }

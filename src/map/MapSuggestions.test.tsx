@@ -404,6 +404,13 @@ describe("Pointing at a suggestion's card", () => {
     act(() => within(one).getByRole("textbox", { name: "Across" }).focus());
     await rest();
     expect(wide()).toEqual(["4,4"]);
+    // The keyboard is still there after the pointer went over another card.
+    fireEvent.pointerOver(within(two).getByRole("textbox", { name: "Across" }));
+    await rest();
+    expect(wide()).toEqual(["10,3"]);
+    fireEvent.pointerLeave(two.closest("article") as HTMLElement);
+    await rest();
+    expect(wide()).toEqual(["4,4"]);
 
     expect([isLit(one), isLit(two)]).toEqual([false, false]);
     point(10, 3);

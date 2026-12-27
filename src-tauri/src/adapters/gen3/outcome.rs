@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::adapters::gba_platform::{AllocationSession, FreeSpaceRange, DEFAULT_FREE_SPACE_ALIGN};
 use crate::adapters::gen3::derived::LearnsetsReader;
-use crate::adapters::gen3::members::MembersConfig;
+use crate::adapters::gen3::members::{resolve_members, MembersConfig};
 use crate::adapters::gen3::names::{NameListConfig, NameReader};
 use crate::adapters::gen3::pictures::{PictureReader, PictureSetConfig};
 use crate::adapters::gen3_engine::{
@@ -560,25 +561,78 @@ fn has_members(table: &TableDescriptor, record: &EntityRecord) -> bool {
     })
 }
 
-/// Growing a member buffer means moving it, which edits can't do. A full set uses the schema limit.
+/// Computes dynamic count limits for a member table using rev-0 free-space availability.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn member_limits(
+    rom: &[u8],
+    rec: &[u8],
+    table: &TableDescriptor,
     members: &MembersConfig,
+    rec_start: usize,
     record: &EntityRecord,
+    free_space: &[FreeSpaceRange],
+    base_rom: Option<&[u8]>,
 ) -> BTreeMap<String, FieldLimit> {
     let Some(&FieldValue::U8(size)) = record.fields.get(&members.size_field) else {
         return BTreeMap::new();
     };
-    if size >= members.max_count {
-        return BTreeMap::new();
+    if size == 0 {
+        let limit = FieldLimit {
+            min: Some(0),
+            max: Some(0),
+            reason: Some(format!("No {}", members.label.to_lowercase())),
+        };
+        return BTreeMap::from([(members.size_field.clone(), limit)]);
     }
+    if free_space.is_empty() {
+        if size >= members.max_count {
+            return BTreeMap::new();
+        }
+        let limit = FieldLimit {
+            min: Some(i64::from(size.min(members.min_count))),
+            max: Some(i64::from(size)),
+            reason: Some(match size {
+                1 => "1 of 1, can't grow yet".into(),
+                _ => format!("Can't grow past {size} yet"),
+            }),
+        };
+        return BTreeMap::from([(members.size_field.clone(), limit)]);
+    }
+    let min = Some(i64::from(size.min(members.min_count)));
+    let Some(base) = base_rom else {
+        let limit = FieldLimit {
+            min,
+            max: Some(i64::from(size)),
+            reason: Some("Free space cannot be checked without the original game file".into()),
+        };
+        return BTreeMap::from([(members.size_field.clone(), limit)]);
+    };
+    let Ok(info) = resolve_members(rom, rec, table, members, rec_start) else {
+        let limit = FieldLimit {
+            min,
+            max: Some(i64::from(size)),
+            reason: Some("Not enough free space left in this game file".into()),
+        };
+        return BTreeMap::from([(members.size_field.clone(), limit)]);
+    };
+    let session = AllocationSession::new(base, rom, free_space);
+    let mut max_fit = size;
+    for candidate in (size.saturating_add(1))..=members.max_count {
+        let fits = usize::from(candidate)
+            .checked_mul(info.layout.stride)
+            .is_some_and(|bytes| session.can_allocate(bytes, DEFAULT_FREE_SPACE_ALIGN));
+        if fits {
+            max_fit = candidate;
+        } else {
+            break;
+        }
+    }
+    let reason = (max_fit < members.max_count)
+        .then(|| "Not enough free space left in this game file".into());
     let limit = FieldLimit {
-        min: Some(i64::from(size.min(members.min_count))),
-        max: Some(i64::from(size)),
-        reason: Some(match size {
-            0 => format!("No {}", members.label.to_lowercase()),
-            1 => "1 of 1, can't grow yet".into(),
-            _ => format!("Can't grow past {size} yet"),
-        }),
+        min,
+        max: Some(i64::from(max_fit)),
+        reason,
     };
     BTreeMap::from([(members.size_field.clone(), limit)])
 }

@@ -56,11 +56,149 @@ pub(super) fn read_values(
         };
         changes.insert(field.clone(), read);
     }
+    validate_member_order(edit, schemas, before, &changes)?;
     Ok(StagedEdit {
         schema_id: edit.schema_id.clone(),
         id: EntityId::from(edit.entity_id.as_str()),
         changes,
     })
+}
+
+fn validate_member_order(
+    edit: &EntityEditItem,
+    schemas: &[EntitySchema],
+    before: Option<&RecordView>,
+    changes: &BTreeMap<String, FieldValue>,
+) -> Result<(), String> {
+    let Some(schema) = schemas.iter().find(|s| s.id == edit.schema_id) else {
+        return Ok(());
+    };
+    let Some(members) = schema.members.as_ref() else {
+        return Ok(());
+    };
+    let Some(order_field) = members.order_field.as_deref() else {
+        return Ok(());
+    };
+    let Some(order_val) = changes.get(order_field) else {
+        return Ok(());
+    };
+    let label =
+        find_field(schemas, &edit.schema_id, order_field).map_or(order_field, |f| f.label.as_str());
+    if let Some(count_field) = members.count_field.as_deref() {
+        if changes.contains_key(count_field) {
+            return Err(format!(
+                "{label}: can't change both {order_field} and {count_field} in the same edit"
+            ));
+        }
+    }
+    let FieldValue::List(items) = order_val else {
+        return Err(format!("{label}: must be a list of member indices"));
+    };
+    let mut indices = Vec::with_capacity(items.len());
+    for item in items {
+        let FieldValue::U8(idx) = *item else {
+            return Err(format!("{label}: must be a list of member indices"));
+        };
+        indices.push(idx);
+    }
+    let orig_size = before.and_then(|v| {
+        members
+            .count_field
+            .as_deref()
+            .and_then(|cf| v.record.fields.get(cf))
+            .and_then(|val| match *val {
+                FieldValue::U8(n) => Some(n),
+                _ => None,
+            })
+            .or_else(|| match v.record.fields.get(order_field) {
+                Some(FieldValue::List(list)) => u8::try_from(list.len()).ok(),
+                _ => None,
+            })
+    });
+    if orig_size == Some(0) {
+        if indices.is_empty() {
+            return Ok(());
+        }
+        return Err(format!(
+            "{label}: there is no {} to change",
+            members.label.to_lowercase()
+        ));
+    }
+    if orig_size.is_some_and(|sz| {
+        indices.len() == usize::from(sz)
+            && indices
+                .iter()
+                .enumerate()
+                .all(|(i, &idx)| usize::from(idx) == i)
+    }) {
+        return Ok(());
+    }
+    if indices.len() < usize::from(members.min_count) {
+        return Err(format!("{label}: must have at least {}", members.min_count));
+    }
+    if indices.len() > usize::from(members.max_count) {
+        return Err(format!("{label}: can have at most {}", members.max_count));
+    }
+    let sentinel = members.new_slot_sentinel.unwrap_or(u8::MAX);
+    let mut seen = BTreeSet::new();
+    let mut has_new = false;
+    let mut last_existing: Option<u8> = None;
+    let mut reordered = false;
+    for &idx in &indices {
+        if idx == sentinel {
+            has_new = true;
+            continue;
+        }
+        if orig_size.is_some_and(|sz| idx >= sz) {
+            return Err(format!("{label}: member index {idx} is out of range"));
+        }
+        if !seen.insert(idx) {
+            return Err(format!("{label}: duplicate member index {idx}"));
+        }
+        if last_existing.is_some_and(|prev| idx < prev) {
+            reordered = true;
+        }
+        last_existing = Some(idx);
+    }
+    let fallback_reason = members.resize_reason.as_deref();
+    if has_new && !members.can_add {
+        return Err(format!(
+            "{label}: {}",
+            fallback_reason.unwrap_or("can't add members")
+        ));
+    }
+    if orig_size.is_some_and(|sz| indices.len() < usize::from(sz)) && !members.can_remove {
+        return Err(format!(
+            "{label}: {}",
+            fallback_reason.unwrap_or("can't remove members")
+        ));
+    }
+    if reordered && !members.can_reorder {
+        return Err(format!(
+            "{label}: {}",
+            fallback_reason.unwrap_or("can't reorder members")
+        ));
+    }
+    if let Some(limit) = members
+        .count_field
+        .as_deref()
+        .and_then(|cf| before.and_then(|v| v.limits.get(cf)))
+    {
+        if let Some(min) = limit.min {
+            if (indices.len() as i64) < min {
+                return Err(format!("{label}: must have at least {min}"));
+            }
+        }
+        if let Some(max) = limit.max {
+            if (indices.len() as i64) > max {
+                return Err(match limit.reason.as_deref() {
+                    Some(reason) => format!("{label}: {reason}"),
+                    None => format!("{label}: can have at most {max}"),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A limit the change brings also binds the values changed with it.
@@ -1416,5 +1554,182 @@ mod tests {
                 .expect_err("out-of-range newly enabled field must still fail"),
             "Crew 1 gear: must be 0 to 50"
         );
+    }
+
+    #[test]
+    fn member_order_refuses_duplicates_out_of_range_conflicting_size_min_max_and_full_free_space() {
+        use crate::sdk::{EntityRecord, ListFieldSpec, MemberSchema};
+
+        let schema = EntitySchema {
+            id: "vessels".into(),
+            label: "Vessels".into(),
+            fields: vec![
+                FieldDescriptor {
+                    name: "crew_size".into(),
+                    label: "Crew size".into(),
+                    field_type: FieldType::U8,
+                    constraints: FieldConstraints {
+                        min: Some(1),
+                        max: Some(4),
+                        readonly: false,
+                    },
+                    display: FieldDisplay::default(),
+                },
+                FieldDescriptor {
+                    name: "crew_order".into(),
+                    label: "Crew order".into(),
+                    field_type: FieldType::List(ListFieldSpec {
+                        item_type: Box::new(FieldType::U8),
+                        item_constraints: FieldConstraints {
+                            min: Some(0),
+                            max: Some(255),
+                            readonly: false,
+                        },
+                        min_len: 1,
+                        max_len: 4,
+                        empty_value: None,
+                        gapless: false,
+                        unique: false,
+                    }),
+                    constraints: FieldConstraints::default(),
+                    display: FieldDisplay::default(),
+                },
+            ],
+            operations: Vec::new(),
+            creation_template: None,
+            members: Some(MemberSchema {
+                label: "Crew".into(),
+                item_label: "Member".into(),
+                min_count: 1,
+                max_count: 4,
+                count_field: Some("crew_size".into()),
+                order_field: Some("crew_order".into()),
+                new_slot_sentinel: Some(255),
+                groups: Vec::new(),
+                can_add: true,
+                can_remove: true,
+                can_reorder: true,
+                resize_reason: None,
+            }),
+        };
+        let schemas = [schema];
+        let before = RecordView {
+            record: EntityRecord {
+                schema_id: "vessels".into(),
+                id: "0".into(),
+                fields: BTreeMap::from([
+                    ("crew_size".into(), FieldValue::U8(2)),
+                    (
+                        "crew_order".into(),
+                        FieldValue::List(vec![FieldValue::U8(0), FieldValue::U8(1)]),
+                    ),
+                ]),
+            },
+            names: BTreeMap::new(),
+            limits: BTreeMap::from([(
+                "crew_size".into(),
+                FieldLimit {
+                    min: Some(1),
+                    max: Some(4),
+                    reason: None,
+                },
+            )]),
+            outcome: None,
+            shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
+        };
+
+        let list = |xs: &[u8]| {
+            json!({
+                "kind": "list",
+                "value": xs.iter().map(|&v| json!({"kind": "u8", "value": v})).collect::<Vec<_>>()
+            })
+        };
+
+        // Valid reorder, remove-middle, and multi-add with 255 sentinel pass.
+        for valid in [&[1, 0][..], &[0][..], &[0, 1, 255, 255][..]] {
+            let edit = EntityEditItem {
+                schema_id: "vessels".into(),
+                entity_id: "0".into(),
+                fields: BTreeMap::from([("crew_order".into(), list(valid))]),
+            };
+            assert!(
+                read_values(&edit, &schemas, Some(&before)).is_ok(),
+                "expected valid order {valid:?} to pass"
+            );
+        }
+
+        // Duplicate existing index.
+        let dup = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([("crew_order".into(), list(&[0, 0]))]),
+        };
+        assert!(read_values(&dup, &schemas, Some(&before)).is_err());
+
+        // Index >= orig_size (other than 255).
+        let oob = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([("crew_order".into(), list(&[0, 2]))]),
+        };
+        assert!(read_values(&oob, &schemas, Some(&before)).is_err());
+
+        // Conflicting order_field + count_field in same edit.
+        let conflict = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([
+                ("crew_order".into(), list(&[0])),
+                ("crew_size".into(), json!({"kind": "u8", "value": 1})),
+            ]),
+        };
+        assert!(read_values(&conflict, &schemas, Some(&before)).is_err());
+
+        // Below min_count and above max_count.
+        let too_few = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([("crew_order".into(), list(&[]))]),
+        };
+        assert!(read_values(&too_few, &schemas, Some(&before)).is_err());
+
+        let too_many = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([("crew_order".into(), list(&[0, 1, 255, 255, 255]))]),
+        };
+        assert!(read_values(&too_many, &schemas, Some(&before)).is_err());
+
+        // Growing when dynamic count limit is capped (e.g. free space full).
+        let mut full_before = before.clone();
+        full_before.limits.insert(
+            "crew_size".into(),
+            FieldLimit {
+                min: Some(1),
+                max: Some(2),
+                reason: Some("Not enough free space left in this game file".into()),
+            },
+        );
+        let grow = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([("crew_order".into(), list(&[0, 1, 255]))]),
+        };
+        let err = read_values(&grow, &schemas, Some(&full_before))
+            .expect_err("growing past capped limit must be refused");
+        assert!(
+            err.contains("free space"),
+            "expected dynamic limit reason, got {err}"
+        );
+
+        // Reorder still allowed when free space is full.
+        let reorder = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([("crew_order".into(), list(&[1, 0]))]),
+        };
+        assert!(read_values(&reorder, &schemas, Some(&full_before)).is_ok());
     }
 }

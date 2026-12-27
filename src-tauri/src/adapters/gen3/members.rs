@@ -14,8 +14,10 @@ use crate::adapters::gen3_engine::{
 };
 use crate::sdk::{
     AdapterError, EnableStorageAction, FieldAvailability, FieldConstraints, FieldDescriptor,
-    FieldDisplay, FieldType, FieldValue, MemberSchema,
+    FieldDisplay, FieldType, FieldValue, ListFieldSpec, MemberSchema,
 };
+
+pub(crate) const NEW_SLOT_SENTINEL: u8 = 255;
 
 fn default_min_count() -> u8 {
     1
@@ -214,6 +216,10 @@ pub(crate) struct ResolvedMembers<'a> {
 impl MembersConfig {
     pub(crate) fn field_name(&self, slot: u8, field: &str) -> String {
         format!("{}_{slot}_{field}", self.prefix)
+    }
+
+    pub(crate) fn order_field_name(&self) -> String {
+        format!("{}_order", self.prefix)
     }
 
     pub(crate) fn layout_for(&self, flags: u8) -> Option<&MemberLayout> {
@@ -445,6 +451,14 @@ pub(crate) fn validate_members(
             }
         }
     }
+    let order_name = members.order_field_name();
+    if base_names.contains(order_name.as_str())
+        || parse_member_field_name(members, &order_name).is_some()
+    {
+        return Err(ProfileLoadError(format!(
+            "table '{tid}' field collides with generated member order field '{order_name}'"
+        )));
+    }
     let mut seen_upgrade_fields = BTreeSet::new();
     let mut seen_upgrade_bits = BTreeSet::new();
     for up in &members.upgrades {
@@ -459,6 +473,7 @@ pub(crate) fn validate_members(
         }
         if !seen_upgrade_fields.insert(up.field.as_str())
             || base_names.contains(up.field.as_str())
+            || up.field == order_name
             || parse_member_field_name(members, &up.field).is_some()
         {
             return Err(ProfileLoadError(format!(
@@ -609,10 +624,49 @@ pub(crate) fn resolve_members<'a>(
     })
 }
 
-pub(crate) fn build_member_fields(members: &MembersConfig) -> Vec<FieldDescriptor> {
-    let cap = usize::from(members.max_count) * members.fields.len() + members.upgrades.len();
+pub(crate) fn build_member_fields(
+    members: &MembersConfig,
+    has_free_space: bool,
+) -> Vec<FieldDescriptor> {
+    let extra = usize::from(has_free_space);
+    let cap =
+        usize::from(members.max_count) * members.fields.len() + members.upgrades.len() + extra;
     let mut fields = Vec::with_capacity(cap);
     let group = Some(members.group_name().to_owned());
+    if has_free_space {
+        fields.push(FieldDescriptor {
+            name: members.order_field_name(),
+            label: format!("{} order", members.label),
+            field_type: FieldType::List(ListFieldSpec {
+                item_type: Box::new(FieldType::U8),
+                item_constraints: FieldConstraints {
+                    min: Some(0),
+                    max: Some(i64::from(u8::MAX)),
+                    readonly: false,
+                },
+                min_len: usize::from(members.min_count),
+                max_len: usize::from(members.max_count),
+                empty_value: None,
+                gapless: false,
+                unique: false,
+            }),
+            constraints: FieldConstraints {
+                min: None,
+                max: None,
+                readonly: false,
+            },
+            display: FieldDisplay {
+                short_label: Some("Order".into()),
+                group: group.clone(),
+                member: None,
+                member_group: None,
+                names: None,
+                picture: None,
+                link_schema: None,
+                technical: true,
+            },
+        });
+    }
     for upgrade in &members.upgrades {
         fields.push(FieldDescriptor {
             name: upgrade.field.clone(),
@@ -827,19 +881,19 @@ pub(crate) fn member_availability(
     out
 }
 
-pub(crate) fn build_member_schema(members: &MembersConfig) -> MemberSchema {
+pub(crate) fn build_member_schema(members: &MembersConfig, has_free_space: bool) -> MemberSchema {
     MemberSchema {
         label: members.label.clone(),
         item_label: members.item_label.clone(),
         min_count: members.min_count,
         max_count: members.max_count,
         count_field: Some(members.size_field.clone()),
-        order_field: None,
-        new_slot_sentinel: None,
+        order_field: has_free_space.then(|| members.order_field_name()),
+        new_slot_sentinel: has_free_space.then_some(NEW_SLOT_SENTINEL),
         groups: members.groups.clone(),
-        can_add: false,
-        can_remove: false,
-        can_reorder: false,
+        can_add: has_free_space,
+        can_remove: has_free_space,
+        can_reorder: has_free_space,
         resize_reason: None,
     }
 }

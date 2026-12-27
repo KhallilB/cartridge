@@ -37,7 +37,7 @@ use crate::adapters::gen3::outcome::{
 };
 use crate::adapters::gen3::pictures::{validate_picture_sets, PictureReader, PictureSetConfig};
 use crate::adapters::gen3::upgrades::{
-    build_upgraded_member_buffer, finalize_member_upgrade, parse_upgrade_request,
+    build_member_buffer, finalize_member_buffer, parse_order_request, parse_upgrade_request,
 };
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
@@ -702,6 +702,12 @@ impl GameAdapter for Gen3Adapter {
 
         if let Some(members) = &table.members {
             let info = resolve_members(rom, rec, table, members, start)?;
+            if !self.profile.free_space.is_empty() {
+                fields.insert(
+                    members.order_field_name(),
+                    FieldValue::List((0..info.size).map(FieldValue::U8).collect()),
+                );
+            }
             for upgrade in &members.upgrades {
                 fields.insert(
                     upgrade.field.clone(),
@@ -879,40 +885,52 @@ impl Gen3Adapter {
         let record = self.read_entity(rom, schema_id, id)?;
         let table = self.profile.tables.records.get(schema_id);
         let members = table.and_then(|t| t.members.as_ref());
-        let limits = if schema_id == "map_events" {
+        let (limits, availability, derived) = if schema_id == "map_events" {
             let (maps, events, _) = self.map_events_ctx()?;
-            person_limits(rom, maps, events, &record)
+            (
+                person_limits(rom, maps, events, &record),
+                BTreeMap::new(),
+                Vec::new(),
+            )
+        } else if let Some(table) = table {
+            let idx = parse_entity_index(schema_id, id, table.count)?;
+            let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
+            let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
+                offset: start,
+                len: table.record_size,
+                rom_len: rom.len(),
+            })?;
+            let limits = members.map_or_else(BTreeMap::new, |m| {
+                member_limits(
+                    rom,
+                    rec,
+                    table,
+                    m,
+                    start,
+                    &record,
+                    &self.profile.free_space,
+                    links.base_rom,
+                )
+            });
+            let availability = members.map_or_else(BTreeMap::new, |m| {
+                member_availability(
+                    rom,
+                    rec,
+                    table,
+                    m,
+                    start,
+                    &self.profile.free_space,
+                    links.base_rom,
+                    &links.ptr_counts,
+                )
+            });
+            let derived = links
+                .derived
+                .as_ref()
+                .map_or_else(Vec::new, |reader| reader.of(rom, rec, start, &record));
+            (limits, availability, derived)
         } else {
-            members.map_or_else(BTreeMap::new, |m| member_limits(m, &record))
-        };
-        let (availability, derived) = match table {
-            Some(table) => {
-                let idx = parse_entity_index(schema_id, id, table.count)?;
-                let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
-                let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
-                    offset: start,
-                    len: table.record_size,
-                    rom_len: rom.len(),
-                })?;
-                let availability = members.map_or_else(BTreeMap::new, |m| {
-                    member_availability(
-                        rom,
-                        rec,
-                        table,
-                        m,
-                        start,
-                        &self.profile.free_space,
-                        links.base_rom,
-                        &links.ptr_counts,
-                    )
-                });
-                let derived = links
-                    .derived
-                    .as_ref()
-                    .map_or_else(Vec::new, |reader| reader.of(rom, rec, start, &record));
-                (availability, derived)
-            }
-            None => (BTreeMap::new(), Vec::new()),
+            (BTreeMap::new(), BTreeMap::new(), Vec::new())
         };
         let (outcome, shared) = match &links.people {
             Some(people) => (people.outcome(&record), people.shared(&record)),
@@ -985,10 +1003,22 @@ impl Gen3Adapter {
             Some((members, info)) => Some(parse_upgrade_request(members, info, edit)?),
             None => None,
         };
+        let parsed_order = match &member_info {
+            Some((members, info)) => parse_order_request(members, info, edit)?,
+            None => None,
+        };
         let is_upgrading = member_info
             .as_ref()
             .zip(parsed_upgrade.as_ref())
             .is_some_and(|((_, info), up)| up.is_upgrading(info.flags));
+        let is_reordering = member_info
+            .as_ref()
+            .zip(parsed_order.as_ref())
+            .is_some_and(|((_, info), ord)| ord.is_changing(info.size));
+        let rewrite_members = is_upgrading || is_reordering;
+        if let Some(ord) = &parsed_order {
+            effective_member_size = ord.new_size();
+        }
         if let Some((members, info)) = &member_info {
             if let Some(val) = edit.changes.get(&members.size_field) {
                 let FieldValue::U8(new_size) = *val else {
@@ -1036,7 +1066,7 @@ impl Gen3Adapter {
         let mut patches = Vec::with_capacity(edit.changes.len());
         // One byte per offset that holds packed bits or bitsets, with the blamed field.
         let mut packed: BTreeMap<usize, (&str, u8)> = BTreeMap::new();
-        let mut upgrade_member_edits = Vec::new();
+        let mut buffered_member_edits = Vec::new();
         for (field_name, value) in &edit.changes {
             if let Some(f) = table.fields.iter().find(|f| f.name == *field_name) {
                 let spec = f.spec();
@@ -1075,12 +1105,14 @@ impl Gen3Adapter {
                 continue;
             }
             if let Some((members, info)) = &member_info {
-                if members.upgrades.iter().any(|u| u.field == *field_name) {
+                if *field_name == members.order_field_name()
+                    || members.upgrades.iter().any(|u| u.field == *field_name)
+                {
                     continue;
                 }
                 if let Some((slot, mf)) = parse_member_field_name(members, field_name) {
-                    if is_upgrading {
-                        upgrade_member_edits.push((field_name.as_str(), slot, mf, value));
+                    if rewrite_members {
+                        buffered_member_edits.push((field_name.as_str(), slot, mf, value));
                         continue;
                     }
                     if slot >= effective_member_size {
@@ -1179,36 +1211,46 @@ impl Gen3Adapter {
             });
         }
 
-        // Build and validate upgraded member bytes before touching `AllocationSession`.
-        if let (Some((members, orig)), Some(up)) = (&member_info, &parsed_upgrade) {
-            if up.is_upgrading(orig.flags) {
-                let new_layout = members.layout_for(up.new_flags).ok_or_else(|| {
+        // Build and validate rewritten member bytes before touching `AllocationSession`.
+        if rewrite_members {
+            if let (Some((members, orig)), Some(up)) = (&member_info, &parsed_upgrade) {
+                let new_flags = up.new_flags;
+                let new_layout = members.layout_for(new_flags).ok_or_else(|| {
                     AdapterError::CodecError(format!(
-                        "missing member layout for flags 0x{:02X}",
-                        up.new_flags
+                        "missing member layout for flags 0x{new_flags:02X}"
                     ))
                 })?;
-                let new_buf = build_upgraded_member_buffer(
+                let default_order: Vec<u8> = (0..effective_member_size).collect();
+                let order = parsed_order
+                    .as_ref()
+                    .map_or(default_order.as_slice(), |o| o.indices.as_slice());
+                let new_buf = build_member_buffer(
                     rom,
                     table,
                     members,
                     orig,
                     new_layout,
-                    effective_member_size,
+                    order,
                     &up.newly_enabled,
-                    &upgrade_member_edits,
+                    &buffered_member_edits,
                     &self.profile.name_lists,
                 )?;
-                let blamed = up.blamed_field.unwrap_or(members.flags_field.as_str());
+                let blamed = parsed_order
+                    .as_ref()
+                    .filter(|o| o.is_changing(orig.size))
+                    .map(|o| o.field.as_str())
+                    .or(up.blamed_field)
+                    .unwrap_or(members.flags_field.as_str());
                 let ptr_is_shared = ptr_counts.get(&orig.ptr).copied().unwrap_or(0) > 1;
-                finalize_member_upgrade(
+                finalize_member_buffer(
                     rom,
                     start,
                     table,
                     members,
                     orig,
-                    up.new_flags,
-                    new_layout,
+                    new_flags,
+                    effective_member_size,
+                    is_reordering,
                     new_buf,
                     blamed,
                     ptr_is_shared,
@@ -1566,8 +1608,9 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                     }
                 })
                 .collect();
+            let has_free_space = !profile.free_space.is_empty();
             if let Some(members) = &table.members {
-                fields.extend(build_member_fields(members));
+                fields.extend(build_member_fields(members, has_free_space));
             }
             EntitySchema {
                 id: id.clone(),
@@ -1575,7 +1618,10 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                 fields,
                 operations: Vec::new(),
                 creation_template: None,
-                members: table.members.as_ref().map(build_member_schema),
+                members: table
+                    .members
+                    .as_ref()
+                    .map(|m| build_member_schema(m, has_free_space)),
             }
         })
         .collect();
@@ -2770,6 +2816,7 @@ pub(crate) mod tests {
                 "party_flags",
                 "encounter_music_gender",
                 "party_ptr",
+                "party_order",
                 "party_has_moves",
                 "party_has_items",
             ]

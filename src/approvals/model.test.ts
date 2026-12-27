@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProposalSummary } from "../ipc/types";
 import {
+  KEPT_OLDER,
   buildRevertProposePayload,
   evaluateProposal,
   heldOver,
@@ -8,6 +9,7 @@ import {
   newestOf,
   parseAgentFocusPayload,
   parseProposalPayload,
+  wasHeld,
 } from "./model";
 
 const baseProposal = (overrides: Partial<ProposalSummary> = {}): ProposalSummary => ({
@@ -356,5 +358,18 @@ describe("newestOf", () => {
     const older = replaced("a", "b");
     expect(evaluateProposal(holdOn(older, "c"), 3, 1_900_000).eligible).toBe(true);
     expect([older, holdOn(older, "c"), holdOn(older, null)].map(heldOver)).toEqual([null, "c", ""]);
+  });
+
+  it("knows an older suggestion was approved from its committed edit even if the newer was rejected", () => {
+    const older = replaced("a", "b");
+    const newer = baseProposal({ id: "b", status: "rejected", reject_reason: "No" });
+    const staged = baseProposal({
+      id: "own-1",
+      request_id: `edit-1766480000000-1${KEPT_OLDER}a`,
+      status: "committed",
+    });
+    expect(wasHeld(older, [older, newer])).toBe(false);
+    expect(wasHeld(older, [older, newer, staged])).toBe(true);
+    expect(wasHeld(older, [older, newer, { ...staged, status: "pending" }])).toBe(false);
   });
 });

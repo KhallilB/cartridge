@@ -16,7 +16,7 @@ use PersistenceError as E;
 const SEL_PROP_ID: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 AND id=?2";
 const SEL_PROP_REQ: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 AND request_id=?2";
 const SEL_REPLACED: &str =
-    "SELECT id FROM proposals WHERE project_id=?1 AND status='rejected' AND reject_reason=?2";
+    "SELECT id FROM proposals WHERE project_id=?1 AND status='rejected' AND reject_reason=?2 ORDER BY created_at DESC, id DESC LIMIT 1";
 const INS_PROJ: &str =
     "INSERT INTO projects (id,title,base_blob_sha256,head_rev,created_at) VALUES (?1,?2,?3,0,?4)";
 const INS_REV: &str = "INSERT INTO revisions (project_id,rev,blob_sha256,parent_rev,summary,created_at) VALUES (?1,?2,?3,?4,?5,?6)";
@@ -57,6 +57,8 @@ pub(crate) const BY_REWIND: &str = "Rewind to checkpoint: ";
 const REPLACED_BY: &str = "replaced_by:";
 /// What the app gives as the reason when the person approved an edited copy instead.
 const WITH_EDITS: &str = "Approved with edits";
+/// What the app gives as the reason when the person kept an older suggestion instead.
+const OLDER_APPROVED: &str = "The older suggestion was approved with edits instead: ";
 
 /// Why a suggestion can't be replaced. `how` is what became of one, such as "approved".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1006,6 +1008,13 @@ fn why_closed(c: &Connection, old: Proposal) -> StoreResult<NotReplaceable> {
         ("pending", _) => None,
         ("committed", _) => Some("approved".to_owned()),
         (_, Some(WITH_EDITS)) => Some("approved with edits".to_owned()),
+        (_, Some(reason))
+            if reason
+                .strip_prefix(OLDER_APPROVED)
+                .is_some_and(|id| !id.is_empty()) =>
+        {
+            Some("passed over because the older suggestion was approved with edits".to_owned())
+        }
         (status, _) => Some(status.to_owned()),
     };
     Ok(match how {

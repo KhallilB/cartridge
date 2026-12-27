@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Profiler, StrictMode } from "react";
+import { Profiler, StrictMode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import type { EntityRecord } from "../inspector/model";
@@ -10,6 +10,8 @@ import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import { ProposalCard } from "./ProposalCard";
 import { ProposalReviewBar } from "./ProposalReviewBar";
 import { createAdjustmentStore } from "./adjustments";
+import { useHeldSuggestions } from "./useHeldSuggestions";
+import { type SuggestedRecords, useSuggestedRecords } from "./useSuggestedRecords";
 
 beforeEach(() => {
   window.innerWidth = 1440;
@@ -968,5 +970,113 @@ describe("the adjustment store", () => {
     expect(drawn).not.toHaveBeenCalled();
     act(() => adjustments.set("p-ember", () => ({ "lamps:0": { glow: value } }), "EMBER"));
     expect(drawn).toHaveBeenCalled();
+  });
+
+  it("notifies listeners when a failed send rolls back told", () => {
+    const store = createAdjustmentStore();
+    store.set("p", () => ({ "lamps:0": { glow: value } }), "EMBER");
+    const answer = store.sending([told("p", "glow")]);
+    const heard = vi.fn();
+    store.subscribe(heard);
+    answer(true);
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(store.isUntold("p")).toBe(true);
+    // Rolling back again does nothing and does not notify.
+    heard.mockClear();
+    answer(true);
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it("forgets adjusted suggestions on silent replacement and notices decision end while another decides", () => {
+    const store = createAdjustmentStore();
+    store.set("p-a", () => ({ "lamps:0": { glow: value } }), "EMBER");
+    store.sending([told("p-a", "glow")])(false);
+    const decA = store.decide("p-a", "approve");
+    const decB = store.decide("p-b", "approve");
+    expect(decA).not.toBeNull();
+    expect(decB).not.toBeNull();
+
+    const proposals = [
+      suggest("p-a", "0", { status: "rejected", reject_reason: "replaced_by:p-a2" }),
+      suggest("p-a2", "0"),
+      suggest("p-b", "1"),
+    ];
+    const onNewer = vi.fn();
+    let shown: readonly ProposalSummary[] = [];
+    function Harness() {
+      const [openId, setOpenId] = useState<string | null>("p-a");
+      shown = useHeldSuggestions(proposals, store, 0, {
+        id: openId,
+        isChanging: () => false,
+        onNewer: (next) => {
+          onNewer(next);
+          setOpenId(next);
+        },
+      });
+      return null;
+    }
+    render(<Harness />);
+    // While p-a is deciding, it stays held and is not forgotten yet.
+    expect(shown.find((p) => p.id === "p-a")?.status).toBe("pending");
+    expect(onNewer).not.toHaveBeenCalled();
+
+    // Ending p-a while p-b is STILL deciding must update useHeldSuggestions for p-a.
+    act(() => decA?.end());
+    expect(onNewer).toHaveBeenCalledWith("p-a2");
+    expect(store.all().has("p-a")).toBe(false);
+    expect(shown.find((p) => p.id === "p-a")?.status).toBe("rejected");
+    act(() => decB?.end());
+  });
+
+  it("keeps multi-record half-typed and same-tick raw errors apart in useSuggestedRecords", () => {
+    const store = createAdjustmentStore();
+    const { client } = makeStudio();
+    let api: SuggestedRecords | null = null;
+    const suggested = [
+      { schemaId: "lamps", entityId: "0", fields: { glow: value } },
+      { schemaId: "lamps", entityId: "1", fields: { glow: value } },
+    ];
+    function Harness() {
+      api = useSuggestedRecords({
+        client,
+        projectId: "one",
+        proposalId: "p-multi",
+        adjustments: store,
+        subject: "2 lamps",
+        rev: 0,
+        suggested,
+        schemas: [SCHEMA],
+        open: true,
+        asSuggested: false,
+      });
+      return null;
+    }
+    render(<Harness />);
+    const [r0, r1] = api!.records;
+    expect(r0).toBeDefined();
+    expect(r1).toBeDefined();
+
+    // Half-typed on record 0 must survive record 1 blurring (field === null).
+    act(() => api!.onHalfTyped(r0!, "glow"));
+    act(() => api!.onHalfTyped(r1!, null));
+    const entry = [...store.halfTyped().values()][0];
+    expect(entry?.errors["lamps:0"]?.glow).toBe("Half typed");
+
+    // Two same-tick onRawError calls on different records must both be kept.
+    act(() => {
+      api!.onRawError(r0!, "wick", "bad wick 0");
+      api!.onRawError(r1!, "wick", "bad wick 1");
+    });
+    const afterRaw = [...store.halfTyped().values()][0];
+    expect(afterRaw?.errors["lamps:0"]?.wick).toBe("bad wick 0");
+    expect(afterRaw?.errors["lamps:1"]?.wick).toBe("bad wick 1");
+    expect(afterRaw?.errors["lamps:0"]?.glow).toBe("Half typed");
+
+    // Clearing record 0's half-typed leaves raw errors intact.
+    act(() => api!.onHalfTyped(r0!, null));
+    const afterClear = [...store.halfTyped().values()][0];
+    expect(afterClear?.errors["lamps:0"]?.glow).toBeUndefined();
+    expect(afterClear?.errors["lamps:0"]?.wick).toBe("bad wick 0");
+    expect(afterClear?.errors["lamps:1"]?.wick).toBe("bad wick 1");
   });
 });

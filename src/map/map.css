@@ -165,6 +165,10 @@
 .crt-map-scroll:has(.crt-map-review) {
   scroll-padding-bottom: 64px;
 }
+/* An alert or choice in the sticky footer makes it taller, so keep focused fields above it. */
+.crt-map-scroll:has(.crt-map-review .crt-proposal-foot > .crt-slim-alert) {
+  scroll-padding-bottom: 168px;
+}
 .crt-map-scroll[hidden],
 .crt-map-foot[hidden] {
   display: none;

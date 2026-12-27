@@ -91,6 +91,8 @@ interface HalfTyped {
 export interface AdjustmentStore {
   get(proposalId: string): Adjustments;
   decision(proposalId: string): Decision | undefined;
+  /** Active decisions by suggestion id, replaced on every start or end. */
+  decisions(): ReadonlyMap<string, Decision>;
   /** Whether any suggestion is being decided. */
   deciding(): boolean;
   /** Locks the suggestion on every card until `end`. Null when it is locked already. */
@@ -133,16 +135,22 @@ export function createAdjustmentStore(): AdjustmentStore {
   let told: ReadonlyMap<string, Adjustments> = new Map();
   let held: ReadonlyMap<string, Held> = new Map();
   let typed: ReadonlyMap<object, HalfTyped> = new Map();
-  const decisions = new Map<string, Decision>();
+  let decisions: ReadonlyMap<string, Decision> = new Map();
   const listeners = new Set<() => void>();
   const tell = () => {
     for (const listener of listeners) listener();
   };
   const get = (id: string) => decisions.get(id)?.changes ?? all.get(id)?.changes ?? NO_ADJUSTMENTS;
+  const drop = (id: string): boolean => {
+    const [nextAll, nextTold, nextHeld] = [without(all, id), without(told, id), without(held, id)];
+    const hasTyped = [...typed.values()].some((each) => each.id === id);
+    if (nextAll === all && nextTold === told && nextHeld === held && !hasTyped) return false;
+    [all, told, held] = [nextAll, nextTold, nextHeld];
+    if (hasTyped) typed = new Map([...typed].filter(([, each]) => each.id !== id));
+    return true;
+  };
   const forget = (id: string) => {
-    [all, told, held] = [without(all, id), without(told, id), without(held, id)];
-    typed = new Map([...typed].filter(([, each]) => each.id !== id));
-    tell();
+    if (drop(id)) tell();
   };
   return {
     get,
@@ -168,15 +176,19 @@ export function createAdjustmentStore(): AdjustmentStore {
       told = new Map([...told, ...copies]);
       return (failed) => {
         if (!failed) return;
+        let changed = false;
         // One that was let go of meanwhile stays that way.
         for (const [id, copy] of copies) {
           if (told.get(id) !== copy) continue;
           const before = earlier.get(id);
           told = before ? new Map(told).set(id, before) : without(told, id);
+          changed = true;
         }
+        if (changed) tell();
       };
     },
     decision: (id) => decisions.get(id),
+    decisions: () => decisions,
     deciding: () => decisions.size > 0,
     decide(id, kind) {
       if (decisions.has(id)) return null;
@@ -191,13 +203,13 @@ export function createAdjustmentStore(): AdjustmentStore {
         },
         end() {
           if (decisions.get(id) !== decision) return;
-          decisions.delete(id);
+          decisions = without(decisions, id);
           // Not before, as until the project is read again the card would be gone too soon.
-          if (isSaved) forget(id);
-          else tell();
+          if (isSaved) drop(id);
+          tell();
         },
       };
-      decisions.set(id, decision);
+      decisions = new Map(decisions).set(id, decision);
       tell();
       return decision;
     },

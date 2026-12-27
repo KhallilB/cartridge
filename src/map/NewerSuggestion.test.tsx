@@ -612,6 +612,56 @@ describe("A suggestion that is replaced while you review it", () => {
     expect([ready(), across()]).toEqual([null, "6"]);
     await press("Approve with edits");
     await saved(1, studio);
+    await waitFor(() =>
+      expect(lines()).toEqual([
+        "Suggestion for People lower:1 approved with your edits",
+        "Suggestion for People lower:1 rejected",
+      ]),
+    );
+  });
+
+  it("still marks the older one approved when rejecting the newer fails concurrently", async () => {
+    const studio = await start((name, _params, usual) => {
+      if (name === "changes_reject")
+        throw { code: "PROPOSAL_CONSUMED", message: "Already settled" };
+      return usual();
+    });
+    const older = await studio.suggest(["lower:1", { x: 4 }]);
+    await open();
+    await type("Across", "6");
+    await studio.replace(older, ["lower:1", { x: 7 }]);
+    await press("Keep this one");
+    await press("Approve with edits");
+    await saved(1, studio);
+    await waitFor(() =>
+      expect(lines()).toEqual(["Suggestion for People lower:1 approved with your edits"]),
+    );
+  });
+
+  it("saves nothing when a chat card is replaced while a confirmation dialog is open", async () => {
+    const studio = await start();
+    await studio.suggest(["lower:2", { badge: [3, 4] }]);
+    await type("Badge", "0", chat());
+    const older = await studio.suggest(["lower:1", { x: 4 }]);
+    await waitFor(() => expect(chat().getAllByRole("article")).toHaveLength(2));
+    const own = () => within(chat().getAllByRole("article")[1] as HTMLElement);
+    await type("Across", "6", own());
+    await press("Approve with edits", own());
+    const dialog = within(await screen.findByRole("dialog"));
+    const newer = await studio.replace(older, ["lower:1", { x: 7 }]);
+    fireEvent.click(dialog.getByRole("button", { name: "Save anyway" }));
+    await rest();
+    expect(studio.sent).toEqual([]);
+    expect(studio.headRev()).toBe(0);
+    expect(await studio.stored(newer)).toBe("pending");
+    expect(own().getByText(/Nothing was saved, because a newer suggestion arrived/)).toBeTruthy();
+    // Pressing Approve again after seeing the newer suggestion now proceeds.
+    await press("Approve with edits", own());
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: "Save anyway" }),
+    );
+    await waitFor(() => expect(studio.headRev()).toBe(1));
+    expect(await studio.stored(newer)).toBe("rejected");
   });
 
   it("closes when the game moves on, as neither can be approved then", async () => {
@@ -792,7 +842,7 @@ describe("Your own changes behind a suggestion", () => {
     expect(question()).toBeNull();
     await waitFor(() => expect(headRev()).toBe(1));
     await waitFor(() => expect([own("Across"), own("Sight")]).toEqual(["7", "6"]));
-    expect(screen.getByText("2 changes, not saved", { selector: "output" })).toBeTruthy();
+    expect(await screen.findByText("2 changes, not saved", { selector: "output" })).toBeTruthy();
   });
 
   it("keeps set-aside changes when a newer version arrives", async () => {
@@ -808,6 +858,6 @@ describe("Your own changes behind a suggestion", () => {
     await settle("commit", newer);
     await waitFor(() => expect(review()).toBeNull());
     await waitFor(() => expect([own("Across"), own("Sight")]).toEqual(["5", "6"]));
-    expect(screen.getByText("1 change, not saved", { selector: "output" })).toBeTruthy();
+    expect(await screen.findByText("1 change, not saved", { selector: "output" })).toBeTruthy();
   });
 });

@@ -231,14 +231,18 @@ export function ProposalCard(p: ProposalCardProps) {
     if (!edited && latestNewer.current === null)
       return client.invokeCommand("changes_commit", target);
     const several = records.length > 1;
-    const staged = await stageEdits(client, projectId, headRev, editsToSave, several);
+    const staged = await stageEdits(client, projectId, headRev, editsToSave, several, proposal.id);
     const answer = await commitEdit(client, projectId, staged);
     suggestion.onSaved();
     decision.saved();
     // The edit is already saved; a leftover original only shows as out of date.
-    const settled = latestNewer.current
-      ? reject(client, `${OLDER_APPROVED}${proposal.id}`, latestNewer.current)
-      : reject(client, APPROVED_WITH_EDITS);
+    const settleNewer = latestNewer.current;
+    const settled =
+      settleNewer !== null
+        ? settleNewer
+          ? reject(client, `${OLDER_APPROVED}${proposal.id}`, settleNewer)
+          : Promise.resolve()
+        : reject(client, APPROVED_WITH_EDITS);
     await settled.catch(() => {});
     return answer;
   };
@@ -297,7 +301,7 @@ export function ProposalCard(p: ProposalCardProps) {
   };
 
   /** `asked` is true when it was pressed a while ago, and a question was answered since. */
-  const startApproving = (asked: boolean) => {
+  const startApproving = (asked: boolean, newerAtClick: string | null) => {
     // Nothing would unlock it, as this card has already let go.
     if (closed.current || blocked.current) return;
     setError(null);
@@ -310,6 +314,17 @@ export function ProposalCard(p: ProposalCardProps) {
     }
     // A second press can come before this one is drawn, or after it was saved.
     if (approvedHere.current) return;
+    // Never reject an unseen newer suggestion that arrived behind a confirmation dialog.
+    if (latestNewer.current !== newerAtClick) {
+      if (asked)
+        setError(
+          latestNewer.current
+            ? "Nothing was saved, because a newer suggestion arrived. Check it, then try again."
+            : "Nothing was saved, because the newer suggestion changed. Check it, then try again.",
+        );
+      setNotDone(asked);
+      return;
+    }
     // Nor is a newer value from another card saved before this one shows it.
     if (adjustments.get(proposal.id) !== suggestion.changes) {
       if (asked) setError("Nothing was saved, because a value changed. Check it, then try again.");
@@ -584,9 +599,11 @@ export function ProposalCard(p: ProposalCardProps) {
               loading={saving}
               onClick={() => {
                 let asked = false;
+                const newerAtClick = latestNewer.current;
                 const after = records.map(({ preview }) => preview);
-                if (p.onBeforeApprove) p.onBeforeApprove(() => startApproving(asked), after);
-                else startApproving(asked);
+                if (p.onBeforeApprove)
+                  p.onBeforeApprove(() => startApproving(asked, newerAtClick), after);
+                else startApproving(asked, newerAtClick);
                 asked = true;
               }}
             >

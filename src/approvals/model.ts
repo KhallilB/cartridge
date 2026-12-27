@@ -345,9 +345,18 @@ export const heldOver = ({ status, reject_reason }: ProposalSummary): string | n
 /** Stored with the newer suggestion, before the older one's id. Agents read it too. */
 export const OLDER_APPROVED = "The older suggestion was approved with edits instead: ";
 
+/** Suffix on a player-staged request_id when saving a held older suggestion. */
+export const KEPT_OLDER = ":kept:";
+
 /** Whether this was approved, and not the newer one that had taken its place. */
 export const wasHeld = ({ id }: ProposalSummary, known: readonly ProposalSummary[] = []) =>
-  known.some(({ reject_reason }) => reject_reason === `${OLDER_APPROVED}${id}`);
+  known.some(
+    ({ status, request_id, reject_reason }) =>
+      reject_reason === `${OLDER_APPROVED}${id}` ||
+      (status === "committed" &&
+        /^edit-\d+-\d+:kept:/.test(request_id) &&
+        request_id.slice(request_id.indexOf(KEPT_OLDER) + KEPT_OLDER.length) === id),
+  );
 
 /** How many suggestions a person can still approve. */
 export const countWaiting = (proposals: readonly ProposalSummary[], headRev: number): number =>

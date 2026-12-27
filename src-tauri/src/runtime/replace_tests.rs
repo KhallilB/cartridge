@@ -299,6 +299,41 @@ async fn a_suggestion_approved_with_edits_is_not_called_rejected() {
 }
 
 #[tokio::test]
+async fn a_newer_suggestion_dropped_for_an_older_one_is_not_called_rejected() {
+    let studio = Studio::open("replace-kept-older").await;
+    let old = studio.waiting("old", 0, 20).await;
+    let newer = studio.suggest("newer", 0, 25, Some(&old)).await;
+    let newer = newer.expect("newer")["id"].clone();
+    let reason = format!(
+        "The older suggestion was approved with edits instead: {}",
+        old.as_str().expect("old id")
+    );
+    let reject = json!({"project_id": "p1", "proposal_id": newer, "reason": reason});
+    studio.call("changes_reject", reject).await.expect("reject");
+
+    let direct = studio.suggest("after-newer", 0, 30, Some(&newer)).await;
+    let direct = direct.expect_err("newer closed");
+    assert_eq!(direct.code(), "PROPOSAL_CONSUMED");
+    assert!(
+        direct
+            .to_string()
+            .contains("the older suggestion was approved with edits"),
+        "{direct}"
+    );
+    assert!(!direct.to_string().contains("already rejected"), "{direct}");
+
+    let chained = studio.suggest("after-old", 0, 35, Some(&old)).await;
+    let chained = chained.expect_err("old chain closed");
+    assert_eq!(chained.code(), "PROPOSAL_CONSUMED");
+    assert!(
+        chained
+            .to_string()
+            .contains("the older suggestion was approved with edits"),
+        "{chained}"
+    );
+}
+
+#[tokio::test]
 async fn a_reason_that_leads_nowhere_is_a_plain_rejection() {
     let studio = Studio::open("replace-nowhere").await;
     for (id, reason) in [

@@ -247,6 +247,12 @@ import Testing
     #expect([counts.side.lowest, counts.side.highest] == [240, 2400])
   }
 
+  @Test mutating func aDryCountWithoutExtremaIsStillKept() {
+    counts.start()
+    counts.hear(dry: 1, lowest: .max, highest: -1)
+    #expect(counts.side.dry == 1 && counts.side.lowest == nil && counts.side.highest == nil)
+  }
+
   // MARK: The line
 
   @Test mutating func theLineSaysItAll() {

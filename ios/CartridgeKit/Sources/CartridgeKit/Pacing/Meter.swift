@@ -235,9 +235,9 @@
     }
 
     mutating func hear(dry: Int, lowest: Int, highest: Int) {
-      guard highest >= 0 else { return }
       side.dry += dry
-      (side.lowest, side.highest) = (min(side.lowest ?? lowest, lowest), max(side.highest ?? highest, highest))
+      if lowest < .max { side.lowest = min(side.lowest ?? lowest, lowest) }
+      if highest >= 0 { side.highest = max(side.highest ?? highest, highest) }
     }
 
     public mutating func compiled(_ name: String, _ seconds: Double) {

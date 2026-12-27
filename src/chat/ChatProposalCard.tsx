@@ -1,10 +1,17 @@
 import { Button } from "@kb.ui/react";
 import { type RefObject, useRef, useState } from "react";
 import { ProposalCard } from "../approvals/ProposalCard";
-import type { AdjustmentStore } from "../approvals/adjustments";
+import { type AdjustmentStore, useAdjustmentStore } from "../approvals/adjustments";
 import { isOutside, placesIn } from "../approvals/bytePlaces";
-import { firstPatchOffset, parseProposalPayload, patchesToShow } from "../approvals/model";
+import {
+  type RecordEdit,
+  firstPatchOffset,
+  parseProposalPayload,
+  patchesToShow,
+} from "../approvals/model";
+import { nameOf, peopleIn } from "../approvals/people";
 import { useSuggestionWords } from "../approvals/suggestionWords";
+import { useSuggestedRecords } from "../approvals/useSuggestedRecords";
 import { APPROVED_WITH_EDITS, stagedByPlayer } from "../approvals/versionActions";
 import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
@@ -40,13 +47,25 @@ export interface ChatProposalCardProps {
   readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
 }
 
+const NO_EDITS: readonly RecordEdit[] = [];
+
 /** A suggestion that was turned down or replaced. */
 function ClosedSuggestion(
   p: ChatProposalCardProps & { readonly line: RefObject<HTMLParagraphElement | null> },
 ) {
   const { client, projectId, proposal, schemas, line } = p;
   const { status, reject_reason } = proposal;
-  const { subject, words } = useSuggestionWords(client, projectId, proposal, schemas);
+  const { edits, words, ...one } = useSuggestionWords(client, projectId, proposal, schemas);
+  const { records } = useSuggestedRecords({
+    ...{ client, projectId, schemas, proposalId: proposal.id, rev: proposal.expected_revision },
+    adjustments: useAdjustmentStore(p.adjustments),
+    subject: undefined,
+    // One record is read by its name alone.
+    suggested: edits.length > 1 ? edits : NO_EDITS,
+    open: false,
+    asSuggested: true,
+  });
+  const subject = nameOf(peopleIn(records)) ?? one.subject;
   if (stagedByPlayer(proposal))
     return (
       <p ref={line} tabIndex={-1} className="crt-chat-aside">

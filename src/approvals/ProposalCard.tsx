@@ -34,7 +34,7 @@ import {
   patchesToShow,
   recordEditsIn,
 } from "./model";
-import { approveWords, inWords, peopleIn, personAt } from "./people";
+import { approveWords, nameOf, peopleIn, personAt } from "./people";
 import { usePointedCard } from "./pointedAt";
 import { ReviewedOnMap } from "./reviewedOnMap";
 import { SUBJECTS, severalRecords, summarize } from "./suggestionWords";
@@ -52,6 +52,8 @@ import "./approvals.css";
 
 export interface ProposalCardProps {
   readonly proposal: ProposalSummary;
+  /** Goes before the title. */
+  readonly lead?: ReactNode;
   readonly projectId: string;
   readonly headRev: number;
   /** How many bytes the game has. */
@@ -170,8 +172,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const inBytes = payload?.kind === "byte_patches" ? payload : null;
   const description = inBytes?.description ?? null;
   const people = peopleIn(records);
-  const own = records.length > 1 ? undefined : p.subject;
-  const named = people.length > 1 ? inWords(people) : (own ?? people[0]?.label);
+  const named = (records.length > 1 ? undefined : p.subject) ?? nameOf(people);
   const unnamed = payload ? SUBJECTS[payload.kind] : "this game";
   const subject = named ?? unnamed;
   const words = description?.whatChanges;
@@ -401,6 +402,7 @@ export function ProposalCard(p: ProposalCardProps) {
       data-just-saved={(saved && wasWaiting) || undefined}
     >
       <div className="crt-inspector-bar">
+        {p.lead}
         <h4 className="crt-proposal-title crt-voice-names">{words ? <bdi>{words}</bdi> : title}</h4>
         <Badge appearance="plain" preserveCase>
           {word}

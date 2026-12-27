@@ -18,6 +18,8 @@ export interface SuggestedPeopleProps extends Pick<PeopleSteps, "onStep"> {
   readonly at: SuggestedPerson | undefined;
 }
 
+const show = (name?: Element | null) => name?.scrollIntoView?.({ block: "nearest" });
+
 /** Everyone a suggestion changes, map by map, with a way from one to the next. */
 export function SuggestedPeople({ people, at, onStep }: SuggestedPeopleProps) {
   const maps = byMap(people);
@@ -27,8 +29,7 @@ export function SuggestedPeople({ people, at, onStep }: SuggestedPeopleProps) {
   const atKey = at?.key;
   // biome-ignore lint/correctness/useExhaustiveDependencies: whoever is chosen comes into view.
   useEffect(() => {
-    const chosen = list.current?.querySelector("[aria-pressed=true]");
-    chosen?.scrollIntoView?.({ block: "nearest" });
+    show(list.current?.querySelector("[aria-pressed=true]"));
   }, [atKey]);
   const step = (label: string, to: SuggestedPerson | undefined) => (
     <Button
@@ -56,8 +57,11 @@ export function SuggestedPeople({ people, at, onStep }: SuggestedPeopleProps) {
                 size="sm"
                 pressed={person.key === atKey}
                 onPressedChange={() => onStep(person)}
+                // A browser leaves one that is partly in view where it is.
+                onKeyUp={({ key, currentTarget }) => key === "Tab" && show(currentTarget)}
               >
                 {person.label}
+                {!person.isChanged && ", no change"}
               </ToggleButton>
             ))}
           </div>

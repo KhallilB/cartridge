@@ -13,6 +13,8 @@ export interface LostEdits {
   readonly suggestions: readonly string[];
   /** True when they go away. A new version only makes suggestions out of date. */
   readonly leaving: boolean;
+  /** Only half-typed text on the map goes. Values made there are kept. */
+  readonly typed?: boolean;
   /** Whether the changes on the map are on their way, so they may not be lost. */
   readonly saving?: boolean;
 }
@@ -59,6 +61,7 @@ interface Reason {
   readonly leaving: boolean;
   readonly counts: (part: Part) => boolean;
   readonly focusAfter?: FocusTarget | undefined;
+  readonly typed?: boolean;
   /** Whether `focusAfter` takes the focus also after a discard. */
   readonly fromMap?: boolean;
 }
@@ -97,7 +100,7 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
       pending.current = null;
     };
     const ask = (run: () => void, reason: Reason, late = false) => {
-      const { leaving, counts, focusAfter, fromMap = false } = reason;
+      const { leaving, counts, focusAfter, typed = false, fromMap = false } = reason;
       const adjusted = latestFind
         .current()
         .map(({ id, name }): Part => ({ id, name, place: null }));
@@ -132,7 +135,7 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
       );
       const record = lost.some((part) => part.name === undefined && !isOnMap(part));
       const suggestions = [...names.values()];
-      const loses = { record, map, suggestions, leaving, saving };
+      const loses = { record, map, suggestions, leaving, typed, saving };
       setHeld({ run: go, lost: loses, focusAfter, fromMap, by });
       setAsking(true);
       isAsking.current = true;
@@ -159,7 +162,7 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
         ask(run, { leaving: true, counts: isOnMap, focusAfter, fromMap: true }),
       onStep: (run, focusAfter) => {
         const counts = (part: Part) => isOnMap(part) && part.id === "typed";
-        ask(run, { leaving: true, counts, focusAfter, fromMap: true });
+        ask(run, { leaving: true, typed: true, counts, focusAfter, fromMap: true });
       },
       onStay: dropPending,
       onSaving: (saving) => {

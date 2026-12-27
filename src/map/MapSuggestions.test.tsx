@@ -404,6 +404,13 @@ describe("Pointing at a suggestion's card", () => {
     act(() => within(one).getByRole("textbox", { name: "Across" }).focus());
     await rest();
     expect(wide()).toEqual(["4,4"]);
+    // The keyboard is still there after the pointer went over another card.
+    fireEvent.pointerOver(within(two).getByRole("textbox", { name: "Across" }));
+    await rest();
+    expect(wide()).toEqual(["10,3"]);
+    fireEvent.pointerLeave(two.closest("article") as HTMLElement);
+    await rest();
+    expect(wide()).toEqual(["4,4"]);
 
     expect([isLit(one), isLit(two)]).toEqual([false, false]);
     point(10, 3);
@@ -416,17 +423,15 @@ describe("Pointing at a suggestion's card", () => {
   });
 
   it("widens the outline also from a card about one record, until that goes away", async () => {
-    const { suggest } = await start();
-    await suggest("lower:1", { x: 4 });
+    const { suggest, own } = await start();
+    const id = await suggest("lower:1", { x: 4 });
     await waitFor(() => expect(outlined().all).toEqual(["4,4"]));
-    fireEvent.pointerOver(screen.getByRole("textbox", { name: "Across" }));
+    fireEvent.pointerOver(await screen.findByRole("textbox", { name: "Across" }));
     await rest();
     expect(wide()).toEqual(["4,4"]);
-    // It is folded while it is reviewed, and tells of no pointer leaving it.
-    fireEvent.click(screen.getByRole("button", { name: "Show on map" }));
-    await screen.findByRole("region", { name: "Review" });
-    await rest();
-    expect([pointedAt.get("card"), wide()]).toEqual([[], []]);
+    // A card that goes away tells of no pointer leaving it.
+    await own("changes_reject", id);
+    await waitFor(() => expect(pointedAt.get("card")).toEqual([]));
   });
 
   it("lights the whole card for someone who is folded away in it", async () => {

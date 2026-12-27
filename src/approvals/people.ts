@@ -81,6 +81,10 @@ export function inWords(all: readonly SuggestedPerson[]): string {
   ].join(" and ");
 }
 
+/** What a suggestion is about: how many, or the name of the only one. */
+export const nameOf = (all: readonly SuggestedPerson[]): string | undefined =>
+  all.length > 1 ? inWords(all) : all[0]?.label;
+
 /** Says how many it covers once that is more than one person. */
 export function approveWords(all: readonly SuggestedPerson[], edited: boolean): string {
   const changed = all.filter(({ isChanged }) => isChanged);

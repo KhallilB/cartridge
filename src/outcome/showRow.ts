@@ -22,8 +22,11 @@ function coveredTo(row: HTMLElement): number {
 export function showRow(row: HTMLElement) {
   const pane = paneOf(row);
   if (!pane) return;
+  const foot = row.closest(".crt-proposal-card")?.querySelector(".crt-proposal-foot");
+  // Where there is little height only its buttons stay, and it has no box itself.
+  const isOpen = foot && getComputedStyle(foot).display === "contents";
   const footer =
-    row.closest(".crt-proposal-card")?.querySelector(".crt-proposal-foot") ??
+    (isOpen ? foot.querySelector(".crt-proposal-actions") : foot) ??
     row.closest("form")?.querySelector(".crt-inspector-foot");
   const edges = pane.getBoundingClientRect();
   const top = Math.max(edges.top, coveredTo(row));

@@ -9,6 +9,8 @@ import { readMapOnce } from "./useMapLook";
 
 /** Where each frame has its outlines, one list for each time a canvas was drawn. */
 let frames: string[][] = [];
+/** What was copied onto a canvas since this was emptied. */
+let copied: unknown[] = [];
 let density = 1;
 let turnDensity: (() => void)[] = [];
 
@@ -17,6 +19,7 @@ beforeEach(() => {
   let dash: number[] = [];
   const known: Record<string | symbol, unknown> = {
     clearRect: () => frames.push([]),
+    drawImage: (from: unknown) => copied.push(from),
     setLineDash: (next: number[]) => {
       dash = next;
     },
@@ -62,7 +65,10 @@ async function start(
     const { records } = (await studio.client.invokeCommand("change_preview", asked)) as {
       records: PreviewRecord[];
     };
-    return records.map((record) => ({ ...record, edits: edits[0]?.fields ?? {} })) as never;
+    return records.map((record) => ({
+      ...record,
+      edits: edits[0]?.fields ?? {},
+    })) as PreviewRecord[];
   };
   const still = (records: readonly PreviewRecord[], more: object = {}) => (
     <MapStill
@@ -88,7 +94,7 @@ describe("A still picture of a map", () => {
     await waitFor(() => expect(frames.at(-1)?.length).toBeGreaterThan(0));
     const [first, before] = [frames.at(-1), frames.length];
     // The card is drawn again for many reasons that change nothing here.
-    rerender(still([...(records as PreviewRecord[])], { onOpen: undefined }));
+    rerender(still([...records], { onOpen: undefined }));
     await rest();
     expect(frames.length).toBe(before);
     rerender(still(await moved(9), { onOpen: undefined }));
@@ -101,18 +107,23 @@ describe("A still picture of a map", () => {
   });
 
   it("stays drawn once it can't be opened any more", async () => {
-    const { still, moved } = await start();
+    const { client, still, moved, reads } = await start();
     const records = await moved(4);
     const { container, rerender } = render(still(records));
     await waitFor(() => expect(frames.at(-1)?.length).toBeGreaterThan(0));
-    const before = frames.at(-1);
-    // The same records and the same map, as after an approval, but another element.
+    const old = container.querySelector("canvas");
+    // Its map is gone from memory, and may be slow to read or can't be read any more.
+    for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) readMapOnce(client, FAKE_PROJECT_ID, `m${i}`, 0);
+    await rest();
+    const asked = reads.length;
+    copied = [];
     rerender(still(records, { onOpen: undefined }));
     expect(screen.queryByRole("button")).toBeNull();
+    const now = container.querySelector("canvas");
+    expect(now).not.toBe(old);
+    expect([now?.width, now?.height, copied]).toEqual([160, 96, [old]]);
     await rest();
-    const { contexts } = vi.mocked(HTMLCanvasElement.prototype.getContext).mock;
-    expect(contexts.at(-1)).toBe(container.querySelector("canvas"));
-    expect(frames.at(-1)).toEqual(before);
+    expect(reads).toHaveLength(asked);
   });
 
   it("isn't drawn again for pictures it already has", async () => {
@@ -147,6 +158,19 @@ describe("A still picture of a map", () => {
     await read(2);
     expect(reads).toHaveLength(20);
     await rest();
+  });
+
+  it("isn't drawn again when only someone on another map changes", async () => {
+    const { still, moved } = await start();
+    const [moss, hold] = [await moved(4), await moved(4, "hold:1")];
+    const { rerender } = render(still([...moss, ...hold]));
+    await waitFor(() => expect(frames.at(-1)?.length).toBeGreaterThan(0));
+    await rest();
+    const drawn = frames.length;
+    // A preview answers with everyone anew.
+    rerender(still([...(await moved(4)), ...(await moved(2, "hold:1"))]));
+    await rest();
+    expect(frames).toHaveLength(drawn);
   });
 
   it("doesn't hold on to the map, and reads it again when that is needed", async () => {

@@ -798,7 +798,12 @@ export function MapViewer({
                         store.dispatch({ type: "reviewPerson", person: key, mapId: to });
                       const from = document.activeElement as HTMLElement | null;
                       if (to === mapId) go();
-                      else edits.onStep(go, { current: from });
+                      else
+                        edits.onStep(go, {
+                          get current() {
+                            return from?.isConnected ? from : afterQuestion.current;
+                          },
+                        });
                     },
                   }}
                   onClose={(why) => {

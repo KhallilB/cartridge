@@ -845,6 +845,9 @@ describe("A review of several people", () => {
       brought.length = 0;
       await choose("Next");
       expect(brought).toEqual([KEEPER]);
+      // Tab reaches those that aren't chosen too.
+      fireEvent.keyUp(who().getByRole("button", { name: HOLD }), { key: "Tab" });
+      expect(brought).toEqual([KEEPER, HOLD]);
     } finally {
       Reflect.deleteProperty(Element.prototype, "scrollIntoView");
     }
@@ -884,6 +887,7 @@ describe("A review of several people", () => {
       act(() => next.focus());
       await choose("Next");
       const dialog = await screen.findByRole("dialog", { name: "Discard unsaved edits?" });
+      expect(within(dialog).getByText(/^What you were typing isn't a value yet/)).toBeTruthy();
       fireEvent.click(within(dialog).getByRole("button", { name: answer }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await waitFor(() => expect(document.activeElement).toBe(next));
@@ -898,6 +902,43 @@ describe("A review of several people", () => {
     pressEscape();
     await isOn("Lower Stair");
     expect([(await box("Across")).value, (await box("Badge")).value]).toEqual(["7", was]);
+  });
+
+  it("keeps the focus when the suggestion is settled while it asks", async () => {
+    const studio = await start();
+    const id = await suggestAll(studio);
+    fireEvent.click(mark("MOSS WARDEN"));
+    const own = await screen.findByRole("form", { name: "Changes to MOSS WARDEN" });
+    type(await within(own).findByRole("textbox", { name: "Badge" }), "0");
+    await open();
+    act(() => who().getByRole("button", { name: HOLD }).focus());
+    await choose(HOLD);
+    const dialog = await screen.findByRole("dialog", { name: "Discard unsaved edits?" });
+    await studio.settle("reject", id);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Discard edits" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await rest();
+    expect([review(), onPage()]).toEqual([null, false]);
+  });
+
+  it("says who in the list no longer changes", async () => {
+    await suggestAll(await start(), THREE.slice(0, 3));
+    await open();
+    type(await across(), "2");
+    await approve("Approve 2 people with edits");
+    const names = () =>
+      who()
+        .getAllByRole("button", { name: /^People/ })
+        .map((each) => each.textContent);
+    expect(names()).toEqual([`${MOSS}, no change`, KEEPER, HOLD]);
+  });
+
+  it("calls a closed suggestion what its card called it", async () => {
+    const studio = await start();
+    const id = await suggestAll(studio);
+    await chat().findByRole("article", { name: "Suggestion for 3 people" });
+    await studio.settle("reject", id);
+    expect(await chat().findByText("Suggestion for 3 people rejected")).toBeTruthy();
   });
 
   it("shows whoever was picked when their suggestion is opened from there", async () => {

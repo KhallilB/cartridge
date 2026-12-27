@@ -105,24 +105,27 @@ export function MapStill({ source, map, records, label, onOpen }: MapStillProps)
   useLayoutEffect(() => {
     latest.current = paint;
   });
-  /** What it was last drawn for, as each render of the card has a new list of the same records. */
-  const drawn = useRef<readonly unknown[]>([]);
   const draw = useCallback(() => {
-    if (drawn.current.length === 0) return;
     const { art } = readMapOnce(client, projectId, map.id, rev);
     // One that can't be read again leaves what was drawn.
     art.then((image) => latest.current(image)).catch(() => {});
   }, [client, projectId, map.id, rev]);
+  /** As text, since each answer has everyone anew, also those who are the same or elsewhere. */
+  const what = JSON.stringify(suggested);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: it is drawn again for what it shows.
   useLayoutEffect(() => {
-    if (!look) return;
-    // Its button goes away once it can't be opened, and another canvas starts empty.
-    const next = [canvas.current, look, ...records];
-    if (next.length === drawn.current.length && next.every((each, i) => each === drawn.current[i]))
-      return;
-    drawn.current = next;
-    draw();
+    if (look) draw();
+  }, [look, what, draw]);
+  useEffect(() => (look ? watchDensity(draw) : undefined), [look, draw]);
+  const last = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    const [now, old] = [canvas.current, last.current];
+    last.current = now;
+    if (!now || !old || now === old) return;
+    // Its button went away, and another canvas starts empty.
+    [now.width, now.height] = [old.width, old.height];
+    now.getContext("2d")?.drawImage(old, 0, 0);
   });
-  useEffect(() => watchDensity(draw), [draw]);
 
   if (shown === "failed") return null;
   const text = `${map.name}. ${label}`.trim();

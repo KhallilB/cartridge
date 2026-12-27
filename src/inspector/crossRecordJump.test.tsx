@@ -759,4 +759,38 @@ describe("Cross-record jump with return stack", () => {
     expect(onLeaveCurrent).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: /Back to Node 0/ })).toBeTruthy();
   });
+
+  it("preserves edits to preview-created fields whose enable_action is also restored", () => {
+    const record = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        has_gear: { kind: "bool" as const, value: false },
+      },
+    };
+    let stashed = createDraft(record);
+    stashed = updateDraftField(stashed, "has_gear", { kind: "bool", value: true });
+    stashed = updateDraftField(stashed, "gear", { kind: "u16", value: 42 });
+
+    const availability = {
+      gear: {
+        state: "can_be_stored" as const,
+        reason: "Not stored yet.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Makes room for gear.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+    };
+    const rebased = rebaseRestoredDraft(
+      record,
+      { token: 1, schema_id: "squads", entity_id: "0", rev: 1, draft: stashed },
+      availability,
+    );
+    expect(rebased.values.has_gear).toEqual({ kind: "bool", value: true });
+    expect(rebased.values.gear).toEqual({ kind: "u16", value: 42 });
+    expect([...rebased.dirtyFields].sort()).toEqual(["gear", "has_gear"]);
+  });
 });

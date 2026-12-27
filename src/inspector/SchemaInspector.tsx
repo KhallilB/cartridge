@@ -152,7 +152,11 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     const entityChanged = prevKey !== idKey;
     setPrevKey(idKey);
     if (tokenChanged) setRestoredToken(activeRestored.token);
-    setDraft(tokenChanged ? rebaseRestoredDraft(p.record, activeRestored) : createDraft(p.record));
+    setDraft(
+      tokenChanged
+        ? rebaseRestoredDraft(p.record, activeRestored, p.availability)
+        : createDraft(p.record),
+    );
     setRawErrs({});
     setDiscardEpoch((n) => n + 1);
     setSaveState({ kind: "idle" });

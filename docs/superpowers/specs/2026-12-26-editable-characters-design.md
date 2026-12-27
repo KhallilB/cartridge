@@ -14,17 +14,17 @@ The SDK, runtime, agent tools, and screens know only generic concepts: **a recor
 | --- | --- | --- | --- |
 | **Stored here** (`stored`) | Stored on this record and editable now. | Normal row on matte stone; fills with lead colour when edited or clear glass when suggested. | Value in `record.fields`; absent from `availability` (or `state: "stored"`). |
 | **Can be stored** (`can_be_stored`) | Supported by the game, but this record's current layout has no room yet. | Muted row on matte stone with plain `reason`; in PR 5, offers an action button and previews what else changes before saving. Never clear glass. | `availability[field] = { state: "can_be_stored", reason, enable_action? }`. |
-| **Not stored** (`not_stored`) | Read-only or worked out; cannot be stored directly in this record's binary format. | Quiet `sealed` / stone block showing the worked-out value, plain `reason`, and links to what decides it (or a plain statement if nothing in the ROM can change it). | `availability[field] = { state: "not_stored", reason }` and/or entry in `derived`. |
+| **Not stored** (`not_stored`) | Read-only or worked out; cannot be stored directly in this record's binary format. | Quiet recessed matte-stone block showing the worked-out value, plain `reason`, and links to what decides it (or a plain statement if nothing in the ROM can change it). Never resin sentences, never clear glass. | `availability[field] = { state: "not_stored", reason }` and/or entry in `derived`. |
 
 **Hard boundary:** Game-specific words, binary layouts, and formulas appear **only** in `src-tauri/profiles/*.toml` and `src-tauri/src/adapters/`. Never in `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/mcp/`, or `src/`.
 
-**Backward compatibility:** Existing field names (`party_0_lvl`, `party_0_species`, etc.) stay identical. Proposals already saved in SQLite remain readable, previewable against their `expected_revision`, and committable — including after a layout change.
+**Backward compatibility:** Existing field names (`party_0_lvl`, `party_0_species`, etc.) stay identical and remain directly editable and committable on post-layout-change revisions. Proposals already saved in SQLite remain readable and previewable against their `expected_revision`; under optimistic concurrency (`writer.rs`), a pending proposal created at rev-0 becomes `stale` once a layout change commits as rev-1 (and stays committable if rewound to rev-0).
 
 ---
 
 ## Exact Rust SDK & Runtime Contract
 
-All additions are additive and use `#[serde(default)]` / `skip_serializing_if` so existing adapters (`lamps`, `boats`, `guild`, `harbour`, `market`) and older persisted payloads keep working without change.
+All additions use `#[serde(default)]` / `skip_serializing_if` to preserve **JSON wire and persisted-SQLite compatibility** for older payloads and adapters. Because Rust struct literals (`EntitySchema`, `FieldDisplay`, `NameEntry`, `OutcomePiece`, `RecordView`) are exhaustive, E1–E3 update existing test adapters in `src-tauri/tests/made_up/*.rs` (or add concise default/builder helpers) alongside the struct extensions.
 
 ### `src-tauri/src/sdk/schema.rs`
 
@@ -46,7 +46,7 @@ pub struct EntitySchema {
 /// Declares a repeating list of members owned by a record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberSchema {
-    /// Section heading (e.g., "Party", "Crew").
+    /// Section heading (e.g., "Squad", "Crew").
     pub label: String,
     /// Singular label for one member (e.g., "Member", "Crew member").
     pub item_label: String,
@@ -55,10 +55,17 @@ pub struct MemberSchema {
     /// Field name holding the member count, when stored explicitly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count_field: Option<String>,
+    /// Field name (`List<U8>` of 0-based source slot indices) for atomic add/remove/reorder (PR 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_field: Option<String>,
+    /// Sentinel value inside `order_field` meaning "insert a default-initialized new member" (default 255).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_slot_sentinel: Option<u8>,
     /// Ordered sub-group headings shown inside an expanded member.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
-    /// PR 5 member mutation capabilities (false in PR 4).
+    /// Static profile capabilities for member mutation (PR 5; false in PR 4).
+    /// Dynamic ROM/record capacity is reported via `RecordView.limits` and `availability`.
     #[serde(default)]
     pub can_add: bool,
     #[serde(default)]
@@ -155,8 +162,9 @@ pub enum FieldType {
 }
 
 /// Wire value for `FieldType::ScaledInt`. On read, `raw` is always present and `display` is `None`
-/// if `raw > raw_max`. On write, callers send `display` (or explicit `raw`).
+/// if `raw > raw_max`. On write, callers send `display` (or explicit `raw`); `{}` is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScaledIntValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<u32>,
@@ -280,11 +288,15 @@ pub struct RecordView {
 }
 ```
 
-### Runtime Command Additions (`src-tauri/src/runtime/entities.rs`)
+### `src-tauri/src/sdk/game.rs` & Runtime Command Additions (`src-tauri/src/runtime/entities.rs`)
 
-- **`EntityGetResponse`** gains `#[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub availability: BTreeMap<String, FieldAvailability>` and `#[serde(default, skip_serializing_if = "Vec::is_empty")] pub derived: Vec<DerivedValue>` directly from `view_entity`.
-- **`entity_names`** (`EntityNamesParams`) gains optional `query: Option<String>` (case-insensitive substring match against `name` and `detail`), `offset: Option<usize>`, and `limit: Option<usize>`. When all three are omitted, the full list is returned unchanged (preserving existing UI callers). `EntityNamesResponse` gains additive pagination metadata (`total`, `offset`, `limit`, `truncated`, `next_offset`).
-- **`change_preview`** already returns `before: RecordView` and `after: Option<RecordView>`, so both `availability` and `derived` flow automatically for Now and After!
+- **`GameAdapter` base-aware views (PR 5):** Add default-delegating `view_entity_with_base(&self, rom, schema_id, id, base: Option<BaseProvenance<'_>>)` and `view_entities_with_base(...)` (defaulting to `self.view_entity` / `self.view_entities`, matching `match_rom_with_base` and `stage_edit_with_base`). `runtime/preview.rs` and `runtime/entities.rs` pass `Some(game.base())` so `Gen3Adapter` can verify rev-0 free-space emptiness when computing dynamic `limits` and `EnableStorageAction` (and `stage_edit_with_base` still re-verifies authoritatively).
+- **`EntityGetResponse`** gains `#[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub availability: BTreeMap<String, FieldAvailability>` and `#[serde(default, skip_serializing_if = "Vec::is_empty")] pub derived: Vec<DerivedValue>` directly from `view_entity_with_base`.
+- **`entity_names`** (`EntityNamesParams`) gains optional `query: Option<String>` (case-insensitive substring match against `name` and `detail`), `offset: Option<usize>`, and `limit: Option<usize>`:
+  - `DEFAULT_ENTITY_NAMES_LIMIT = 50`, `MAX_ENTITY_NAMES_LIMIT = 200` (applied whenever `query` or `offset` is sent without `limit`, or when `limit` is provided; `limit == 0` or `limit > 200` returns `INVALID_PARAMS`).
+  - When all three (`query`, `offset`, `limit`) are omitted, returns the full list (within `MAX_ENTITY_BATCH_RESPONSE_BYTES`) with `offset = 0`, `limit = names.len()`, `total = names.len()`, `truncated = false`, `next_offset = None` (preserving existing UI `useNames.ts`).
+  - Command description must obey `src-tauri/tests/runtime_contracts.rs` plain-language rules (no `"metadata"`, `"offset"`, `"paginated"`, `"pagination"`, `"field"`, `"fields"`, `"schema"`, `"entity"`, `"entities"`; end with `.`), e.g.: `"List or search the names behind a value's numbers."`
+- **`change_preview`** already returns `before: RecordView` and `after: Option<RecordView>`, so both `availability` and `derived` flow automatically for Now and After.
 
 ---
 
@@ -354,6 +366,8 @@ export interface MemberSchema {
   readonly min_count: number;
   readonly max_count: number;
   readonly count_field?: string | null;
+  readonly order_field?: string | null;
+  readonly new_slot_sentinel?: number | null;
   readonly groups?: readonly string[];
   readonly can_add?: boolean;
   readonly can_remove?: boolean;
@@ -369,9 +383,17 @@ export interface EntitySchema {
 }
 ```
 
-### `src/inspector/model.ts` & `src/outcome/model.ts`
+### `src/inspector/model.ts` & `src/outcome/model.ts` (Zero Circular Imports)
+
+Define `ScaledIntValue`, `FieldValue`, `EnableStorageAction`, `FieldAvailability`, `DerivedListItem`, `ValueOrigin`, `DerivedValue`, and `RecordDetail` cleanly so `src/inspector/model.ts` owns `RecordDetail` (as it does today) and `src/outcome/model.ts` imports/re-exports from it without cycles (moving `RecordRef` into `src/ipc/types.ts` or `src/inspector/model.ts`).
 
 ```ts
+// src/ipc/types.ts (shared primitive ref — avoids inspector <-> outcome cycle)
+export interface RecordRef {
+  readonly schema_id: string;
+  readonly id: string;
+}
+
 // src/inspector/model.ts
 export interface ScaledIntValue {
   readonly display?: number | null;
@@ -386,13 +408,6 @@ export type FieldValue =
   | { readonly kind: "scaled_int"; readonly value: ScaledIntValue }
   | { readonly kind: "bitset"; readonly value: number }
   | { readonly kind: "list"; readonly value: readonly FieldValue[] };
-
-// src/outcome/model.ts
-export interface NameEntry {
-  readonly value: number;
-  readonly name: string;
-  readonly detail?: string | null;
-}
 
 export interface EnableStorageAction {
   readonly label: string;
@@ -441,21 +456,46 @@ export interface RecordDetail {
   readonly availability?: Readonly<Record<string, FieldAvailability>>;
   readonly derived?: readonly DerivedValue[];
 }
+
+// src/outcome/model.ts (re-exports the above + extends NameEntry & OutcomePiece)
+export interface NameEntry {
+  readonly value: number;
+  readonly name: string;
+  readonly detail?: string | null;
+}
+
+export interface OutcomePiece {
+  readonly picture: OutcomePicture | null;
+  readonly title: OutcomePart;
+  readonly details: readonly OutcomePart[];
+  readonly summary?: string | null;
+}
 ```
 
-*(Note: `DerivedValue.label` is `string`; TypeScript parsers in `src/inspector/model.ts` and `src/outcome/model.ts` narrow every field strictly at the boundary with zero `as` casts, treating missing `availability` / `derived` / `detail` / `members` as empty for backward compatibility.)*
+### Required Frontend & Runtime Wire Touchpoints (S1 & E2)
+Every file below must be updated alongside the types above so new kinds and unavailable fields are never rejected or filtered out:
+- **`src/ipc/contracts.ts`:** Extend `parseFieldType` (`i32`, `scaled_int`, `bitset`, `list` — rejecting nested `list` inside `list`, max depth 1), `parseDisplay` (`member_group`, `link_schema`), and `parseSchema` (`members`).
+- **`src/inspector/model.ts`:** Add `i32` to `NUMBER_RANGE`; extend `parseWireField` (reject nested `list` and empty `scaled_int` `{}`), `fieldValuesEqual` (`scaled_int` display-only no-op equivalence, `bitset`, `list`), `validateFieldValue`/`validateDraft`, and `parseRecordDetail` (`availability`, `derived`).
+- **`src/approvals/model.ts`:** Extend `formatFieldValue` for `scaled_int`, `bitset`, and `list`.
+- **`src/inspector/readRecords.ts`, `SelectedRecord.tsx`, `SchemaInspector.tsx`, `src/outcome/ValueRows.tsx`:** Forward `availability` and `derived` through `SelectedRecord` -> `SchemaInspector` -> `RecordChange` -> `ValueRows`; include fields present in `availability` (not only `draft.baseline` / `p.values`) in `activeFields` and `present` so `CanBeStored` and `NotStored` fields render instead of being dropped.
+- **`src/outcome/model.ts`, `src-tauri/src/adapters/gen3/outcome.rs`, `src-tauri/src/runtime/names.rs`:** Parse `OutcomePiece.summary` and `NameEntry.detail`; handle `I32` and named `List` fields in `FieldNames::of`, `RecordNames::tell_apart`, and `namesFor` (in `RecordView.names`, a named `List` field joins resolved/disambiguated item names with `", "`, while UI pickers and agents look up individual choice IDs via `useNames` / `entity_names`).
 
 ---
 
 ## Key Invariants & Math
 
-### 1. Scaled Integer Math (`ScaledInt`)
+### 1. Scaled Integer Math & Wire Validation (`ScaledInt`)
 Given `raw_max` and `display_max` (`0 < display_max <= raw_max`, e.g., `raw_max = 255`, `display_max = 31`):
 - **Read (`raw_to_display`):** If `raw <= raw_max`, `display = Some(((u64::from(raw) * u64::from(display_max)) / u64::from(raw_max)) as u32)`. If `raw > raw_max`, `display = None` — show the raw integer as-is and never guess or clamp!
 - **Write (`display_to_raw`):** Smallest `raw` whose floor-scaled display equals `d`:
   `raw = ((u64::from(d) * u64::from(raw_max)) + u64::from(display_max) - 1) / u64::from(display_max)` (i.e., `ceil(d * raw_max / display_max)`).
   Check for `255 / 31`: `0 -> 0`, `1 -> 9`, `15 -> 124`, `31 -> 255`, and `(raw * 31) / 255 == d` for all `d` in `0..=31`.
-- **No-churn invariant:** If a caller sends `ScaledIntValue { display: Some(d), raw: None }` and `raw_to_display(current_raw) == Some(d)`, `stage_edit` keeps `current_raw` untouched (never rewrites e.g. `100` to `99`). If both `display` and `raw` are supplied and disagree, refuse with `ConstraintViolation`.
+- **Strict wire rules (enforced in UI, `edit_reasons`, and `stage_edit`):**
+  - `ScaledIntValue` uses `#[serde(deny_unknown_fields)]`; `{ display: None, raw: None }` (`{}`) is strictly refused.
+  - `display: Some(d)` must satisfy `d <= display_max`.
+  - `raw: Some(r)` must satisfy `r <= raw_max` for any **new** write (an existing untouched ROM value with `raw > raw_max` is never an error, and member reorder copies its raw bytes verbatim via `order_field`, but callers cannot write a brand-new `raw > raw_max`).
+  - When **both** `display: Some(d)` and `raw: Some(r)` are provided: they agree iff `r <= raw_max && raw_to_display(r) == Some(d)` (allowing any `raw` in that display bucket, such as `{ display: 12, raw: 100 }` echoed back from `entity_get`). If they disagree, refuse with an instructive hint telling the caller to omit `raw`, e.g. `{"kind":"scaled_int","value":{"display":31}}`.
+  - **No-churn & `edit_reasons` equivalence:** `scaled_values_equivalent` treats `{ display: Some(d), raw: None }` as equal to a held `{ display: Some(d), raw: Some(current_raw) }` in `read_values`, `check_limits_after`, `stage_edit`, and `fieldValuesEqual` — so `100` is never rewritten to `99` and `edit_reasons` treats it as a clean no-op. `what_to_send` always emits `{"kind":"scaled_int","value":{"display":15}}`.
 
 ### 2. Shared-Byte & Shared-Word Patch Merging
 - `bits = [first_bit, width]` supports `length` 1 (`u8`), 2 (`u16`), or 4 (`u32`), and `kind = "bool"` when `width == 1`.
@@ -463,6 +503,7 @@ Given `raw_max` and `display_max` (`0 < display_max <= raw_max`, e.g., `raw_max 
 - `Bitset` preserves undeclared/reserved bits unless explicitly masked in profile validation; `min_selected` / `max_selected` counts only declared bits.
 
 ### 3. Ordered Lists (`List`)
+- **Nesting depth cap = 1:** `FieldType::List` forbids `FieldType::List` as `item_type` (rejected at profile load, `contracts.ts`, and `edit_reasons.rs`), and `FieldValue::List` rejects nested `FieldValue::List` elements in `parseWireField` and `edit_reasons.rs` (prevents recursive JSON DoS).
 - Fixed-size storage writes `items` sequentially and fills unused trailing slots with `empty_value` (e.g., `0u16`), emitting one contiguous `BytePatch`.
 - On read, trailing `empty_value` entries are stripped, **but interior empty entries are preserved** so a pre-existing gap in a ROM is never silently hidden.
 - On write, `gapless = true` refuses any `empty_value` before a non-empty entry; `min_len` refuses fewer than `min_len` entries (e.g., 0 entries on a 1..=4 list); `item_constraints` refuses out-of-range/unknown IDs.
@@ -610,31 +651,43 @@ Top-level record fields also gain:
 
 ## PR 5: Making Room, Safe Repointing & Evolved Guard Rule
 
-### 1. In-Place Layout Upgrades vs. Free-Space Repointing
-- **In-place upgrade (when NOT shared with another record):**
+### 1. Wire Contract for Layout Upgrades & Atomic Member Add/Remove/Reorder
+- **Layout upgrades (`EnableStorageAction`):** Raw `party_flags` stays `readonly = true, technical = true`. In PR 5, the profile declares explicit monotonic `Bool` upgrade fields (e.g., `party_has_moves`, `party_has_items`, with `readonly = false, technical = true`). Setting `false -> true` is accepted by `read_values`, `buildChangedFields`, and `stage_edit_with_base` (and triggers in-place upgrade or free-space repoint + default fills); downgrading `true -> false` is refused (`"Can't turn off a stored layout; use Undo instead"`). `EnableStorageAction` sets `{ field: "party_has_moves", value: FieldValue::Bool(true) }` (or `"party_has_items"`), flowing through normal `change_preview` -> `entity_propose` -> `proposal_commit`.
+- **Atomic member add, remove-middle, and reorder (`order_field`):** When `[tables.<id>.members]` enables member mutation, it declares `order_field` (e.g., `party_order: FieldType::List<U8>`) with `new_slot_sentinel = 255`:
+  - Reads as `[0, 1, ..., size - 1]` (current 0-based source slot indices).
+  - **Reorder:** sending `[2, 1, 0]` copies the **raw entry bytes** of original slot 2 -> 0, 1 -> 1, 0 -> 2, preserving out-of-scale raw IVs (`raw > 255`) and untouched padding bytes verbatim.
+  - **Remove middle:** sending `[0, 2]` copies raw bytes of slots 0 and 2 and decrements `size_field` to `2` atomically.
+  - **Add:** sending `[0, 1, 2, 255]` appends a default-initialized new member (and any `party_3_*` edits in the same `StagedEdit` apply on top of the initialized slot).
+  - `stage_edit_with_base` validates `min_count <= len <= max_count`, unique existing indices `< orig_size` (with `255` allowed for new slots), refuses conflicting `order_field` + `size_field` in the same edit, and keeps direct `size_field` shrinking backward-compatible.
+- **Batch allocation & base provenance:** `Gen3Adapter::stage_each_with_base` creates **one** `AllocationSession` seeded with `(base.rom, rom, &self.profile.free_space)` and threads it across all edits in the batch (failing closed when `base` is `None` and repointing is needed), so two records repointing in one `entity_batch_propose` / `change_preview` never allocate overlapping spans.
+- **Static vs. dynamic capacity:** `MemberSchema::{can_add, can_remove, can_reorder}` reflects static profile support (`[[free_space]]` declared). Dynamic per-record/per-ROM room (e.g. when `[[free_space]]` fills up) is reported via `RecordView.limits[count_field]` and `availability[field].enable_action` computed by `view_entity_with_base`.
+
+### 2. In-Place Layout Upgrades vs. Free-Space Repointing
+- **In-place upgrade (ONLY when `orig.ptr` is NOT shared with another record):**
   - Turning on held items on an 8-byte layout (`flags 0 -> 2`) writes `0u16` into offset `6` (previously unused padding) for every member and flips `flags` bit 1. Total size is unchanged (`8 * size`).
   - Turning on held items on a 16-byte custom-moves layout (`flags 1 -> 3`) shifts each member's 4 moves from offset `6..14` to `8..16`, writes `0u16` at offset `6..8`, and flips `flags` bit 1. Total size is unchanged (`16 * size`).
-- **Repointing into `[free_space]` (needed when stride grows `8 -> 16`, count grows, OR the rev-0 pointer is shared with another record):**
+- **Repointing into `[[free_space]]` (needed when stride grows `8 -> 16`, count grows, OR the rev-0 pointer is shared with another record):**
   - Uses `FreeSpaceAllocator` / `AllocationSession` from `CRT-052` (`src-tauri/src/adapters/gba_platform.rs`).
   - Scans only profile-declared `[[free_space]]` ranges with 4-byte alignment and `guard_bytes` (default 16) margin.
   - Verifies every allocated byte (and guard margin) equals `fill_byte` in **both** rev-0 (`base.rom`) **and** the current `rom`.
   - Never overlaps any other allocated table or another allocation in the same batch proposal.
   - Turning on custom moves fills untouched members with their derived default level-up moves; turning on held items fills untouched members with `0` (none).
-  - **Shared pointers:** If two records share `orig.ptr`, moving or upgrading gives **only the edited record** a new copy in `[free_space]`. The other record keeps `orig.ptr` untouched, and `notes` warns the user before saving.
-  - **Missing or full `[free_space]`:** Fields requiring free space remain in `FieldAvailability::CanBeStored { reason, enable_action: None }`; nothing else breaks or downgrades.
-- **Atomic member add, remove, and reorder:** Staged as a single record edit (one preview, one commit, one undo step). Reordering swaps/moves whole member entries; removing compacts entries and decrements `size_field`; adding repoints if `new_size * stride > current_capacity` and initializes the new member from defaults.
+  - **Shared pointers:** If two records share `orig.ptr`, any layout upgrade or resize copies **only the edited record** into `[[free_space]]`. The peer keeps `orig.ptr` untouched, and `notes` warns the user before saving.
+  - **Missing or full `[[free_space]]`:** Fields requiring free space remain in `FieldAvailability::CanBeStored { reason, enable_action: None }`; nothing else breaks or downgrades.
 
-### 2. Provenance Guard Evolution (`verify_table_integrity` & `src-tauri/AGENTS.md`)
-Today `verify_table_integrity` rejects any record whose `ptr != orig.ptr || flags != orig.flags || size > orig.size`. In PR 5, the rule becomes:
+### 3. Provenance Guard Evolution (`verify_table_integrity` & `src-tauri/AGENTS.md`)
+Today `verify_table_integrity` rejects any record whose `ptr != orig.ptr || flags != orig.flags || size > orig.size`. In PR 5, `verify_rom_bytes` passes **one shared cross-table free-space span ledger** across all repointable tables (member tables + PR 6 learnsets):
 1. `current.flags` must match a declared layout variant (`flags & !valid_flags_mask == 0`).
-2. `current.size <= max_count` (and `size == 0` requires `ptr == 0` only when `orig.size == 0`).
-3. **If `current.ptr == orig.ptr`:** `current.size * current.stride <= orig.size * orig.stride`.
-4. **If `current.ptr != orig.ptr`:**
-   - `current.offset` is 4-byte aligned;
-   - `[current.offset .. current.offset + current.size * current.stride]` lies wholly inside one declared `[[free_space]]` range;
+2. **Count bounds:** If `orig.size == 0`, require `current.size == 0 && current.ptr == 0`; if `orig.size > 0`, require `min_count <= current.size <= max_count` (`size == 0` is strictly refused).
+3. **If `current.ptr == orig.ptr` (in-place):**
+   - Require `current.total_bytes <= orig.total_bytes` (including terminator bytes for sentinel-terminated tables); AND
+   - If another record shares `orig.ptr` and still has `current.ptr == orig.ptr`, require `current.flags == orig.flags` (shared pointers can never diverge in layout in place).
+4. **If `current.ptr != orig.ptr` (repointed):**
+   - `current.offset` is 4-byte aligned (or layout alignment);
+   - `[current.offset .. current.offset + current.total_bytes]` (including terminator bytes for sentinel-terminated tables) lies wholly inside one declared `[[free_space]]` range;
    - Every byte in that span equals `fill_byte` in `base.rom` (rev-0);
-   - Across all records in all repointable tables, no two free-space allocations overlap.
-5. Pointing outside `[free_space]` (including pointing at another record's rev-0 table) remains **strictly refused** (`DowngradedToLayer1`).
+   - Span does not overlap any existing entry in the shared cross-table free-space ledger (and is inserted into the ledger).
+5. **Load-time profile check:** `validate_profile` rejects any `[[free_space]]` range that is empty, out of bounds, overlaps another `[[free_space]]` range, overlaps `[signatures]`, or overlaps any fixed table span. Pointing outside `[[free_space]]` (including at another record's rev-0 table) remains **strictly refused** (`DowngradedToLayer1`).
 
 Undo, checkpoints, BPS patch export, and opening older revisions all keep working because every revision is checked against the same immutable rev-0 `BaseProvenance`.
 
@@ -643,11 +696,15 @@ Undo, checkpoints, BPS patch export, and opening older revisions all keep workin
 ## PR 6: Supporting Tables & Bidirectional Links
 
 All new tables use per-table shape checks: if a table's check fails on a modified ROM, only that table is disabled and all other tables keep working.
-1. **Facility preset sets:** species, 4-entry move list (`gapless`, `min_len = 1`), held item, nature, and 6-bit EV spread `Bitset` (`min_selected = 1`). Derived EV breakdown shows `total / popcount` per selected stat (verified for 1, 2, and 6 selected stats; 0 selected stats refused at all 3 layers).
+1. **Facility preset sets:** species, 4-entry move list (`gapless`, `min_len = 1`), held item, nature, and 6-bit EV spread `Bitset` (`min_selected = 1`). Derived EV breakdown uses the exact vanilla Gen 3 formula `(u8)(510 / popcount)` (low-byte truncation with no cap: `1 -> 254`, `2 -> 255`, `3 -> 170`, `4 -> 127`, `5 -> 102`, `6 -> 85`; 0 selected stats refused at all 3 layers; confirmed by the `#[ignore]`d `CARTRIDGE_EMERALD_ROM` test).
 2. **Species:** base stats, types, abilities, wild held items, EV yield, catch rate, growth rate.
 3. **Moves:** power, type, accuracy, PP, effect chance, target, priority, and effect (naming only verified effects; unknown IDs shown cleanly).
 4. **Items:** price and hold effect; executable code pointers stay `readonly = true, technical = true`.
-5. **Level-up learnsets:** edit existing `(level, move)` pairs in place; grow a learnset via the PR 5 free-space allocator; refuse past the game's maximum entry count or level limit.
+5. **Level-up learnsets (sentinel-terminated member schema):**
+   - Each species `id` holds a 4-byte `learnset_ptr` (`gba_ptr`, `readonly = true, technical = true`).
+   - `[tables.learnsets.members]` makes `size_field` and `flags_field` **optional** and adds `terminator_u16 = 0xFFFF` (2 bytes) with a fixed `stride = 2` layout whose fields are `entry_{slot}_move` (`u16`, `bits = [0, 9]`, `names = "moves"`, `link_schema = "moves"`) and `entry_{slot}_level` (`u8`, `bits = [9, 7]`, `1..=100`), plus `entry_order` (`List<U8>`) for atomic add/remove/reorder.
+   - Reading scans 2-byte entries until `0xFFFF` (failing that table's shape check if `max_count` or ROM end is reached first).
+   - Editing in place modifies existing entries when `new_count <= orig_count` and unshared; growing writes `new_count * 2` bytes **plus the 2-byte `0xFFFF` terminator** via `AllocationSession` into `[[free_space]]`, and `verify_table_integrity` registers the full `(count * 2) + 2` byte span (including the terminator) in the shared cross-table free-space ledger.
 6. **Bidirectional links:**
    - Forward: member -> species, moves, held item via `FieldDisplay.link_schema`.
    - Reverse: species, moves, and items report who uses them via existing `RecordView.shared` (`Shared` reach count shown before saving).
@@ -665,8 +722,8 @@ Build **once** inside `src/outcome/` (`RecordChange` -> `ValueRows` -> `ValueRow
 | `OrderedListField` | `src/outcome/OrderedListField.tsx` | Numbered places (`1.`, `2.`, …) on matte stone. Reuses existing `SearchableList` (kbui `Combobox` with `detail` subtitle line) or `Select` (`<= 15` items). Add, remove, and reorder via **keyboard** (Move up / Move down buttons with `ActionTooltip` + `Alt+ArrowUp`/`Alt+ArrowDown`) AND **pointer drag** (clear drop line; jumps cleanly with reduced motion). |
 | `BitsetField` | `src/inspector/fieldRenderers.tsx` | Compact group of kbui `Switch` controls for declared `BitFlagSpec` entries; shows selected count and inline error when below `min_selected`. |
 | `ScaledIntBox` | `src/inspector/fieldRenderers.tsx` | kbui `NumberField` on `0..=display_max`; restores exact `base` raw value when set back to baseline display value; if `display === null`, shows raw value in a quiet read-only note without guessing. |
-| `AvailabilityRow` | `src/outcome/ValueRow.tsx` | `can_be_stored`: matte stone row with muted label, plain `reason`, and (PR 5) outlined kbui `Button` showing `enable_action.label` + `impact` preview. `not_stored`: `sealed`/stone row with plain `reason`. **Never clear glass** (clear means agent). |
-| `DerivedSection` | `src/outcome/DerivedSection.tsx` | Sits apart, quieter, on `sealed`/stone surface inside a member or record. Updates live in Now & After (highlighting changed derived values). Lists plain `reason` and clickable `decided_by` links (`Field` focuses that row; `Record` triggers cross-record jump). |
+| `AvailabilityRow` | `src/outcome/ValueRow.tsx` | `can_be_stored`: matte stone row with muted label, plain `reason`, and (PR 5) outlined kbui `Button` showing `enable_action.label` + `impact` preview. `not_stored`: recessed matte-stone row with plain `reason` (never sentences on resin; `sealed` reserved strictly for optional short read-only cast value chips). **Never clear glass** (clear means agent). |
+| `DerivedSection` | `src/outcome/DerivedSection.tsx` | Sits apart, quieter, on recessed matte stone inside a member or record (sentences and links stay on stone per `docs/design-language.md`). Updates live in Now & After (highlighting changed derived values). Lists plain `reason` and clickable `decided_by` links (`Field` focuses that row; `Record` triggers cross-record jump). |
 | Cross-record jump | `src/inspector/SchemaInspector.tsx` | Clicking a `link_schema` / `ValueOrigin::Record` / `DerivedListItem.target` button pushes `{ schema_id, entity_id, draft }` onto an in-memory return stack and opens the target record with a `"← Back to <name>"` bar that restores the caller's unsaved edits untouched. |
 
 **Accessibility & responsive checks:**
@@ -683,6 +740,7 @@ Build **once** inside `src/outcome/` (`RecordChange` -> `ValueRows` -> `ValueRow
 - Update `src-tauri/src/agent/guidance.rs` (concise, following `docs/agents/writing-guide.md`):
   - Check `availability` before editing: do not write `not_stored` fields; for `can_be_stored` fields, either use the declared `enable_action` (when present) or explain the `reason`.
   - Use `entity_names` with `query` to find IDs in long lists.
+  - For `scaled_int` values, send `{"display": N}` without `raw` so Cartridge computes the minimal raw value cleanly.
   - Mention worked-out (`derived`) changes in `change_preview` when relevant to the request.
 
 ---
@@ -690,7 +748,7 @@ Build **once** inside `src/outcome/` (`RecordChange` -> `ValueRows` -> `ValueRow
 ## Proof of Generality (G1)
 
 Two clean-room, non-Gen-3 adapters in `src-tauri/tests/made_up/` prove zero game assumptions in `runtime/`, `mcp/`, or `src/`:
-1. **`crew.rs`:** A vessel/squad record with growable `MemberSchema` (up to 4 members), gear in named slots, a scaled proficiency number, a certification bitset, an ordered skills list (gapless, with choice details), a worked-out stat derived from leader + gear + skills, and `CanBeStored` / `NotStored` fields.
+1. **`crew.rs`:** A vessel/squad record with growable `MemberSchema` (up to 4 members; in PR 4 grown via `count_field` before PR 5 wires `can_add`/`can_reorder` UI controls), gear in named slots, a scaled proficiency number, a certification bitset, an ordered skills list (gapless, with choice details), a worked-out stat derived from leader + gear + skills, and `CanBeStored` / `NotStored` fields.
 2. **`racing.rs`:** A non-RPG driver/car record with no level, team, or stats screen: driver name, car model, ordered list of installed parts (with weight/grip details), signed handling numbers (`I8`, `I16`, `I32`, including negative values), a 1-bit pit-limiter `Bool` in a 16-bit word, and a worked-out lap balance.
 
 Both run end-to-end in `src-tauri/tests/adding_a_game.rs` (`match_rom` -> `entity_schemas` -> `entity_get` -> `entity_names` -> `change_preview` -> `entity_propose` -> `proposal_commit` -> `rom_diff` via `locate_fields`) and render in `src/outcome/otherGames.test.tsx` with **zero edits** to `runtime/`, `mcp/`, or `src/`.
@@ -709,20 +767,20 @@ Both run end-to-end in `src-tauri/tests/adding_a_game.rs` (`match_rom` -> `entit
 | PR 4 | `CRT-126` (S2) | UI | `OrderedListField` (keyboard + drag), `DerivedSection`, cross-record jump keeping unsaved edits, 390 px / a11y | After `CRT-125` |
 | PR 4 | `CRT-127` (A1) | Runtime / MCP | `entity_get` availability/derived, searchable/paginated `entity_names`, guidance updates | After `CRT-123` |
 | PR 4 | `CRT-128` (G1) | Adapters / Tests | `crew.rs` + `racing.rs` end-to-end Rust + UI generality proof | After `CRT-124`, `CRT-126`, `CRT-127` |
-| PR 5 | `CRT-052` | Adapters | GBA `FreeSpaceAllocator` & `AllocationSession` (rev-0 + current ROM empty check, guard margin, non-overlap) | Existing Draft |
-| PR 5 | `CRT-129` | Adapters | In-place layout upgrades + free-space repointing + shared-pointer copy-on-move + default fills | After `CRT-124`, `CRT-052` |
-| PR 5 | `CRT-130` | Adapters / Docs | Evolved `verify_table_integrity` guard + `src-tauri/AGENTS.md` update + undo/checkpoint/BPS checks | After `CRT-129` |
-| PR 5 | `CRT-131` | Adapters / UI | Atomic member add/remove/reorder + `EnableStorageAction` UI wiring | After `CRT-130`, `CRT-126` |
-| PR 6 | `CRT-132` | Adapters | Facility preset sets with 6-bit EV spread math (`total / popcount`, refuse 0 stats) | After `CRT-124` |
-| PR 6 | `CRT-133` | Adapters / Profile | Species, moves, items, growable learnsets, per-table shape checks, `#[ignore]`d `CARTRIDGE_EMERALD_ROM` check | After `CRT-130`, `CRT-132` |
+| PR 5 | `CRT-052` | Adapters | GBA `FreeSpaceAllocator` & `AllocationSession` (rev-0 + current ROM empty check, guard margin, non-overlap) | Existing Draft (M3 / next) |
+| PR 5 | `CRT-129` | Adapters | In-place layout upgrades (`party_has_*`) + batch `AllocationSession` repointing + shared-pointer copy-on-move + default fills | After `CRT-124`, `CRT-052` |
+| PR 5 | `CRT-130` | Adapters / Docs | Evolved cross-table `verify_table_integrity` guard + `src-tauri/AGENTS.md` update + undo/checkpoint/BPS checks | After `CRT-129` |
+| PR 5 | `CRT-131` | Adapters / UI | Atomic member add/remove/reorder (`order_field`) + `view_entity_with_base` + `EnableStorageAction` UI wiring | After `CRT-130`, `CRT-126` |
+| PR 6 | `CRT-132` | Adapters | Facility preset sets with 6-bit EV spread math (`(u8)(510 / popcount)`, refuse 0 stats) | After `CRT-124` |
+| PR 6 | `CRT-133` | Adapters / Profile | Species, moves, items, sentinel-terminated growable learnsets, per-table shape checks, `#[ignore]`d `CARTRIDGE_EMERALD_ROM` check | After `CRT-130`, `CRT-132` |
 | PR 6 | `CRT-134` | Adapters / UI | Bidirectional links (`link_schema` + reverse `Shared` usage reach counts) | After `CRT-126`, `CRT-133` |
 | Draft | `CRT-135` | Adapters | Out of scope: player party editing in battery save files | Later |
 | Draft | `CRT-136` | Adapters | Out of scope: wild encounter table editing | Later |
 
 ### Verification Matrix
-- **Backward compatibility:** Existing `party_0_lvl`/`party_0_species` tests and previously stored SQLite proposals open, preview, and commit across E1–PR 5.
-- **Math & invariants:** Property/unit tests for `ScaledInt` (`0..=31` round-trip, unchanged raw `100` not rewritten, `raw > 255` shown raw), shared-word single-`BytePatch` merge, gapless/min-len lists, and 1/2/6/0-stat EV spread math.
-- **Provenance & repointing:** Guard accepts rev-0 and verified aligned non-overlapping `[free_space]` spans; strictly refuses aliasing, non-empty rev-0 bytes, out-of-range pointers, and pointers into other tables; shared pointers copy-on-move without mutating peers.
+- **Backward compatibility:** Existing `party_0_lvl`/`party_0_species` tests remain editable on post-upgrade revisions; previously stored SQLite proposals remain readable and previewable against their `expected_revision` (and committable if rewound to that revision).
+- **Math & invariants:** Property/unit tests for `ScaledInt` (`0..=31` round-trip, `deny_unknown_fields`, `{}` refused, unchanged raw `100` not rewritten, `raw > 255` shown raw and refused on new writes), shared-word single-`BytePatch` merge, gapless/min-len lists (depth cap 1), and `(u8)(510 / popcount)` EV spread math (`1->254, 2->255, 3->170, 4->127, 5->102, 6->85`, 0 refused).
+- **Provenance & repointing:** Cross-table ledger accepts rev-0 (blocking shared-pointer in-place flag divergence and `size == 0` when `orig.size > 0`) and verified aligned non-overlapping `[[free_space]]` spans (including `0xFFFF` learnset terminators); strictly refuses aliasing, non-empty rev-0 bytes, out-of-range pointers, and pointers into other tables; shared pointers copy-on-move without mutating peers.
 - **UI & a11y:** Vitest tests in `src/outcome/` and `src/inspector/` covering 1-open member accordion, 1–2 field simple fallback, keyboard + drag list reorder, Now/After derived updates, three honest states (no clear glass for unavailable), cross-record jump restoring unsaved edits, 390 px width, and reduced motion.
 - **Generality:** `cargo test -p cartridge --test adding_a_game` (`crew` + `racing`) and `npx vitest run src/outcome/otherGames.test.tsx`.
 - **Real ROM (opt-in only):** `#[ignore]`d `CARTRIDGE_EMERALD_ROM` tests verifying derived math and all PR 6 table shapes with zero retail names/values printed.

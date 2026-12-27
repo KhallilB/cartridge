@@ -241,6 +241,20 @@ function applyFieldCleanups(
   }
 }
 
+function isReplacementMemberField(
+  schema: EntitySchema | undefined,
+  values: Readonly<Record<string, FieldValue>>,
+  name: string,
+): boolean {
+  const orderField = schema?.members?.order_field;
+  if (!schema || !orderField) return false;
+  const slot = schema.fields.find((f) => f.name === name)?.display?.member;
+  if (slot == null) return false;
+  const order = readOrderNumbers(values[orderField]);
+  const sentinel = schema.members?.new_slot_sentinel ?? 255;
+  return order !== null && order[slot] === sentinel;
+}
+
 export const updateDraftField = (
   d: InspectorDraft,
   name: string,
@@ -250,7 +264,15 @@ export const updateDraftField = (
 ): InspectorDraft => {
   const dirtyFields = new Set(d.dirtyFields);
   const values: Record<string, FieldValue> = { ...d.values, [name]: val };
-  fieldValuesEqual(d.baseline[name], val) ? dirtyFields.delete(name) : dirtyFields.add(name);
+  // Replacement slots don't share the removed member's baseline, so keep explicit edits.
+  if (
+    !isReplacementMemberField(schema, d.values, name) &&
+    fieldValuesEqual(d.baseline[name], val)
+  ) {
+    dirtyFields.delete(name);
+  } else {
+    dirtyFields.add(name);
+  }
   applyFieldCleanups(
     d.baseline,
     values,
@@ -612,7 +634,7 @@ export function buildChangedFields(
       (!avail || avail.state === "stored" || isEnabledByDraft(avail, d.values)) &&
       d.dirtyFields.has(f.name) &&
       v &&
-      !fieldValuesEqual(d.baseline[f.name], v)
+      (!fieldValuesEqual(d.baseline[f.name], v) || isReplacementMemberField(s, d.values, f.name))
     ) {
       fields[f.name] = v;
     }

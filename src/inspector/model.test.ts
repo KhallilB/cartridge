@@ -865,6 +865,23 @@ describe("inspector model", () => {
     expect(
       cleanMemberEditsOnOrderChange(schema, "crew_0_skills", u8List(1, 2), u8List(3, 4)),
     ).toEqual([]);
+
+    // Explicit edit to a replacement sentinel slot matching the removed member's baseline stays dirty.
+    let rep = createDraft({
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        crew_order: u8List(0, 1),
+        crew_0_lvl: { kind: "u8", value: 12 },
+        crew_1_lvl: { kind: "u8", value: 18 },
+      },
+    });
+    rep = updateDraftField(rep, "crew_order", u8List(0, 255), {}, schema);
+    rep = updateDraftField(rep, "crew_1_lvl", { kind: "u8", value: 18 }, {}, schema);
+    expect(buildChangedFields(schema, rep)).toEqual({
+      crew_order: u8List(0, 255),
+      crew_1_lvl: { kind: "u8", value: 18 },
+    });
   });
 
   it("parses optional member_capabilities in parseRecordDetail", () => {

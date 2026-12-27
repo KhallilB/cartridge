@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { type AdjustmentStore, useAdjustmentStore } from "../approvals/adjustments";
 import { SaveFooter } from "../inspector/SaveFooter";
@@ -36,17 +37,29 @@ import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { AgentNote, AgentStatus, SuggestedStatus } from "./AgentNote";
+import { MapContextMenu, type MapMenuTarget } from "./MapContextMenu";
 import { HeldNotice, MapEditor, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
 import { MapReview, WaitingFor } from "./MapReview";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
+import { PointNote, type PointNoteProps, PointStatus } from "./PointNote";
 import { lastReadOn } from "./agentReads";
 import { type Rect, ZOOM_MAX } from "./camera";
-import { MAX_LOOK_SIDE, type MapLook, type MapMark, markKey, nextMark, refKey } from "./look";
+import {
+  MAX_LOOK_SIDE,
+  type MapLook,
+  type MapMark,
+  type Square,
+  isOn,
+  markKey,
+  nextMark,
+  refKey,
+} from "./look";
 import { mapLayout } from "./mapLayout";
 import { METATILE_PX } from "./mapModel";
 import { type MapStore, type Pick, escapeStep, useMapState } from "./mapStore";
 import { isDrawnAlike, sidesOf } from "./place";
+import { type LastPoint, type MapPoint, type MapPoints, pointArea, pointAt } from "./points";
 import { useMapView } from "./useMapLook";
 import {
   type MapSuggestion,
@@ -59,6 +72,8 @@ import "./map.css";
 const MAX_MAP_PAGES = 20;
 const NO_ACTIVITY: readonly StudioEvent[] = [];
 const NO_PROPOSALS: readonly ProposalSummary[] = [];
+const NO_POINTS: readonly MapPoint[] = [];
+const never = () => () => {};
 const [ROW, MARK] = [".crt-map-event-item", ".crt-map-mark"];
 const EDITOR = ".crt-map-editor, .crt-map-review, .crt-map-foot > *";
 const OFF = {
@@ -161,6 +176,16 @@ export interface MapViewerProps {
   /** Every suggestion of the project, and what the person changed in each. */
   readonly proposals?: readonly ProposalSummary[];
   readonly adjustments?: AdjustmentStore;
+  /** Where what you point at goes. Without it there is no Point. */
+  readonly points?: MapPoints;
+  readonly pointsBack?: PointNoteProps["back"];
+  /** Moves focus to the chat message box after picking from "Ask about this"; absent without built-in agent. */
+  readonly askAbout?: {
+    /** Brings the chat box into view if covered; leaves focusing to the menu or dialog when already visible. */
+    readonly reveal: () => void;
+    readonly focusRef: RefObject<HTMLTextAreaElement | null>;
+    readonly isBoxShown: boolean;
+  };
   /** The pane the agent asked for after what it points to. */
   readonly agentWants?: AgentPane | null;
   /** Opens that, or what it points to off the map. `onShow` runs once nothing is in the way. */
@@ -186,6 +211,9 @@ export function MapViewer({
   activity = NO_ACTIVITY,
   proposals = NO_PROPOSALS,
   adjustments: shared,
+  points,
+  pointsBack,
+  askAbout,
   agentWants = null,
   onBackElsewhere,
 }: MapViewerProps) {
@@ -202,6 +230,18 @@ export function MapViewer({
   const showing = useMapState(store, (state) => state.showing);
   const full = useMapState(store, (state) => state.full);
   const review = useMapState(store, (state) => state.review);
+  const pointing = useMapState(store, (state) => state.pointing);
+  const allPoints = useSyncExternalStore(
+    points?.subscribe ?? never,
+    points?.get ?? (() => NO_POINTS),
+  );
+  const isPointsFull = useSyncExternalStore(
+    points?.subscribe ?? never,
+    points?.isFull ?? (() => false),
+  );
+  const [lastPoint, setLastPoint] = useState<LastPoint | null>(null);
+  const [cursorNote, setCursorNote] = useState<string | null>(null);
+  const [menuTarget, setMenuTarget] = useState<MapMenuTarget | null>(null);
   const reviewedId = review?.proposalId ?? null;
   /** Why the last review ended by itself, for as long as who was picked then still is. */
   const [ended, setEnded] = useState<{ readonly why: string; readonly at: string } | null>(null);
@@ -322,6 +362,20 @@ export function MapViewer({
   // Without a map on screen there is nothing to zoom, but your view is kept for when there is.
   const camera = art.status === "ready" ? view : null;
   const read = look.status === "ready" ? look.value : null;
+  const isTooLarge =
+    art.status === "ready" &&
+    Math.max(art.value.widthPx, art.value.heightPx) > MAX_LOOK_SIDE * METATILE_PX;
+  const unpointableReason =
+    art.status === "error"
+      ? "This map can't be loaded"
+      : look.status === "error"
+        ? isTooLarge
+          ? "This map is too large to point on"
+          : "What is on this map can't be read"
+        : null;
+  useLayoutEffect(() => {
+    store.dispatch({ type: "setUnpointable", reason: unpointableReason });
+  }, [unpointableReason, store]);
   const current = rev === headRev ? read : null;
   useLayoutEffect(() => {
     if (!openLook) return;
@@ -330,6 +384,13 @@ export function MapViewer({
       openLook.current = null;
     };
   }, [openLook, current]);
+  useLayoutEffect(() => {
+    if (current) points?.follow(current);
+  }, [points, current]);
+  const pointsHere = useMemo(
+    () => allPoints.filter((point) => point.mapId === mapId),
+    [allPoints, mapId],
+  );
   const adjustments = useAdjustmentStore(shared);
   const project = { client, projectId, headRev, schemas };
   const suggested = useMapSuggestions({
@@ -374,7 +435,49 @@ export function MapViewer({
       then?.();
     });
   const goTo = (pick: Pick) => leave(() => store.dispatch({ type: "pick", pick }));
+  /** Points at someone there, or at the square. The map has them where your changes put them. */
+  const onPoint = (at: Square, under: readonly MapMark[], byPointer: boolean) => {
+    if (byPointer) points?.focus();
+    if (!points || !read) return;
+    const keys = under.map(markKey);
+    const known = keys.flatMap((key) => read.marks.find((mark) => markKey(mark) === key) ?? []);
+    // Ignore clicks on the off-map stage margin, while still allowing tall sprites above y = 0.
+    if (known.length === 0 && !isOn(read, at)) return;
+    setLastPoint(pointAt(points, read, at, known, lastPoint, byPointer));
+  };
+  /** Marks a normalized area, or falls back to a single point when start and end match. */
+  const onPointArea = (from: Square, to: Square, under: readonly MapMark[], byPointer: boolean) => {
+    if (byPointer) points?.focus();
+    if (!points || !read) return;
+    const keys = under.map(markKey);
+    const known = keys.flatMap((key) => read.marks.find((mark) => markKey(mark) === key) ?? []);
+    setLastPoint(pointArea(points, read, from, to, known, lastPoint, byPointer));
+  };
+  const onMenu = askAbout
+    ? (mark: MapMark, x: number, y: number, opener: HTMLElement) =>
+        setMenuTarget({ mark, x, y, opener })
+    : undefined;
+  const onAskAbout = (mark: MapMark) => {
+    if (!askAbout || mapId === null) return;
+    const key = markKey(mark);
+    if (key === pickedKey) {
+      edits.onStay();
+      store.dispatch({ type: "stopPointing" });
+      store.dispatch({ type: "includePick" });
+      if (isReviewing) store.dispatch({ type: "closeReview" });
+      askAbout.reveal();
+      return;
+    }
+    edits.onLeave(() => {
+      store.dispatch({ type: "discard" });
+      store.dispatch({ type: "stopPointing" });
+      store.dispatch({ type: "pick", pick: { mapId, key } });
+      store.dispatch({ type: "includePick" });
+      askAbout.reveal();
+    }, askAbout.focusRef);
+  };
   const onPick = (mark: MapMark, bring = false) => {
+    if (pointing) return onPoint(mark, [mark], false);
     const key = markKey(mark);
     if (key === pickedKey) {
       edits.onStay();
@@ -397,6 +500,7 @@ export function MapViewer({
     return step?.type === "clearPick" && !picked ? null : step;
   };
   const stepBack = () => {
+    if (stage.current?.cancelPointArea()) return true;
     const step = nextStep();
     if (step?.type === "clearPick") goBack();
     else if (step) store.dispatch(step);
@@ -523,9 +627,13 @@ export function MapViewer({
     ? suggested.some(({ proposalId }) => proposalId === reviewedId)
     : picked !== undefined;
 
-  const isTooLarge =
-    art.status === "ready" &&
-    Math.max(art.value.widthPx, art.value.heightPx) > MAX_LOOK_SIDE * METATILE_PX;
+  const pointOff = unpointableReason
+    ? {
+        "aria-disabled": true,
+        "aria-description": unpointableReason,
+        "data-disabled": "",
+      }
+    : null;
 
   const noArt =
     art.status === "error" ? (
@@ -584,6 +692,25 @@ export function MapViewer({
             {formatVersionLabel(rev)}
             {camera && ` · ${Number(camera.zoom.toFixed(2))}x`}
           </span>
+          {points &&
+            (pointOff ? (
+              <ActionTooltip label={pointOff["aria-description"]}>
+                <ToggleButton size="sm" pressed={false} {...pointOff} onPressedChange={() => {}}>
+                  Point
+                </ToggleButton>
+              </ActionTooltip>
+            ) : (
+              <ToggleButton
+                size="sm"
+                pressed={pointing}
+                disabled={!camera}
+                onPressedChange={(on) =>
+                  store.dispatch({ type: on ? "startPointing" : "stopPointing" })
+                }
+              >
+                Point
+              </ToggleButton>
+            ))}
           <ToggleButton
             size="sm"
             pressed={follow === "whole"}
@@ -653,6 +780,24 @@ export function MapViewer({
 
       <AgentStatus {...agent} />
       <SuggestedStatus suggested={suggested} />
+      {points && (
+        <PointStatus
+          pointing={pointing}
+          points={allPoints}
+          isFull={isPointsFull}
+          last={lastPoint?.n ?? null}
+          cursorNote={cursorNote}
+        />
+      )}
+      {points && (
+        <PointNote
+          pointing={pointing}
+          points={allPoints}
+          isFull={isPointsFull}
+          onRemove={points.remove}
+          back={pointsBack}
+        />
+      )}
       {listError ? (
         <p className="wb-empty" role="alert">
           The map list can't be loaded: {listError}
@@ -693,6 +838,7 @@ export function MapViewer({
               space={space}
               read={reading}
               suggested={suggested}
+              points={pointsHere}
               note={<AgentNote {...agent} onBack={backToAgent} />}
               onEmptyTwice={hasRoom ? onFill : undefined}
               canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
@@ -702,7 +848,12 @@ export function MapViewer({
                 const proposal = proposals.find(({ id }) => id === each.proposalId);
                 moveSuggested(adjustments, proposal, each, to);
               }}
-              onSquare={(_x, _y, under) => {
+              onPointed={() => points?.focus()}
+              onArea={onPointArea}
+              onCursor={setCursorNote}
+              onMenu={onMenu}
+              onSquare={(x, y, under) => {
+                if (pointing) return onPoint({ x, y }, under, true);
                 // Empty ground keeps the pick, so a double click there can mean something else.
                 const mark = nextMark(under, pickedKey);
                 if (mark) onPick(mark);
@@ -792,7 +943,12 @@ export function MapViewer({
               </div>
               {isPickShown && <WaitingFor suggested={waitingFor} onReview={openReview} />}
               {shown && !picked && (
-                <MapPeople look={shown} mapNames={mapNames} onPick={(mark) => onPick(mark, true)} />
+                <MapPeople
+                  look={shown}
+                  mapNames={mapNames}
+                  onPick={(mark) => onPick(mark, true)}
+                  onMenu={onMenu}
+                />
               )}
               {canShow && shown && picked.record && (
                 <MapEditor
@@ -844,6 +1000,14 @@ export function MapViewer({
           canSave={false}
           statusRef={heldStatus}
           onDiscard={() => store.dispatch({ type: "discard" })}
+        />
+      )}
+      {askAbout && (
+        <MapContextMenu
+          target={menuTarget}
+          onClose={() => setMenuTarget(null)}
+          onAskAbout={onAskAbout}
+          focusTarget={askAbout.isBoxShown ? askAbout.focusRef : undefined}
         />
       )}
     </section>

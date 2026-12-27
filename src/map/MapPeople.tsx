@@ -27,20 +27,27 @@ export interface MapPeopleProps {
   readonly look: MapLook;
   readonly mapNames: MapNames;
   readonly onPick: (mark: MapMark) => void;
+  readonly onMenu?: (mark: MapMark, x: number, y: number, opener: HTMLElement) => void;
 }
 
+const isMenuKey = (e: KeyboardEvent) => e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+
 /** Everyone and everything on the open map. The arrow keys only move along it. */
-export function MapPeople({ onPick, ...listed }: MapPeopleProps) {
-  const latest = useRef(onPick);
+export function MapPeople({ onPick, onMenu, ...listed }: MapPeopleProps) {
+  const latest = useRef({ onPick, onMenu });
   useLayoutEffect(() => {
-    latest.current = onPick;
+    latest.current = { onPick, onMenu };
   });
-  const [pick] = useState(() => (mark: MapMark) => latest.current(mark));
-  return <PeopleList {...listed} onPick={pick} />;
+  const [pick] = useState(() => (mark: MapMark) => latest.current.onPick(mark));
+  const [menu] = useState(
+    () => (mark: MapMark, x: number, y: number, opener: HTMLElement) =>
+      latest.current.onMenu?.(mark, x, y, opener),
+  );
+  return <PeopleList {...listed} onPick={pick} onMenu={onMenu ? menu : undefined} />;
 }
 
 /** There can be hundreds, so they are drawn again only when they change. */
-const PeopleList = memo(function PeopleList({ look, mapNames, onPick }: MapPeopleProps) {
+const PeopleList = memo(function PeopleList({ look, mapNames, onPick, onMenu }: MapPeopleProps) {
   const groups = GROUPS.map(([kind, label]) => ({
     label,
     marks: look.marks.filter((mark) => mark.kind === kind),
@@ -72,6 +79,18 @@ const PeopleList = memo(function PeopleList({ look, mapNames, onPick }: MapPeopl
                     data-key={markKey(mark)}
                     className="crt-map-event-item"
                     onClick={() => onPick(mark)}
+                    onContextMenu={(e) => {
+                      if (!onMenu) return;
+                      e.preventDefault();
+                      onMenu(mark, e.clientX, e.clientY, e.currentTarget);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!onMenu || !isMenuKey(e)) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      onMenu(mark, rect.left + rect.width / 2, rect.bottom, e.currentTarget);
+                    }}
                   >
                     <span className="crt-voice-names">{mark.name}</span>
                     <span className="wb-palette-meta crt-voice-counts">

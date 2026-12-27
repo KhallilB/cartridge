@@ -5,6 +5,7 @@ import type { Rect } from "./camera";
 import type { MapLook, MapMark, Square } from "./look";
 import {
   type Move,
+  type PaintedPoint,
   type Past,
   type Suggested,
   composeScene,
@@ -52,6 +53,9 @@ interface Options {
   readonly past?: Past;
   readonly dim?: Readonly<{ rect: Rect; by: number }>;
   readonly suggested?: readonly Suggested[];
+  readonly points?: readonly PaintedPoint[];
+  readonly draftArea?: Rect;
+  readonly cursor?: Square;
 }
 type Call = readonly [what: string, args: readonly unknown[], style: Record<string, unknown>];
 
@@ -82,6 +86,9 @@ function draw(zoom: number, options: Options = {}) {
     dim: options.dim,
     past: options.past,
     suggested: options.suggested,
+    points: options.points,
+    draftArea: options.draftArea,
+    cursor: options.cursor,
   });
   return (...names: string[]) => calls.filter(([name]) => names.includes(name));
 }
@@ -730,4 +737,99 @@ it("strikes out someone it takes away, and draws no path from another map", () =
   ]);
   const come = draw(2, { marks: [], suggested: [suggest(who, 6, 4, { from: null })] });
   expect([come("lineTo"), come("strokeRect").length, come("drawImage").length]).toEqual([[], 2, 2]);
+});
+
+/** The number and the middle of the disc of each point, with a tip that says where it points. */
+function pointsOf(points: readonly PaintedPoint[], options: Options = {}, zoom = 2) {
+  const calls = draw(zoom, { ...options, points });
+  const tips = calls("lineTo").map(([, [x, y]]) => [x, y]);
+  const all = calls("fillText").map(([, [text, x, y]]) => ({
+    text,
+    x: Number(x),
+    y: Number(y),
+  }));
+  return { all, tips };
+}
+const onSquare = (n: number, x: number, y: number, more: Partial<PaintedPoint> = {}) => ({
+  n,
+  rect: { x: x * 16, y: y * 16, w: 16, h: 16 },
+  isSomeone: false,
+  nth: 0,
+  of: 1,
+  ...more,
+});
+
+it("points at the middle of a square, and at someone from over their head", () => {
+  const ground = pointsOf([onSquare(1, 4, 4)]);
+  expect(ground.tips).toContainEqual([144, 144]);
+  expect(ground.all).toEqual([{ text: "1", x: 144, y: expect.any(Number) }]);
+  expect(ground.all[0]?.y).toBeLessThan(130);
+  const { all, tips } = pointsOf([onSquare(2, 4, 4, { isSomeone: true })]);
+  // 128 is where they begin.
+  expect(all[0]?.y).toBeLessThan(118);
+  expect(tips.every(([, y]) => Number(y) < 128)).toBe(true);
+});
+
+it("keeps a point whole at every edge, and leaves out one that is out of view", () => {
+  for (const [x, y] of [
+    [0, 0],
+    [9, 0],
+    [0, 9],
+    [9, 9],
+  ] as const)
+    for (const isSomeone of [true, false]) {
+      const [point] = pointsOf([onSquare(3, x, y, { isSomeone })]).all;
+      for (const at of [point?.x, point?.y]) {
+        expect(at).toBeGreaterThanOrEqual(11);
+        expect(at).toBeLessThanOrEqual(309);
+      }
+      // Never on their face.
+      const from = y * 32;
+      if (isSomeone) expect(point?.y).not.toBeCloseTo(from + 16, -1);
+    }
+  expect(pointsOf([onSquare(3, 12, 4), onSquare(4, -2, 4)]).all).toEqual([]);
+});
+
+it("puts two on one square side by side, over whatever is suggested there", () => {
+  const two = [0, 1].map((nth) => onSquare(nth + 1, 4, 4, { nth, of: 2 }));
+  const [a, b] = pointsOf(two, {}, 0.5).all;
+  expect(Number(b?.x) - Number(a?.x)).toBeGreaterThanOrEqual(20);
+  const mark = person(4, 4);
+  const [from, to] = [
+    { x: 4, y: 4 },
+    { x: 4, y: 4 },
+  ];
+  const outline = { from, to, mark, sprite: undefined, by: 1, isBright: true, nth: 0 };
+  const calls = draw(2, { marks: [mark], suggested: [outline], points: two })(
+    "strokeRect",
+    "fillText",
+  );
+  expect(calls.slice(-2).map(([name]) => name)).toEqual(["fillText", "fillText"]);
+});
+
+it("draws area points with a dashed frame, live draft areas, keyboard cursor, and lit halos", () => {
+  const area = {
+    n: 3,
+    rect: { x: 3 * 16, y: 4 * 16, w: 3 * 16, h: 2 * 16 },
+    isSomeone: false,
+    isArea: true,
+    nth: 0,
+    of: 1,
+  };
+  const plain = draw(2, { points: [area] });
+  expect(plain("strokeRect").filter(isDashed)).toHaveLength(2);
+  expect(plain("fillText").map(([, [text]]) => text)).toEqual(["3"]);
+  // Lit area draws a wider dashed stroke plus an extra halo arc around the badge.
+  const lit = draw(2, { points: [{ ...area, isLit: true }] });
+  const plainWidth = Number(plain("strokeRect").filter(isDashed).at(-1)?.[2].lineWidth);
+  const litWidth = Number(lit("strokeRect").filter(isDashed).at(-1)?.[2].lineWidth);
+  expect(litWidth).toBeGreaterThan(plainWidth);
+  expect(lit("arc").length).toBeGreaterThan(plain("arc").length);
+  // Live draft area and keyboard cursor both draw cleanly.
+  const preview = draw(2, {
+    draftArea: { x: 16, y: 16, w: 32, h: 32 },
+    cursor: { x: 2, y: 2 },
+  });
+  expect(preview("strokeRect").filter(isDashed)).toHaveLength(2);
+  expect(preview("moveTo")).toHaveLength(2);
 });

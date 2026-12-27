@@ -16,7 +16,7 @@ import { ReviewedOnMap } from "./approvals/reviewedOnMap";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
-import { createDraftStore } from "./chat/draft";
+import { createDraftStore, mapPoints } from "./chat/draft";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { LookInside } from "./emulator/LookInside";
 import { recordsRead } from "./emulator/controller/agentWork";
@@ -141,6 +141,7 @@ export function App({
       run();
     }, focusAfter);
   });
+  const { wide } = layout;
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [atLibrary, setAtLibrary] = useState(false);
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
@@ -210,6 +211,8 @@ export function App({
   }, [syncWorkspace, targetProjectId]);
 
   const { agent } = client;
+  const isSetUp = agent !== undefined && agentStatus?.configured === true;
+  const points = useMemo(() => mapPoints(message, { isLoose: !isSetUp }), [message, isSetUp]);
   const isReady = ready !== null;
   useEffect(() => {
     if (!agent || !isReady) return;
@@ -263,7 +266,7 @@ export function App({
     pickDestination: pickPatchDestination,
   });
 
-  const { openTool, wide } = layout;
+  const { openTool } = layout;
   const { agentPane, agentWants } = state;
   const isPointed = useMapState(heldMap.store, (map) => map.near && agentWants !== null);
   const isOnMap = layout.drawerOpen && layout.tool === "map";
@@ -398,9 +401,51 @@ export function App({
   }, [canFill, heldMap]);
   // Nothing else could approve it while its other cards are folded.
   useLayoutEffect(() => {
-    if (!isMapShown) heldMap.store.dispatch({ type: "closeReview" });
+    if (isMapShown) return;
+    heldMap.store.dispatch({ type: "closeReview" });
+    heldMap.store.dispatch({ type: "stopPointing" });
   }, [isMapShown, heldMap]);
   const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
+  const isPointing = useMapState(heldMap.store, (map) => map.pointing);
+  const mapOffReason = useMapState(heldMap.store, (map) => map.unpointableReason);
+  const isBoxShown = (wide || isFull) && !showLibrary;
+  const point = {
+    isOn: isPointing,
+    offReason: isMapShown ? (mapOffReason ?? undefined) : undefined,
+    onChange: (on: boolean) => {
+      const start = () => heldMap.store.dispatch({ type: "startPointing" });
+      if (on) openTool("map", { focus: true, onShow: start });
+      else heldMap.store.dispatch({ type: "stopPointing" });
+    },
+  };
+  const focusBoxWhenShown = useRef(false);
+  const isBoxVisible = (isBoxShown || !layout.drawerOpen) && !showLibrary;
+  useEffect(() => {
+    if (!focusBoxWhenShown.current) return;
+    if (isBoxVisible) {
+      focusBoxWhenShown.current = false;
+      message.box.current?.focus();
+    } else if (!discardQuestion.open) {
+      focusBoxWhenShown.current = false;
+    }
+  }, [isBoxVisible, discardQuestion.open, message]);
+  const toMessage = () => {
+    point.onChange(false);
+    // Closing the panel over the message gives it the keyboard, unless it has to ask first.
+    if (isBoxShown) message.box.current?.focus();
+    else {
+      focusBoxWhenShown.current = true;
+      layout.closeDrawer();
+    }
+  };
+  const revealMessageForMenu = () => {
+    point.onChange(false);
+    // When already in view, MapContextMenu's finalFocus focuses the box after the menu closes.
+    if (!isBoxShown) {
+      focusBoxWhenShown.current = true;
+      layout.closeDrawer();
+    }
+  };
   const showGame = () => {
     layout.openDock();
     // In a narrow window the game takes the map's place, which can ask first.
@@ -549,6 +594,7 @@ export function App({
                   agentStatus={agentStatus}
                   message={message}
                   map={hasMaps && isAtMap ? heldMap.store : undefined}
+                  point={hasMaps ? point : undefined}
                   onMap={shownOnMap}
                   canEdit={can("entity_edit")}
                   onSetUpAgent={openAgents}
@@ -602,6 +648,17 @@ export function App({
                   activity={state.activity}
                   proposals={ready.proposals}
                   adjustments={adjustments}
+                  points={points}
+                  pointsBack={
+                    isSetUp
+                      ? { label: isBoxShown ? "Done" : "Back to message", run: toMessage }
+                      : undefined
+                  }
+                  askAbout={
+                    isSetUp
+                      ? { reveal: revealMessageForMenu, focusRef: message.box, isBoxShown }
+                      : undefined
+                  }
                   agentWants={state.agentWants}
                   onBackElsewhere={openForAgent}
                   onLoadLatest={

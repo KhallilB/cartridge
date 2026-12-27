@@ -127,18 +127,22 @@
   flex: none;
   pointer-events: auto;
 }
-/* Above the map, so it covers no square, and one line, so the map stays put as points come. */
+/* Above the map, so it covers no square; wraps on narrow panels so notices and buttons stay visible. */
 .crt-map-points {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--crt-space-1);
-  overflow-x: auto;
   font-size: var(--crt-text-sm);
-  white-space: nowrap;
 }
 .crt-map-points > * {
   flex: none;
+}
+.crt-map-points > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 .crt-map-skip {
   position: absolute;

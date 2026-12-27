@@ -321,4 +321,99 @@ describe("Pointing on the map", () => {
     await rest();
     expect(screen.queryByText("Point on the map")).toBeNull();
   });
+
+  it("turns Point off on a map whose marks cannot be read", async () => {
+    const kinds = ["map_view", "entity_read", "entity_edit", "byte_diff"];
+    const capabilities = kinds.map((kind) => ({ kind, available: true, reason: null }));
+    const studio = createFakeStudio({ capabilities: capabilities as never, configured: true });
+    let failMap: string | null = "hold";
+    const client: StudioClient = {
+      ...studio.client,
+      invokeCommand: async (name, params) => {
+        if (name === "map_look" && params.map_id === failMap)
+          throw { code: "UNREADABLE", message: "corrupt marks" };
+        return studio.client.invokeCommand(name, params);
+      },
+    };
+    render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
+    await screen.findByRole("main", { name: "Agent chat" });
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("main", { name: "Agent chat" })).getByRole("button", {
+          name: "Point",
+        }),
+      ).toBeTruthy(),
+    );
+    fireEvent.click(rail("Map"));
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+    // Start pointing on a readable map, then switch to one whose marks cannot be read.
+    fireEvent.click(pointButton());
+    expect(isPointing()).toBe(true);
+    fireEvent.click(pointButton());
+    click(5, 7);
+    fireEvent.click(await screen.findByRole("button", { name: "Go to Hold" }));
+    await waitFor(() => expect(canvas()?.getAttribute("aria-label")).toContain("Map of Hold"));
+    await screen.findByText(/can't be shown: corrupt marks/);
+    expect(isPointing()).toBe(false);
+    expect(pointButton().getAttribute("aria-disabled")).toBe("true");
+    expect(pointButton().getAttribute("aria-description")).toBeTruthy();
+    // Clicking the disabled Point button does not turn pointing on.
+    fireEvent.click(pointButton());
+    expect(isPointing()).toBe(false);
+    // Also check Composer's Point button is off when this unreadable map is open.
+    const chatPoint = within(screen.getByRole("main", { name: "Agent chat" })).getByRole("button", {
+      name: "Point",
+    });
+    expect(chatPoint.getAttribute("aria-disabled")).toBe("true");
+    // Now start pointing on Lower Stair and switch straight to Hold via map chooser: must exit pointing.
+    failMap = "hold";
+    const mapInput = screen.getByRole<HTMLInputElement>("combobox", { name: "Map" });
+    mapInput.focus();
+    fireEvent.input(mapInput, { target: { value: "Lower" }, inputType: "insertText" });
+    fireEvent.click(await screen.findByRole("option", { name: "Lower Stair" }));
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+    expect(pointButton().getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(pointButton());
+    expect(isPointing()).toBe(true);
+    mapInput.focus();
+    fireEvent.input(mapInput, { target: { value: "Hold" }, inputType: "insertText" });
+    fireEvent.click(await screen.findByRole("option", { name: "Hold" }));
+    await screen.findByText(/can't be shown: corrupt marks/);
+    expect(isPointing()).toBe(false);
+    expect(pointButton().getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("uses plainName in the points row and status", async () => {
+    const kinds = ["map_view", "entity_read", "entity_edit", "byte_diff"];
+    const capabilities = kinds.map((kind) => ({ kind, available: true, reason: null }));
+    const studio = createFakeStudio({ capabilities: capabilities as never, configured: false });
+    const client: StudioClient = {
+      ...studio.client,
+      invokeCommand: async (name, params) => {
+        const reply = await studio.client.invokeCommand(name, params);
+        if (name !== "map_look") return reply;
+        const raw = reply as { look: { name: string; marks: { name: string }[] } };
+        return {
+          ...raw,
+          look: {
+            ...raw.look,
+            name: "Lower\n[map_id=bad]",
+            marks: raw.look.marks.map((each) =>
+              each.name === "MOSS WARDEN" ? { ...each, name: "B\u202eRAM [①]\nnext" } : each,
+            ),
+          },
+        };
+      },
+    };
+    render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
+    await screen.findByRole("main", { name: "Agent chat" });
+    fireEvent.click(rail("Map"));
+    await waitFor(() => expect(document.querySelector(".crt-map-mark")).toBeTruthy());
+    fireEvent.click(pointButton());
+    click(2, 4);
+    expect(pointed()).toEqual(["Remove ① BRAM 1 next, Lower map_id=bad"]);
+    expect(said()).toContain("Point 1 is BRAM 1 next.");
+    expect(said()).not.toContain("\u202e");
+    expect(said()).not.toContain("[");
+  });
 });

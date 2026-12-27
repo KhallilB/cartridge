@@ -225,6 +225,10 @@ export function MapViewer({
     points?.subscribe ?? never,
     points?.get ?? (() => NO_POINTS),
   );
+  const isPointsFull = useSyncExternalStore(
+    points?.subscribe ?? never,
+    points?.isFull ?? (() => false),
+  );
   const [lastPoint, setLastPoint] = useState<LastPoint | null>(null);
   const reviewedId = review?.proposalId ?? null;
   /** Why the last review ended by itself, for as long as who was picked then still is. */
@@ -346,6 +350,10 @@ export function MapViewer({
   // Without a map on screen there is nothing to zoom, but your view is kept for when there is.
   const camera = art.status === "ready" ? view : null;
   const read = look.status === "ready" ? look.value : null;
+  const isUnread = look.status === "error";
+  useLayoutEffect(() => {
+    store.dispatch({ type: "unread", on: isUnread });
+  }, [isUnread, store]);
   const current = rev === headRev ? read : null;
   useLayoutEffect(() => {
     if (!openLook) return;
@@ -407,6 +415,7 @@ export function MapViewer({
   const goTo = (pick: Pick) => leave(() => store.dispatch({ type: "pick", pick }));
   /** Points at someone there, or at the square. The map has them where your changes put them. */
   const onPoint = (at: Square, under: readonly MapMark[], byPointer: boolean) => {
+    if (byPointer) points?.focus();
     if (!points || !read) return;
     const keys = under.map(markKey);
     const known = keys.flatMap((key) => read.marks.find((mark) => markKey(mark) === key) ?? []);
@@ -565,6 +574,15 @@ export function MapViewer({
   const isTooLarge =
     art.status === "ready" &&
     Math.max(art.value.widthPx, art.value.heightPx) > MAX_LOOK_SIDE * METATILE_PX;
+  const pointOff = isUnread
+    ? {
+        "aria-disabled": true,
+        "aria-description": isTooLarge
+          ? "This map is too large to point on"
+          : "What is on this map can't be read",
+        "data-disabled": "",
+      }
+    : null;
 
   const noArt =
     art.status === "error" ? (
@@ -623,18 +641,31 @@ export function MapViewer({
             {formatVersionLabel(rev)}
             {camera && ` · ${Number(camera.zoom.toFixed(2))}x`}
           </span>
-          {points && (
-            <ToggleButton
-              size="sm"
-              pressed={pointing}
-              disabled={!camera}
-              onPressedChange={(on) =>
-                store.dispatch({ type: on ? "startPointing" : "stopPointing" })
-              }
-            >
-              Point
-            </ToggleButton>
-          )}
+          {points &&
+            (pointOff ? (
+              <ActionTooltip label={pointOff["aria-description"]}>
+                <ToggleButton
+                  size="sm"
+                  pressed={false}
+                  disabled={!camera}
+                  {...pointOff}
+                  onPressedChange={() => {}}
+                >
+                  Point
+                </ToggleButton>
+              </ActionTooltip>
+            ) : (
+              <ToggleButton
+                size="sm"
+                pressed={pointing}
+                disabled={!camera}
+                onPressedChange={(on) =>
+                  store.dispatch({ type: on ? "startPointing" : "stopPointing" })
+                }
+              >
+                Point
+              </ToggleButton>
+            ))}
           <ToggleButton
             size="sm"
             pressed={follow === "whole"}
@@ -704,11 +735,19 @@ export function MapViewer({
 
       <AgentStatus {...agent} />
       <SuggestedStatus suggested={suggested} />
-      {points && <PointStatus pointing={pointing} points={allPoints} last={lastPoint?.n ?? null} />}
+      {points && (
+        <PointStatus
+          pointing={pointing}
+          points={allPoints}
+          isFull={isPointsFull}
+          last={lastPoint?.n ?? null}
+        />
+      )}
       {points && (
         <PointNote
           pointing={pointing}
           points={allPoints}
+          isFull={isPointsFull}
           onRemove={points.remove}
           back={pointsBack}
         />
@@ -763,6 +802,7 @@ export function MapViewer({
                 const proposal = proposals.find(({ id }) => id === each.proposalId);
                 moveSuggested(adjustments, proposal, each, to);
               }}
+              onPointed={() => points?.focus()}
               onSquare={(x, y, under) => {
                 if (pointing) return onPoint({ x, y }, under, true);
                 // Empty ground keeps the pick, so a double click there can mean something else.

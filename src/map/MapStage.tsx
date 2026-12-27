@@ -150,7 +150,7 @@ interface StageParts {
   readonly space?: RefObject<MapSpace | null> | undefined;
   /** What the stage asks of its owner, always the latest. */
   readonly owner: RefObject<
-    Pick<MapStageProps, "canMove" | "onPick" | "canMoveSuggested" | "onMoveSuggested">
+    Pick<MapStageProps, "canMove" | "onPick" | "canMoveSuggested" | "onMoveSuggested" | "onPointed">
   >;
 }
 
@@ -738,7 +738,15 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const press = watchPress(
     canvas,
     ({ clientX: x, clientY: y }) => {
-      if (pointing) return () => carryMap(x, y);
+      if (pointing)
+        return () => {
+          const map = carryMap(x, y);
+          const done = (run: () => void) => () => {
+            run();
+            owner.current?.onPointed?.();
+          };
+          return { move: map.move, end: done(map.end), cancel: done(map.cancel) };
+        };
       const { pick, place } = store.getSnapshot();
       // Nobody is where the ghost is, so only someone else there can be taken along.
       const under = marksAt(x, y).filter((mark) => mark !== scene?.move?.ghost);
@@ -1190,6 +1198,8 @@ export interface MapStageProps {
   readonly onMoveSuggested?: (each: MapSuggestion, to: Square) => void;
   /** Clicked: the square, and who is painted there, the top one first. */
   readonly onSquare: (x: number, y: number, under: readonly MapMark[]) => void;
+  /** Runs after a pointer drag or off-map click while pointing, so focus can return to chat. */
+  readonly onPointed?: () => void;
   /** Your points on this map. */
   readonly points?: readonly MapPoint[];
   /** Clicked twice in a row on ground where nobody and nothing is. */
@@ -1266,7 +1276,10 @@ export function MapStage(p: MapStageProps) {
     const isEmpty = !pointing && under.length === 0 && outlined.length === 0;
     onEmpty.current = !isDrag && isEmpty && (e.detail < 2 || onEmpty.current);
     const at = stage.current?.squareAt(e.clientX, e.clientY);
-    if (!at || isDrag) return;
+    if (!at || isDrag) {
+      if (pointing) p.onPointed?.();
+      return;
+    }
     // Whoever is under an outline comes first. Again on one square, it is the next one's turn.
     if (under.length > 0 || outlined.length === 0) return p.onSquare(at.x, at.y, under);
     // A double click is about the one that its first click opened.

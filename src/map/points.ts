@@ -25,6 +25,10 @@ export interface MapPoints {
   /** In the order of their numbers, and the same list until one of them changes. */
   get(): readonly MapPoint[];
   subscribe(listener: () => void): () => void;
+  /** True once all nine numbers are taken, including numbers typed into the message. */
+  isFull(): boolean;
+  /** Gives the message box keyboard focus when it is in view. */
+  focus(): void;
   /** Gives it the lowest free number. Null when there is none. */
   place(spot: Spot, byPointer: boolean): number | null;
   change(n: number, spot: Spot): void;
@@ -79,8 +83,12 @@ export function pointAt(
   const spot = free[(turn + 1) % free.length];
   const had = here[0] && pointOf(spot ?? here[0]);
   const now = (n: number | null) => (n === null ? null : { n, mapId: look.map.id, at });
-  if (!spot || had) return now(had?.n ?? null);
+  if (!spot || had) {
+    if (byPointer) points.focus();
+    return now(had?.n ?? null);
+  }
   if (!again) return now(points.place(spot, byPointer));
+  if (byPointer) points.focus();
   points.change(again.n, spot);
   return now(again.n);
 }

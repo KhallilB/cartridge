@@ -212,10 +212,7 @@ export function App({
 
   const { agent } = client;
   const isSetUp = agent !== undefined && agentStatus?.configured === true;
-  const points = useMemo(
-    () => mapPoints(message, { isLoose: !isSetUp, takesFocus: wide }),
-    [message, isSetUp, wide],
-  );
+  const points = useMemo(() => mapPoints(message, { isLoose: !isSetUp }), [message, isSetUp]);
   const isReady = ready !== null;
   useEffect(() => {
     if (!agent || !isReady) return;
@@ -410,8 +407,11 @@ export function App({
   }, [isMapShown, heldMap]);
   const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
   const isPointing = useMapState(heldMap.store, (map) => map.pointing);
+  const isMapUnread = useMapState(heldMap.store, (map) => map.unread) && isMapShown;
+  const isBoxShown = (wide || isFull) && !showLibrary;
   const point = {
     isOn: isPointing,
+    offReason: isMapUnread ? "What is on this map can't be read" : undefined,
     onChange: (on: boolean) => {
       const start = () => heldMap.store.dispatch({ type: "startPointing" });
       if (on) openTool("map", { focus: true, onShow: start });
@@ -421,7 +421,7 @@ export function App({
   const toMessage = () => {
     point.onChange(false);
     // Closing the panel over the message gives it the keyboard, unless it has to ask first.
-    if (wide) message.box.current?.focus();
+    if (isBoxShown) message.box.current?.focus();
     else layout.closeDrawer();
   };
   const showGame = () => {
@@ -629,7 +629,7 @@ export function App({
                   points={points}
                   pointsBack={
                     isSetUp
-                      ? { label: wide ? "Done" : "Back to message", run: toMessage }
+                      ? { label: isBoxShown ? "Done" : "Back to message", run: toMessage }
                       : undefined
                   }
                   agentWants={state.agentWants}

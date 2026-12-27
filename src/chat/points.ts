@@ -11,10 +11,13 @@ export const pointsInText = (text: string, points: readonly MapPoint[]): readonl
     .filter(({ n, isLoose }) => isLoose || text.includes(pointMark(n)))
     .sort((a, b) => a.n - b.n);
 
-/** The lowest number that no point has and that isn't in the text. */
+/** The lowest number not in the text, preferring one no known point has had in this message. */
 export const freeNumber = (text: string, points: readonly MapPoint[]) => {
-  const taken = new Set(pointsInText(text, points).map(({ n }) => n));
-  return NUMBERS.find((n) => !taken.has(n) && !text.includes(pointMark(n))) ?? null;
+  const known = new Set(points.map(({ n }) => n));
+  const fresh = NUMBERS.find((n) => !known.has(n) && !text.includes(pointMark(n)));
+  if (fresh !== undefined) return fresh;
+  const active = new Set(pointsInText(text, points).map(({ n }) => n));
+  return NUMBERS.find((n) => !active.has(n) && !text.includes(pointMark(n))) ?? null;
 };
 
 /** What the agent gets for a point. */
@@ -67,12 +70,32 @@ export function typeNumber(input: HTMLTextAreaElement, n: number) {
   typeOver(input, `${before ? " " : ""}${pointMark(n)}${after ? " " : ""}`, start, end);
 }
 
-/** Takes a number out of the text, each time with the space before it. The caret stays. */
+const shiftPos = (pos: number, from: number, to: number) =>
+  pos <= from ? pos : pos <= to ? from : pos - (to - from);
+
+/** Takes a number out of the text via typeOver so undo history stays intact. The caret stays. */
 export function eraseNumber(input: HTMLTextAreaElement, n: number) {
   const mark = pointMark(n);
+  if (!input.value.includes(mark)) return;
+  const was = document.activeElement;
+  let [start, end] = [input.selectionStart, input.selectionEnd];
+  const dir = input.selectionDirection;
+  const canFocus =
+    was !== input && input.isConnected && !input.disabled && !input.closest("[hidden], [inert]");
+  if (canFocus) input.focus({ preventScroll: true });
   for (let at = input.value.indexOf(mark); at >= 0; at = input.value.indexOf(mark)) {
-    const from = input.value.charAt(at - 1) === " " ? at - 1 : at;
-    input.setRangeText("", from, at + mark.length, "preserve");
+    const before = input.value;
+    const from = before.charAt(at - 1) === " " ? at - 1 : at;
+    const to = at + mark.length;
+    typeOver(input, "", from, to);
+    start = shiftPos(start, from, to);
+    end = shiftPos(end, from, to);
+    if (input.value === before) break;
   }
-  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.setSelectionRange(start, end, dir ?? undefined);
+  if (canFocus) {
+    if (was instanceof HTMLElement && was !== document.body && was.isConnected)
+      was.focus({ preventScroll: true });
+    else input.blur();
+  }
 }

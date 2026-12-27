@@ -121,13 +121,13 @@ describe("Numbers in the message", () => {
     type("put him there");
     box().setSelectionRange(8, 13);
     click(6, 6);
-    expect(box().value).toBe("put him ①");
+    expect(box().value).toBe("put him ②");
     type("near|him");
     click(6, 6);
-    expect(box().value).toBe("near ① him");
+    expect(box().value).toBe("near ③ him");
     click(5, 6);
     click(4, 6);
-    expect(box().value).toBe("near ① ② ③ him");
+    expect(box().value).toBe("near ③ ④ ⑤ him");
   });
 
   it("removes the marker when its number is deleted from the text, and the reverse", async () => {
@@ -157,7 +157,7 @@ describe("Numbers in the message", () => {
     expect(onMap()).toEqual([]);
   });
 
-  it("gives a number that was deleted to the next one, and never one that is in the text", async () => {
+  it("skips numbers already in the text and keeps a deleted number unused while others remain", async () => {
     await start();
     type("③ things: ");
     point();
@@ -165,7 +165,8 @@ describe("Numbers in the message", () => {
     expect(box().value).toBe("③ things: ① ② ④");
     type("③ things: ② ④ |");
     click(7, 6);
-    expect(onMap()[0]).toBe("① 7 across, 6 down, Lower Stair");
+    expect(box().value).toBe("③ things: ② ④ ⑤");
+    expect(onMap()).toContain("⑤ 7 across, 6 down, Lower Stair");
     fireEvent.click(button("Clear points", map()));
     expect(box().value.trim()).toBe("③ things:");
   });
@@ -412,5 +413,189 @@ describe("Where Point is", () => {
     expect(onMap()).toEqual([ON_GROUND]);
     fireEvent.click(button("Clear points", map()));
     expect(onMap()).toEqual([]);
+  });
+
+  it("focuses the message box after repeated, shared-square, duplicate, tenth, and double clicks while pointing when the box is in view", async () => {
+    await start();
+    const clickLikeBrowser = (x: number, y: number, detail = 1) => {
+      const view = (document.querySelector(".crt-map-marks") as HTMLElement).style.transform;
+      const [left = 0, top = 0, zoom = 1] = view.match(/-?[\d.]+/g)?.map(Number) ?? [];
+      const at = { clientX: left + (x + 0.5) * zoom * 16, clientY: top + (y + 0.5) * zoom * 16 };
+      fireEvent.pointerDown(canvas(), { ...at, pointerId: 1, button: 0, buttons: 1 });
+      canvas().focus();
+      fireEvent.pointerUp(canvas(), { ...at, pointerId: 1, button: 0, buttons: 0 });
+      fireEvent.click(canvas(), { ...at, detail });
+    };
+    const dragLikeBrowser = (from: readonly [number, number], to: readonly [number, number]) => {
+      const view = (document.querySelector(".crt-map-marks") as HTMLElement).style.transform;
+      const [left = 0, top = 0, zoom = 1] = view.match(/-?[\d.]+/g)?.map(Number) ?? [];
+      const spot = ([x, y]: readonly [number, number]) => ({
+        clientX: left + (x + 0.5) * zoom * 16,
+        clientY: top + (y + 0.5) * zoom * 16,
+      });
+      const [a, b] = [spot(from), spot(to)];
+      fireEvent.pointerDown(canvas(), { ...a, pointerId: 1, button: 0, buttons: 1 });
+      canvas().focus();
+      fireEvent.pointerMove(canvas(), { ...b, pointerId: 1, button: 0, buttons: 1 });
+      fireEvent.pointerUp(canvas(), { ...b, pointerId: 1, button: 0, buttons: 0 });
+      fireEvent.click(canvas(), { ...b, detail: 1 });
+    };
+    point();
+    // Shared square (8, 3): first click places ①, second click switches person on ①.
+    clickLikeBrowser(8, 3);
+    expect(document.activeElement).toBe(box());
+    clickLikeBrowser(8, 3);
+    expect(document.activeElement).toBe(box());
+    // Duplicate click on someone who already has a point (2, 4).
+    clickLikeBrowser(2, 4);
+    expect(document.activeElement).toBe(box());
+    clickLikeBrowser(2, 4);
+    expect(document.activeElement).toBe(box());
+    // Double click on bare ground.
+    clickLikeBrowser(1, 6, 1);
+    clickLikeBrowser(1, 6, 2);
+    fireEvent.doubleClick(canvas());
+    expect(document.activeElement).toBe(box());
+    // Drag to pan while pointing.
+    dragLikeBrowser([5, 5], [3, 5]);
+    expect(document.activeElement).toBe(box());
+    // Fill up to 9 points, then make a tenth click.
+    for (const x of [2, 3, 4, 5, 6, 7]) clickLikeBrowser(x, 6);
+    expect(onMap()).toHaveLength(9);
+    clickLikeBrowser(9, 6);
+    expect(document.activeElement).toBe(box());
+    // Typing "f" reaches the box, not full window.
+    fireEvent.keyDown(document.activeElement as Element, { key: "f" });
+    expect(document.querySelector("[data-filled]")).toBeNull();
+  });
+
+  it("decides message focus by whether the box is in view, not by wide", async () => {
+    window.innerWidth = 900;
+    const readSize = (side: "w" | "h") =>
+      function (this: Element) {
+        if (this.classList.contains("ws-panes")) return side === "w" ? 852 : 700;
+        if (this.classList.contains("crt-map-body")) return side === "w" ? 400 : 600;
+        if (this.classList.contains("crt-map-stage")) return side === "w" ? 400 : 300;
+        return 0;
+      };
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(readSize("w"));
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(readSize("h"));
+    await start();
+    point();
+    // Narrow and not full window: drawer covers chat, so focus stays off the message box.
+    canvas().focus();
+    click(6, 6);
+    expect(document.activeElement).not.toBe(box());
+    // Enter full window at 900 px: chat floats in view even though wide is false.
+    fireEvent.click(within(map()).getByRole("button", { name: "Fill the window" }));
+    await waitFor(() =>
+      expect(document.querySelector(".ws-panes")?.getAttribute("data-filled")).toBe("over"),
+    );
+    canvas().focus();
+    click(5, 6);
+    expect(document.activeElement).toBe(box());
+  });
+
+  it('hides "Back to message" when the message box is already in view in full window', async () => {
+    window.innerWidth = 900;
+    const readSize = (side: "w" | "h") =>
+      function (this: Element) {
+        if (this.classList.contains("ws-panes")) return side === "w" ? 852 : 700;
+        if (this.classList.contains("crt-map-body")) return side === "w" ? 400 : 600;
+        if (this.classList.contains("crt-map-stage")) return side === "w" ? 400 : 300;
+        return 0;
+      };
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(readSize("w"));
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(readSize("h"));
+    await start();
+    point();
+    expect(button("Back to message", map())).toBeTruthy();
+    fireEvent.click(within(map()).getByRole("button", { name: "Fill the window" }));
+    await waitFor(() =>
+      expect(document.querySelector(".ws-panes")?.getAttribute("data-filled")).toBe("over"),
+    );
+    expect(button("Back to message", map())).toBeNull();
+    expect(button("Done", map())).toBeTruthy();
+    // Done stops pointing and focuses the box without closing the map.
+    fireEvent.click(button("Done", map()));
+    expect([isPointing(), document.activeElement, map() !== null]).toEqual([false, box(), true]);
+  });
+
+  it("does not reuse a removed number while unused numbers remain, so undo does not remap a point", async () => {
+    await start();
+    type("Swap ");
+    point();
+    click(2, 4);
+    expect(box().value).toBe("Swap ①");
+    // Delete ① from text, then point somewhere else: must get ②, not ①.
+    type("Swap ");
+    click(6, 6);
+    expect(box().value).toBe("Swap ②");
+    // Undo brings ① back still meaning MOSS WARDEN, while ② is the square.
+    type("Swap ① and ②");
+    expect(onMap()).toEqual([ON_WARDEN, ON_GROUND]);
+  });
+
+  it("reuses a removed number only after all nine have been used", async () => {
+    await start();
+    point();
+    for (let x = 1; x <= 9; x++) click(x, 6);
+    expect(box().value).toBe("① ② ③ ④ ⑤ ⑥ ⑦ ⑧ ⑨");
+    fireEvent.click(button(/^Remove ③/, map()));
+    expect(onMap()).toHaveLength(8);
+    // All 1..9 have been used, so ③ is now reused.
+    click(2, 4);
+    expect(onMap().find((entry) => entry?.startsWith("③"))).toBe("③ MOSS WARDEN, Lower Stair");
+  });
+
+  it("removes point numbers through typeOver on × and Clear", async () => {
+    await start();
+    const commands: { cmd: string; active: Element | null; sel: string }[] = [];
+    const exec = vi.fn((cmd: string, _ui?: boolean, value?: string) => {
+      const input = box();
+      const [start, end] = [input.selectionStart, input.selectionEnd];
+      commands.push({ cmd, active: document.activeElement, sel: input.value.slice(start, end) });
+      input.setRangeText(cmd === "insertText" ? (value ?? "") : "", start, end, "end");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", { configurable: true, value: exec });
+    type("Swap ");
+    point();
+    click(2, 4);
+    click(6, 6);
+    click(5, 6);
+    expect(box().value).toBe("Swap ① ② ③");
+    commands.length = 0;
+    // Remove ① via × on the map toolbar while focus is on the × button.
+    const removeOne = button(/^Remove ①/, map());
+    removeOne.focus();
+    fireEvent.click(removeOne);
+    expect(box().value).toBe("Swap ② ③");
+    expect(commands).toEqual([{ cmd: "delete", active: box(), sel: " ①" }]);
+    commands.length = 0;
+    // Clear remaining points via Clear points on the map toolbar.
+    const clearBtn = button("Clear points", map());
+    clearBtn.focus();
+    fireEvent.click(clearBtn);
+    expect(box().value).toBe("Swap");
+    expect(commands).toEqual([
+      { cmd: "delete", active: box(), sel: " ②" },
+      { cmd: "delete", active: box(), sel: " ③" },
+    ]);
+  });
+
+  it('shows "Nine points is the most" when typed numbers take up the remaining slots', async () => {
+    await start();
+    type("①②③④⑤⑥⑦⑧⑨");
+    point();
+    expect(onMap()).toHaveLength(0);
+    expect(within(map()).getAllByText(/Nine points is the most/).length).toBeGreaterThan(0);
+    // Also when typed numbers combine with placed points to fill all nine.
+    type("① ② ③ ④ ⑤ ");
+    expect(within(map()).queryByText(/Nine points is the most/)).toBeNull();
+    for (const x of [1, 2, 3, 4]) click(x, 6);
+    expect(onMap()).toHaveLength(4);
+    expect(within(map()).getAllByText(/Nine points is the most/).length).toBeGreaterThan(0);
   });
 });

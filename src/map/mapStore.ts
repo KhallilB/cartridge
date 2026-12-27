@@ -92,6 +92,8 @@ export interface MapState {
   readonly review: Review | null;
   /** Whether a click on the map points at what is there, and never picks or moves it. */
   readonly pointing: boolean;
+  /** True when the open map's marks failed to load, so pointing is unavailable. */
+  readonly unread: boolean;
   /** Who on this map gets the keyboard, once they are there. It isn't a pick. */
   readonly shows: string | null;
   /** Whether a pointer rests on the map. */
@@ -158,6 +160,7 @@ export type MapAction =
   | { readonly type: "reviewShown" }
   | { readonly type: "startPointing" }
   | { readonly type: "stopPointing" }
+  | { readonly type: "unread"; readonly on: boolean }
   | { readonly type: "over"; readonly on: boolean }
   | { readonly type: "near"; readonly on: boolean };
 
@@ -189,6 +192,7 @@ const CLOSED: MapState = {
   agentAway: false,
   review: null,
   pointing: false,
+  unread: false,
   shows: null,
   over: false,
   near: false,
@@ -404,13 +408,19 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       return { ...state, review: { ...state.review, bring: undefined } };
     }
     case "startPointing": {
-      if (state.pointing) return state;
+      if (state.pointing || state.unread) return state;
       // Someone who was dropped is only still being read.
       const drag = state.drag?.dropped ? state.drag : null;
       return { ...state, pointing: true, drag, agentDue: false };
     }
     case "stopPointing":
       return state.pointing ? { ...state, pointing: false } : state;
+    case "unread": {
+      const pointing = action.on ? false : state.pointing;
+      return action.on === state.unread && pointing === state.pointing
+        ? state
+        : { ...state, unread: action.on, pointing };
+    }
     case "over":
       return action.on === state.over ? state : { ...state, over: action.on };
     case "near":

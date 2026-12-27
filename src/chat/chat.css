@@ -118,10 +118,16 @@
 .crt-chat-foot {
   position: relative;
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: var(--crt-space-2);
   min-height: 0;
   padding-bottom: var(--crt-space-3);
+}
+
+/* Lets a long notice shrink and scroll while the composer keeps its height. */
+.crt-chat-foot:has(> [role="alert"]) {
+  flex: 0 1 auto;
 }
 
 /* A long notice scrolls in a short chat, so the message box stays in sight. */
@@ -238,7 +244,7 @@
 
 .crt-composer .kb-textarea-control {
   min-block-size: 0;
-  max-block-size: 40vh;
+  max-block-size: min(40vh, 24cqh);
   padding: var(--crt-space-2);
   border: 0;
   outline: 0;
@@ -317,9 +323,15 @@
 .crt-composer-bar[data-points="true"] > .crt-attachments {
   order: -1;
   flex: 1 0 100%;
-  max-height: 104px;
+  max-height: min(104px, 18cqh);
   padding-inline: var(--crt-space-2);
   overflow-y: auto;
+}
+
+@container (height <= 260px) {
+  .crt-chat-foot:has(.crt-composer-bar[data-points="true"]) > .crt-chat-starters[style*="hidden"] {
+    display: none;
+  }
 }
 
 .crt-composer-bar[data-points="true"] > :last-child {

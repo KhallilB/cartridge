@@ -58,7 +58,7 @@ it("says in words where a tenth point of two messages was", () => {
 
 it("holds the same list of points until one of them changes", () => {
   const store = createDraftStore();
-  const points = mapPoints(store, { isLoose: false, takesFocus: false });
+  const points = mapPoints(store, { isLoose: false });
   store.set((now) => ({ ...now, text: "Go to" }));
   // With no message box on screen it goes to the end.
   points.place(spot(4), true);
@@ -68,4 +68,29 @@ it("holds the same list of points until one of them changes", () => {
   expect(store.points()).toBe(before);
   store.set((now) => ({ ...now, text: "Go" }));
   expect(store.points()).toEqual([]);
+});
+
+it("joinDrafts preserves sent text cleanly when the current box is empty", () => {
+  const sent = {
+    text: "Move ① there",
+    attachments: [bytes],
+    points: [at(1, 10)],
+  };
+  expect(joinDrafts(sent, { text: "", attachments: [] })).toEqual({
+    text: "Move ① there",
+    attachments: [bytes],
+    points: [at(1, 10)],
+  });
+  expect(joinDrafts(sent, { text: "   ", attachments: [] })).toEqual({
+    text: "Move ① there",
+    attachments: [bytes],
+    points: [at(1, 10)],
+  });
+  const loose: MapPoint = { ...at(1, 20), isLoose: true };
+  const merged = joinDrafts(sent, { text: "", attachments: [], points: [loose] });
+  expect(merged.text).toBe("Move ① there");
+  expect(squares(merged.points)).toEqual([
+    [1, 10],
+    [2, 20],
+  ]);
 });

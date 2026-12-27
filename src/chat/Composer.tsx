@@ -14,6 +14,7 @@ import type { StudioClient } from "../ipc/client";
 import type { AgentStatus, EntitySchema } from "../ipc/types";
 import type { MapPoint } from "../map/points";
 import { useEntitySearch } from "../shell/useEntitySearch";
+import { ActionTooltip } from "../ui/ActionTooltip";
 import { Glide } from "../ui/Glide";
 import {
   type Attachment,
@@ -50,7 +51,11 @@ export interface ComposerProps {
   readonly agentStatus: AgentStatus | null;
   readonly onSetUpAgent?: () => void;
   /** Pointing on the map, where there is one. */
-  readonly point?: { readonly isOn: boolean; readonly onChange: (on: boolean) => void };
+  readonly point?: {
+    readonly isOn: boolean;
+    readonly onChange: (on: boolean) => void;
+    readonly offReason?: string | undefined;
+  };
   /** What was pointed at and is in the text, each with its number. */
   readonly points?: readonly Attachment[];
   readonly onRemovePoint?: (n: number) => void;
@@ -83,7 +88,10 @@ export function Composer(props: ComposerProps) {
     limit: HITS_PER_KIND,
   });
   const offersPoint =
-    point && mention && POINT.toLowerCase().startsWith(mention.query.toLowerCase());
+    point &&
+    !point.offReason &&
+    mention &&
+    POINT.toLowerCase().startsWith(mention.query.toLowerCase());
   const options: readonly (Attachment | typeof POINT)[] = mention
     ? [
         ...(offersPoint ? ([POINT] as const) : []),
@@ -272,15 +280,29 @@ export function Composer(props: ComposerProps) {
             <span className="crt-voice-counts">{agentStatus?.model ?? "Set up an agent"}</span>
           </Button>
         )}
-        {point && (
-          <ToggleButton
-            size="sm"
-            pressed={point.isOn}
-            onPressedChange={(on) => (on ? startPointing() : point.onChange(false))}
-          >
-            Point
-          </ToggleButton>
-        )}
+        {point &&
+          (point.offReason ? (
+            <ActionTooltip label={point.offReason}>
+              <ToggleButton
+                size="sm"
+                pressed={false}
+                aria-disabled="true"
+                aria-description={point.offReason}
+                data-disabled=""
+                onPressedChange={() => {}}
+              >
+                Point
+              </ToggleButton>
+            </ActionTooltip>
+          ) : (
+            <ToggleButton
+              size="sm"
+              pressed={point.isOn}
+              onPressedChange={(on) => (on ? startPointing() : point.onChange(false))}
+            >
+              Point
+            </ToggleButton>
+          ))}
         <ul className="crt-attachments" aria-label="Attached">
           {[...points, ...draft.attachments].map((item) => (
             <li key={attachmentKey(item)} className="crt-attachment crt-arrive">

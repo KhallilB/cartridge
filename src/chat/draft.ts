@@ -86,18 +86,44 @@ export function removePoints(store: DraftStore, numbers: readonly number[]) {
 export interface PlacesPoints {
   /** They stay on the map alone, as there is no agent to write to. */
   readonly isLoose: boolean;
-  /** The message box is in sight, so it gets the keyboard after a click on the map. */
-  readonly takesFocus: boolean;
+}
+
+/** True when the message box is visible and not covered by a narrow side panel. */
+export function isBoxInView(box: HTMLTextAreaElement | null): boolean {
+  if (!box || !box.isConnected || box.disabled || box.closest("[hidden], [inert]")) return false;
+  const centre = box.closest<HTMLElement>(".ws-centre");
+  if (!centre) return true;
+  if (centre.style.pointerEvents === "none" || centre.style.opacity === "0") return false;
+  const panes = centre.closest<HTMLElement>(".ws-panes");
+  const drawer = panes?.querySelector<HTMLElement>(":scope > .ws-drawer");
+  if (!drawer || drawer.hidden || drawer.hasAttribute("inert")) return true;
+  if (panes?.dataset.filled === "over") return true;
+  if (centre.closest(".ws-shell")?.getAttribute("data-wide") === "true") return true;
+  const [a, b] = [box.getBoundingClientRect(), drawer.getBoundingClientRect()];
+  const hasRects = a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0;
+  return hasRects
+    ? a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top
+    : false;
 }
 
 /** The points of the message in `store`, for the map. */
-export function mapPoints(store: DraftStore, { isLoose, takesFocus }: PlacesPoints): MapPoints {
+export function mapPoints(store: DraftStore, { isLoose }: PlacesPoints): MapPoints {
   const update = (change: (points: readonly MapPoint[]) => readonly MapPoint[]) =>
     store.set((now) => ({ ...now, points: change(now.points ?? NO_POINTS) }));
+  const focusBox = () => {
+    const box = store.box.current;
+    if (!isLoose && isBoxInView(box)) box?.focus({ preventScroll: true });
+  };
   return {
     get: store.points,
     subscribe: store.subscribe,
+    isFull() {
+      const { text, points = NO_POINTS } = store.get();
+      return freeNumber(text, points) === null;
+    },
+    focus: focusBox,
     place(spot, byPointer) {
+      if (byPointer) focusBox();
       const { text, points = NO_POINTS } = store.get();
       const n = freeNumber(text, points);
       if (n === null) return null;
@@ -106,10 +132,7 @@ export function mapPoints(store: DraftStore, { isLoose, takesFocus }: PlacesPoin
       const box = store.box.current;
       if (isLoose) return n;
       if (!box) store.set((now) => ({ ...now, text: `${now.text} ${pointMark(n)}`.trimStart() }));
-      else {
-        if (byPointer && takesFocus) box.focus({ preventScroll: true });
-        typeNumber(box, n);
-      }
+      else typeNumber(box, n);
       return n;
     },
     change: (n, spot) =>

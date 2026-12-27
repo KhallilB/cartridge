@@ -4,13 +4,10 @@ import {
   KEPT_OLDER,
   buildRevertProposePayload,
   evaluateProposal,
-<<<<<<< HEAD
+  formatFieldValue,
   heldOver,
   holdOn,
   newestOf,
-=======
-  formatFieldValue,
->>>>>>> khallil/pr4-screens
   parseAgentFocusPayload,
   parseProposalPayload,
   wasHeld,

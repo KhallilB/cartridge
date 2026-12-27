@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
 use super::{
-    AdapterError, AuthoringDiagnostic, AuthoringMutation, ByteDiffHunk, BytePatch,
+    AdapterError, AuthoringDiagnostic, AuthoringMutation, BitFlagSpec, ByteDiffHunk, BytePatch,
     CapabilityDescriptor, CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema,
     EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldLimit, FieldType,
-    FieldValue, GameAdapter, MemberSchema, Outcome, OutcomePart, PlatformAdapter, PlatformError,
-    ProfileMatch, RecordView, RomHeader, SchemaOperation, StagedEdit,
+    FieldValue, GameAdapter, IntStorage, ListFieldSpec, MemberSchema, NameEntry, Outcome,
+    OutcomePart, PlatformAdapter, PlatformError, ProfileMatch, RecordView, RomHeader,
+    ScaledIntSpec, ScaledIntValue, SchemaOperation, StagedEdit,
 };
 
 struct SyntheticPlatform;
@@ -802,4 +803,128 @@ fn member_schema_and_field_display_serde_round_trip_and_backward_compat_defaults
     assert!(full_json.contains(r#""count_field":"crew_size""#));
     assert!(full_json.contains(r#""order_field":"crew_order""#));
     assert!(full_json.contains(r#""new_slot_sentinel":255"#));
+}
+
+#[test]
+fn sdk_new_value_kinds_serde_round_trip_and_scaled_int_rejects_empty_or_unknown_fields() {
+    let field_types = [
+        (FieldType::I32, r#"{"kind":"i32"}"#),
+        (
+            FieldType::ScaledInt(ScaledIntSpec {
+                storage: IntStorage::U16,
+                raw_max: 255,
+                display_max: 31,
+            }),
+            r#"{"kind":"scaled_int","storage":"u16","raw_max":255,"display_max":31}"#,
+        ),
+        (
+            FieldType::Bitset {
+                bits: vec![
+                    BitFlagSpec {
+                        bit: 0,
+                        label: "Rigging".into(),
+                        description: Some("Handles sails".into()),
+                    },
+                    BitFlagSpec {
+                        bit: 3,
+                        label: "Signal".into(),
+                        description: None,
+                    },
+                ],
+                min_selected: Some(1),
+                max_selected: Some(2),
+            },
+            r#"{"kind":"bitset","bits":[{"bit":0,"label":"Rigging","description":"Handles sails"},{"bit":3,"label":"Signal"}],"min_selected":1,"max_selected":2}"#,
+        ),
+        (
+            FieldType::List(ListFieldSpec {
+                item_type: Box::new(FieldType::U16),
+                item_constraints: FieldConstraints {
+                    min: Some(1),
+                    max: Some(350),
+                    readonly: false,
+                },
+                min_len: 1,
+                max_len: 4,
+                empty_value: Some(Box::new(FieldValue::U16(0))),
+                gapless: true,
+                unique: false,
+            }),
+            r#"{"kind":"list","item_type":{"kind":"u16"},"item_constraints":{"min":1,"max":350,"readonly":false},"min_len":1,"max_len":4,"empty_value":{"kind":"u16","value":0},"gapless":true,"unique":false}"#,
+        ),
+    ];
+    for (ft, expected_json) in field_types {
+        let json = serde_json::to_string(&ft).expect("serialize field type");
+        assert_eq!(json, expected_json);
+        let back: FieldType = serde_json::from_str(&json).expect("deserialize field type");
+        assert_eq!(back, ft);
+    }
+
+    let values = [
+        (
+            FieldValue::I32(-120_000),
+            r#"{"kind":"i32","value":-120000}"#,
+        ),
+        (
+            FieldValue::ScaledInt(ScaledIntValue {
+                display: Some(15),
+                raw: None,
+            }),
+            r#"{"kind":"scaled_int","value":{"display":15}}"#,
+        ),
+        (
+            FieldValue::ScaledInt(ScaledIntValue {
+                display: None,
+                raw: Some(300),
+            }),
+            r#"{"kind":"scaled_int","value":{"raw":300}}"#,
+        ),
+        (
+            FieldValue::ScaledInt(ScaledIntValue {
+                display: Some(12),
+                raw: Some(100),
+            }),
+            r#"{"kind":"scaled_int","value":{"display":12,"raw":100}}"#,
+        ),
+        (FieldValue::Bitset(0b1001), r#"{"kind":"bitset","value":9}"#),
+        (
+            FieldValue::List(vec![FieldValue::U16(12), FieldValue::U16(34)]),
+            r#"{"kind":"list","value":[{"kind":"u16","value":12},{"kind":"u16","value":34}]}"#,
+        ),
+    ];
+    for (val, expected_json) in values {
+        let json = serde_json::to_string(&val).expect("serialize field value");
+        assert_eq!(json, expected_json);
+        let back: FieldValue = serde_json::from_str(&json).expect("deserialize field value");
+        assert_eq!(back, val);
+    }
+
+    // ScaledIntValue rejects {} and unknown keys.
+    assert!(serde_json::from_str::<ScaledIntValue>("{}").is_err());
+    assert!(serde_json::from_str::<FieldValue>(r#"{"kind":"scaled_int","value":{}}"#).is_err());
+    assert!(serde_json::from_str::<ScaledIntValue>(r#"{"display":10,"extra":1}"#).is_err());
+    assert!(serde_json::from_str::<FieldValue>(
+        r#"{"kind":"scaled_int","value":{"display":10,"extra":1}}"#
+    )
+    .is_err());
+
+    // NameEntry supports optional detail while preserving backward compatibility.
+    let old_entry: NameEntry =
+        serde_json::from_str(r#"{"value":4,"name":"Anchor"}"#).expect("old NameEntry");
+    assert_eq!(old_entry.detail, None);
+    let old_out = serde_json::to_string(&old_entry).expect("serialize old NameEntry");
+    assert!(!old_out.contains("detail"));
+
+    let detailed = NameEntry {
+        value: 4,
+        name: "Anchor".into(),
+        detail: Some("Heavy · 90".into()),
+    };
+    let det_json = serde_json::to_string(&detailed).expect("serialize detailed NameEntry");
+    assert_eq!(
+        det_json,
+        r#"{"value":4,"name":"Anchor","detail":"Heavy · 90"}"#
+    );
+    let det_back: NameEntry = serde_json::from_str(&det_json).expect("deserialize detailed");
+    assert_eq!(det_back, detailed);
 }

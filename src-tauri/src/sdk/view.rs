@@ -10,6 +10,9 @@ use super::schema::FieldValue;
 pub struct NameEntry {
     pub value: u32,
     pub name: String,
+    /// Concise secondary metadata for pickers and agents (e.g., "Heavy · 90").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

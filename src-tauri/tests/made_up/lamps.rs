@@ -127,6 +127,7 @@ impl GameAdapter for LampAdapter {
         let names = (0..).zip(GLOWS).map(|(value, name)| NameEntry {
             value,
             name: name.into(),
+            detail: None,
         });
         Ok(names.collect())
     }

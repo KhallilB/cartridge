@@ -169,6 +169,7 @@ impl GameAdapter for BoatAdapter {
         let sails = (0..).zip(SAILS).map(|(value, (name, _))| NameEntry {
             value,
             name: name.into(),
+            detail: None,
         });
         Ok(sails.collect())
     }

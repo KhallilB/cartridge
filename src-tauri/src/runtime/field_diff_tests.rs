@@ -407,6 +407,7 @@ impl GameAdapter for CrewAdapter {
         let named = jobs.map(|(value, name)| NameEntry {
             value,
             name: name.into(),
+            detail: None,
         });
         Ok(named.collect())
     }

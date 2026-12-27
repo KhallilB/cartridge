@@ -225,6 +225,7 @@ impl GameAdapter for GuildAdapter {
         let trades = (0..).zip(TRADES).map(|(value, (name, _))| NameEntry {
             value,
             name: name.into(),
+            detail: None,
         });
         Ok(trades.collect())
     }

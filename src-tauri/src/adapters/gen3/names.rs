@@ -186,7 +186,13 @@ impl<'a> NameReader<'a> {
 pub(crate) fn list_names(rom: &[u8], cfg: &NameListConfig) -> Result<Vec<NameEntry>, AdapterError> {
     let names = NameReader::open(rom, cfg)?;
     let entries = (0..u32::try_from(names.count()).unwrap_or(u32::MAX))
-        .filter_map(|value| names.shown(value).map(|name| NameEntry { value, name }))
+        .filter_map(|value| {
+            names.shown(value).map(|name| NameEntry {
+                value,
+                name,
+                detail: None,
+            })
+        })
         .collect();
     Ok(entries)
 }
@@ -377,6 +383,7 @@ mod tests {
         let entry = |value: u32, name: &str| NameEntry {
             value,
             name: name.into(),
+            detail: None,
         };
         assert_eq!(names, [entry(0, "Scout"), entry(2, "Medic")]);
     }

@@ -7,8 +7,9 @@ use serde_json::{json, Value};
 use crate::runtime::entities::{map_adapter_error, reject_overlapping_patches, EntityEditItem};
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
-    AdapterError, BytePatch, EntityId, EntitySchema, FieldDescriptor, FieldLimit, FieldType,
-    FieldValue, GameAdapter, RecordView, StagedEdit,
+    AdapterError, BitFlagSpec, BytePatch, EntityId, EntitySchema, FieldConstraints,
+    FieldDescriptor, FieldLimit, FieldType, FieldValue, GameAdapter, ListFieldSpec, RecordView,
+    ScaledIntSpec, ScaledIntValue, StagedEdit,
 };
 
 /// Reads each value on its own, so a bad one is named instead of failing the whole request.
@@ -23,13 +24,20 @@ pub(super) fn read_values(
         let known = find_field(schemas, &edit.schema_id, field);
         let held = before.and_then(|v| v.record.fields.get(field));
         let limit = before.and_then(|v| v.limits.get(field));
-        let can_be = |read: &FieldValue| match (held, known) {
-            // What the record already holds is never an error.
-            (Some(held), _) if held == read => true,
-            (_, Some(f)) if f.constraints.readonly => false,
-            (Some(_), Some(f)) => fits_kind(&f.field_type, read) && in_range(f, limit, read),
-            // The adapter explains a value the record lacks.
-            _ => true,
+        let can_be = |read: &FieldValue| {
+            if known.is_some_and(|f| has_nested_list_type(&f.field_type))
+                || has_nested_list_value(read)
+            {
+                return false;
+            }
+            match (held, known) {
+                // What the record already holds is never an error.
+                (Some(held), _) if values_equivalent(known, held, read) => true,
+                (_, Some(f)) if f.constraints.readonly => false,
+                (Some(_), Some(f)) => fits_kind(&f.field_type, read) && in_range(f, limit, read),
+                // The adapter explains a value the record lacks.
+                _ => true,
+            }
         };
         let read = serde_json::from_value::<FieldValue>(value.clone()).ok();
         let Some(read) = read.filter(can_be) else {
@@ -55,7 +63,10 @@ pub(super) fn check_limits_after(
         let held = before.and_then(|v| v.record.fields.get(field));
         let limit = after.limits.get(field);
         let known = find_field(schemas, &edit.schema_id, field);
-        let broken = known.filter(|f| held != Some(value) && !in_range(f, limit, value));
+        let unchanged = held.is_some_and(|h| values_equivalent(known, h, value));
+        let nested = known.is_some_and(|f| has_nested_list_type(&f.field_type))
+            || has_nested_list_value(value);
+        let broken = known.filter(|f| nested || (!unchanged && !in_range(f, limit, value)));
         if let Some(broken) = broken {
             return Err(bad_value(broken, &json!(value), limit));
         }
@@ -63,34 +74,203 @@ pub(super) fn check_limits_after(
     Ok(())
 }
 
-/// False only for a number past its limits: the record's own, or else its field's.
+fn values_equivalent(
+    field: Option<&FieldDescriptor>,
+    held: &FieldValue,
+    value: &FieldValue,
+) -> bool {
+    if held == value {
+        return true;
+    }
+    if let (
+        Some(FieldDescriptor {
+            field_type: FieldType::ScaledInt(spec),
+            ..
+        }),
+        FieldValue::ScaledInt(cur),
+        FieldValue::ScaledInt(req),
+    ) = (field, held, value)
+    {
+        return spec.values_equivalent(*cur, *req);
+    }
+    false
+}
+
+fn has_nested_list_type(field_type: &FieldType) -> bool {
+    matches!(field_type, FieldType::List(spec) if matches!(*spec.item_type, FieldType::List(_)))
+}
+
+fn has_nested_list_value(value: &FieldValue) -> bool {
+    matches!(value, FieldValue::List(items) if items.iter().any(|item| matches!(item, FieldValue::List(_))))
+}
+
+fn declared_bit_mask(bits: &[BitFlagSpec]) -> u32 {
+    bits.iter()
+        .filter(|flag| flag.bit < 32)
+        .fold(0u32, |acc, flag| acc | (1u32 << flag.bit))
+}
+
+/// False when a value violates its type or record limits.
 fn in_range(field: &FieldDescriptor, limit: Option<&FieldLimit>, value: &FieldValue) -> bool {
-    let number: i64 = match *value {
-        FieldValue::U8(v) => v.into(),
-        FieldValue::U16(v) => v.into(),
-        FieldValue::U32(v) => v.into(),
-        FieldValue::I8(v) => v.into(),
-        FieldValue::I16(v) => v.into(),
-        _ => return true,
+    value_in_range(&field.field_type, &field.constraints, limit, value)
+}
+
+fn value_in_range(
+    field_type: &FieldType,
+    constraints: &FieldConstraints,
+    limit: Option<&FieldLimit>,
+    value: &FieldValue,
+) -> bool {
+    match (field_type, value) {
+        (
+            FieldType::U8
+            | FieldType::U16
+            | FieldType::U32
+            | FieldType::I8
+            | FieldType::I16
+            | FieldType::I32,
+            _,
+        ) => {
+            let Some(number) = int_value(value) else {
+                return false;
+            };
+            number_range_for(field_type, constraints, limit)
+                .is_none_or(|(min, max)| (min..=max).contains(&number))
+        }
+        (FieldType::ScaledInt(spec), FieldValue::ScaledInt(val)) => scaled_in_range(*spec, *val),
+        (
+            FieldType::Bitset {
+                bits,
+                min_selected,
+                max_selected,
+            },
+            FieldValue::Bitset(mask),
+        ) => bitset_in_range(bits, *min_selected, *max_selected, *mask),
+        (FieldType::List(spec), FieldValue::List(items)) => list_in_range(spec, items),
+        _ => true,
+    }
+}
+
+fn int_value(value: &FieldValue) -> Option<i64> {
+    match *value {
+        FieldValue::U8(v) => Some(v.into()),
+        FieldValue::U16(v) => Some(v.into()),
+        FieldValue::U32(v) => Some(v.into()),
+        FieldValue::I8(v) => Some(v.into()),
+        FieldValue::I16(v) => Some(v.into()),
+        FieldValue::I32(v) => Some(v.into()),
+        _ => None,
+    }
+}
+
+fn scaled_in_range(spec: ScaledIntSpec, val: ScaledIntValue) -> bool {
+    if !spec.is_valid() {
+        return false;
+    }
+    match (val.display, val.raw) {
+        (None, None) => false,
+        (Some(d), None) => d <= spec.display_max,
+        (None, Some(r)) => r <= spec.raw_max,
+        (Some(d), Some(r)) => {
+            d <= spec.display_max && r <= spec.raw_max && spec.raw_to_display(r) == Some(d)
+        }
+    }
+}
+
+fn bitset_in_range(
+    bits: &[BitFlagSpec],
+    min_selected: Option<u8>,
+    max_selected: Option<u8>,
+    mask: u32,
+) -> bool {
+    let declared = declared_bit_mask(bits);
+    if mask & !declared != 0 {
+        return false;
+    }
+    let count = mask.count_ones();
+    min_selected.is_none_or(|min| count >= u32::from(min))
+        && max_selected.is_none_or(|max| count <= u32::from(max))
+}
+
+fn has_gap(spec: &ListFieldSpec, items: &[FieldValue]) -> bool {
+    if !spec.gapless {
+        return false;
+    }
+    let Some(empty) = spec.empty_value.as_deref() else {
+        return false;
     };
-    number_range(field, limit).is_none_or(|(min, max)| (min..=max).contains(&number))
+    let mut seen_empty = false;
+    for item in items {
+        if item == empty {
+            seen_empty = true;
+        } else if seen_empty {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_duplicate(spec: &ListFieldSpec, items: &[FieldValue]) -> bool {
+    if !spec.unique {
+        return false;
+    }
+    for (idx, a) in items.iter().enumerate() {
+        if spec.empty_value.as_deref() == Some(a) {
+            continue;
+        }
+        if items.get(idx + 1..).is_some_and(|rest| rest.contains(a)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn list_in_range(spec: &ListFieldSpec, items: &[FieldValue]) -> bool {
+    if matches!(*spec.item_type, FieldType::List(_)) {
+        return false;
+    }
+    if items.len() < spec.min_len || items.len() > spec.max_len {
+        return false;
+    }
+    if has_gap(spec, items) || has_duplicate(spec, items) {
+        return false;
+    }
+    items.iter().all(|item| {
+        if matches!(item, FieldValue::List(_)) {
+            return false;
+        }
+        if !spec.gapless && spec.empty_value.as_deref() == Some(item) {
+            return true;
+        }
+        fits_kind(&spec.item_type, item)
+            && value_in_range(&spec.item_type, &spec.item_constraints, None, item)
+    })
 }
 
 fn fits_kind(field_type: &FieldType, value: &FieldValue) -> bool {
-    matches!(
-        (field_type, value),
+    match (field_type, value) {
         (FieldType::U8, FieldValue::U8(_))
-            | (FieldType::U16, FieldValue::U16(_))
-            | (FieldType::U32, FieldValue::U32(_))
-            | (FieldType::I8, FieldValue::I8(_))
-            | (FieldType::I16, FieldValue::I16(_))
-            | (FieldType::Bool, FieldValue::Bool(_))
-            | (FieldType::Text { .. }, FieldValue::Text(_))
-            | (FieldType::Pointer, FieldValue::Pointer(_))
-            | (FieldType::Enum { .. }, FieldValue::Enum(_))
-            | (FieldType::Bytes { .. }, FieldValue::Bytes(_))
-            | (FieldType::EntityRef { .. }, FieldValue::EntityRef(_))
-    )
+        | (FieldType::U16, FieldValue::U16(_))
+        | (FieldType::U32, FieldValue::U32(_))
+        | (FieldType::I8, FieldValue::I8(_))
+        | (FieldType::I16, FieldValue::I16(_))
+        | (FieldType::I32, FieldValue::I32(_))
+        | (FieldType::Bool, FieldValue::Bool(_))
+        | (FieldType::Text { .. }, FieldValue::Text(_))
+        | (FieldType::Pointer, FieldValue::Pointer(_))
+        | (FieldType::Enum { .. }, FieldValue::Enum(_))
+        | (FieldType::Bytes { .. }, FieldValue::Bytes(_))
+        | (FieldType::EntityRef { .. }, FieldValue::EntityRef(_))
+        | (FieldType::ScaledInt(_), FieldValue::ScaledInt(_))
+        | (FieldType::Bitset { .. }, FieldValue::Bitset(_)) => true,
+        (FieldType::List(spec), FieldValue::List(items)) => {
+            !matches!(*spec.item_type, FieldType::List(_))
+                && items.iter().all(|item| {
+                    !matches!(item, FieldValue::List(_)) && fits_kind(&spec.item_type, item)
+                })
+        }
+        _ => false,
+    }
 }
 
 fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>) -> String {
@@ -99,6 +279,78 @@ fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>)
         return format!("{label}: can't be changed");
     }
     let how = || format!("{label}: {}", what_to_send(field, Some(value), limit));
+    match &field.field_type {
+        FieldType::ScaledInt(spec) => {
+            if let Ok(FieldValue::ScaledInt(v)) =
+                serde_json::from_value::<FieldValue>(value.clone())
+            {
+                if v.display.is_some_and(|d| d > spec.display_max) {
+                    return format!("{label}: must be 0 to {}", spec.display_max);
+                }
+                if let (Some(d), Some(r)) = (v.display, v.raw) {
+                    if r > spec.raw_max || spec.raw_to_display(r) != Some(d) {
+                        return how();
+                    }
+                }
+                if v.raw.is_some_and(|r| r > spec.raw_max) {
+                    return format!("{label}: raw must be 0 to {}", spec.raw_max);
+                }
+            }
+            return how();
+        }
+        FieldType::Bitset {
+            bits,
+            min_selected,
+            max_selected,
+        } => {
+            if let Ok(FieldValue::Bitset(mask)) =
+                serde_json::from_value::<FieldValue>(value.clone())
+            {
+                let declared = declared_bit_mask(bits);
+                if mask & !declared != 0 {
+                    return format!("{label}: contains unknown flags");
+                }
+                let count = mask.count_ones();
+                if let Some(min) = min_selected.filter(|&min| count < u32::from(min)) {
+                    return format!("{label}: select at least {min}");
+                }
+                if let Some(max) = max_selected.filter(|&max| count > u32::from(max)) {
+                    return format!("{label}: select at most {max}");
+                }
+            }
+            return how();
+        }
+        FieldType::List(spec) => {
+            if matches!(*spec.item_type, FieldType::List(_)) {
+                return format!("{label}: nested lists are not supported");
+            }
+            if let Ok(FieldValue::List(items)) = serde_json::from_value::<FieldValue>(value.clone())
+            {
+                if items.iter().any(|item| matches!(item, FieldValue::List(_))) {
+                    return format!("{label}: nested lists are not supported");
+                }
+                if items.len() < spec.min_len {
+                    return format!("{label}: must have at least {}", spec.min_len);
+                }
+                if items.len() > spec.max_len {
+                    return format!("{label}: can have at most {}", spec.max_len);
+                }
+                if has_gap(spec, &items) {
+                    return format!("{label}: can't leave an empty slot before another entry");
+                }
+                if has_duplicate(spec, &items) {
+                    return format!("{label}: can't repeat entries");
+                }
+                if let Some((min, max)) =
+                    number_range_for(&spec.item_type, &spec.item_constraints, None)
+                {
+                    return format!("{label}: entries must be {min} to {max}");
+                }
+            }
+            return how();
+        }
+        _ => {}
+    }
     let Some((min, max)) = number_range(field, limit) else {
         return how();
     };
@@ -119,18 +371,60 @@ fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>)
 /// The whole numbers this field takes, or `None` when it isn't a number.
 /// The record's own limit replaces the field's. Neither goes past what the type holds.
 fn number_range(field: &FieldDescriptor, limit: Option<&FieldLimit>) -> Option<(i64, i64)> {
-    let (smallest, largest) = match field.field_type {
+    number_range_for(&field.field_type, &field.constraints, limit)
+}
+
+fn number_range_for(
+    field_type: &FieldType,
+    bounds: &FieldConstraints,
+    limit: Option<&FieldLimit>,
+) -> Option<(i64, i64)> {
+    let (smallest, largest) = match field_type {
         FieldType::U8 => (0, u8::MAX.into()),
         FieldType::U16 => (0, u16::MAX.into()),
         FieldType::U32 => (0, u32::MAX.into()),
         FieldType::I8 => (i8::MIN.into(), i8::MAX.into()),
         FieldType::I16 => (i16::MIN.into(), i16::MAX.into()),
+        FieldType::I32 => (i32::MIN.into(), i32::MAX.into()),
         _ => return None,
     };
-    let bounds = &field.constraints;
     let (min, max) = limit.map_or((bounds.min, bounds.max), |l| (l.min, l.max));
     let within = |end: Option<i64>, or: i64| end.map_or(or, |end| end.clamp(smallest, largest));
     Some((within(min, smallest), within(max, largest)))
+}
+
+fn example_scalar(field_type: &FieldType, bounds: &FieldConstraints) -> Value {
+    let number =
+        number_range_for(field_type, bounds, None).map_or(0, |(min, max)| 5.max(min).min(max));
+    match field_type {
+        FieldType::U8 => json!({"kind": "u8", "value": number}),
+        FieldType::U16 => json!({"kind": "u16", "value": number}),
+        FieldType::U32 => json!({"kind": "u32", "value": number}),
+        FieldType::I8 => json!({"kind": "i8", "value": number}),
+        FieldType::I16 => json!({"kind": "i16", "value": number}),
+        FieldType::I32 => json!({"kind": "i32", "value": number}),
+        FieldType::Bool => json!({"kind": "bool", "value": true}),
+        FieldType::Text { .. } => json!({"kind": "text", "value": "A"}),
+        FieldType::Pointer => json!({"kind": "pointer", "value": 0}),
+        FieldType::Enum { variants } => json!({"kind": "enum", "value": variants.first()}),
+        FieldType::Bytes { len } => json!({"kind": "bytes", "value": vec![0; *len]}),
+        FieldType::EntityRef { .. } => json!({"kind": "entity_ref", "value": "1"}),
+        FieldType::ScaledInt(spec) => {
+            json!({"kind": "scaled_int", "value": {"display": 15.min(spec.display_max)}})
+        }
+        FieldType::Bitset {
+            bits, min_selected, ..
+        } => {
+            let take = usize::from(min_selected.unwrap_or(1));
+            let mask = bits
+                .iter()
+                .filter(|f| f.bit < 32)
+                .take(take)
+                .fold(0u32, |acc, f| acc | (1u32 << f.bit));
+            json!({"kind": "bitset", "value": mask})
+        }
+        FieldType::List(_) => json!({"kind": "list", "value": []}),
+    }
 }
 
 /// How to write this field's value. Only agents get this, since the app always sends the right kind.
@@ -140,6 +434,20 @@ fn what_to_send(
     sent: Option<&Value>,
     limit: Option<&FieldLimit>,
 ) -> String {
+    if let FieldType::ScaledInt(spec) = &field.field_type {
+        let inner = sent.map(|sent| sent.get("value").unwrap_or(sent));
+        let given_display = inner
+            .and_then(|v| {
+                v.get("display")
+                    .and_then(Value::as_u64)
+                    .or_else(|| v.as_u64())
+            })
+            .and_then(|d| u32::try_from(d).ok())
+            .filter(|&d| d <= spec.display_max);
+        let display = given_display.unwrap_or_else(|| 15.min(spec.display_max));
+        let example = json!({"kind": "scaled_int", "value": {"display": display}});
+        return format!("send {} as {example}", field.name);
+    }
     let number = number_range(field, limit).map_or(0, |(min, max)| 5.max(min).min(max));
     let (kind, plain) = match &field.field_type {
         FieldType::U8 => ("u8", json!(number)),
@@ -147,12 +455,34 @@ fn what_to_send(
         FieldType::U32 => ("u32", json!(number)),
         FieldType::I8 => ("i8", json!(number)),
         FieldType::I16 => ("i16", json!(number)),
+        FieldType::I32 => ("i32", json!(number)),
         FieldType::Bool => ("bool", json!(true)),
         FieldType::Text { .. } => ("text", json!("A")),
         FieldType::Pointer => ("pointer", json!(0)),
         FieldType::Enum { variants } => ("enum", json!(variants.first())),
         FieldType::Bytes { len } => ("bytes", json!(vec![0; *len])),
         FieldType::EntityRef { .. } => ("entity_ref", json!("1")),
+        FieldType::ScaledInt(_) => unreachable!(),
+        FieldType::Bitset {
+            bits, min_selected, ..
+        } => {
+            let take = usize::from(min_selected.unwrap_or(1));
+            let mask = bits
+                .iter()
+                .filter(|f| f.bit < 32)
+                .take(take)
+                .fold(0u32, |acc, f| acc | (1u32 << f.bit));
+            ("bitset", json!(mask))
+        }
+        FieldType::List(spec) => {
+            let items = if matches!(*spec.item_type, FieldType::List(_)) || spec.max_len == 0 {
+                Vec::new()
+            } else {
+                let count = spec.min_len.max(1).min(spec.max_len);
+                vec![example_scalar(&spec.item_type, &spec.item_constraints); count]
+            };
+            ("list", json!(items))
+        }
     };
     let written = |value: &Value| json!({"kind": kind, "value": value});
     let can_hold = |value: &&Value| {
@@ -161,7 +491,7 @@ fn what_to_send(
             (FieldType::Text { max_len }, FieldValue::Text(v)) => v.chars().count() <= *max_len,
             (FieldType::Enum { variants }, FieldValue::Enum(v)) => variants.contains(v),
             (FieldType::Bytes { len }, FieldValue::Bytes(v)) => v.len() == *len,
-            _ => in_range(field, limit, &read),
+            _ => fits_kind(&field.field_type, &read) && in_range(field, limit, &read),
         })
     };
     // An agent may send the bare value.
@@ -352,5 +682,288 @@ mod tests {
             let given = serde_json::json!({"kind": "u8", "value": given});
             assert_eq!(bad_value(&crew, &given, Some(limit)), reason);
         }
+    }
+
+    #[test]
+    fn runtime_edit_reasons_refuses_nested_list_empty_scaled_int_and_matches_display_noop() {
+        use crate::sdk::{
+            BitFlagSpec, EntityRecord, IntStorage, ListFieldSpec, ScaledIntSpec, ScaledIntValue,
+        };
+
+        let scaled_spec = ScaledIntSpec {
+            storage: IntStorage::U16,
+            raw_max: 255,
+            display_max: 31,
+        };
+        let schema = EntitySchema {
+            id: "vessels".into(),
+            label: "Vessels".into(),
+            fields: vec![
+                FieldDescriptor {
+                    name: "balance".into(),
+                    label: "Balance".into(),
+                    field_type: FieldType::I32,
+                    constraints: FieldConstraints {
+                        min: Some(-500),
+                        max: Some(500),
+                        readonly: false,
+                    },
+                    display: FieldDisplay::default(),
+                },
+                FieldDescriptor {
+                    name: "strength".into(),
+                    label: "Strength".into(),
+                    field_type: FieldType::ScaledInt(scaled_spec),
+                    constraints: FieldConstraints::default(),
+                    display: FieldDisplay::default(),
+                },
+                FieldDescriptor {
+                    name: "flags".into(),
+                    label: "Flags".into(),
+                    field_type: FieldType::Bitset {
+                        bits: vec![
+                            BitFlagSpec {
+                                bit: 0,
+                                label: "Rig".into(),
+                                description: None,
+                            },
+                            BitFlagSpec {
+                                bit: 1,
+                                label: "Signal".into(),
+                                description: None,
+                            },
+                            BitFlagSpec {
+                                bit: 2,
+                                label: "Repair".into(),
+                                description: None,
+                            },
+                        ],
+                        min_selected: Some(1),
+                        max_selected: Some(2),
+                    },
+                    constraints: FieldConstraints::default(),
+                    display: FieldDisplay::default(),
+                },
+                FieldDescriptor {
+                    name: "skills".into(),
+                    label: "Skills".into(),
+                    field_type: FieldType::List(ListFieldSpec {
+                        item_type: Box::new(FieldType::U16),
+                        item_constraints: FieldConstraints {
+                            min: Some(1),
+                            max: Some(300),
+                            readonly: false,
+                        },
+                        min_len: 1,
+                        max_len: 4,
+                        empty_value: Some(Box::new(FieldValue::U16(0))),
+                        gapless: true,
+                        unique: true,
+                    }),
+                    constraints: FieldConstraints::default(),
+                    display: FieldDisplay::default(),
+                },
+                FieldDescriptor {
+                    name: "nested".into(),
+                    label: "Nested".into(),
+                    field_type: FieldType::List(ListFieldSpec {
+                        item_type: Box::new(FieldType::List(ListFieldSpec {
+                            item_type: Box::new(FieldType::U8),
+                            item_constraints: FieldConstraints::default(),
+                            min_len: 0,
+                            max_len: 2,
+                            empty_value: None,
+                            gapless: false,
+                            unique: false,
+                        })),
+                        item_constraints: FieldConstraints::default(),
+                        min_len: 0,
+                        max_len: 2,
+                        empty_value: None,
+                        gapless: false,
+                        unique: false,
+                    }),
+                    constraints: FieldConstraints::default(),
+                    display: FieldDisplay::default(),
+                },
+            ],
+            operations: Vec::new(),
+            creation_template: None,
+            members: None,
+        };
+        let schemas = [schema];
+        let before = RecordView {
+            record: EntityRecord {
+                schema_id: "vessels".into(),
+                id: "0".into(),
+                fields: BTreeMap::from([
+                    ("balance".into(), FieldValue::I32(-10)),
+                    (
+                        "strength".into(),
+                        FieldValue::ScaledInt(ScaledIntValue {
+                            display: Some(12),
+                            raw: Some(100),
+                        }),
+                    ),
+                    ("flags".into(), FieldValue::Bitset(0b001)),
+                    (
+                        "skills".into(),
+                        FieldValue::List(vec![FieldValue::U16(10), FieldValue::U16(20)]),
+                    ),
+                    ("nested".into(), FieldValue::List(Vec::new())),
+                ]),
+            },
+            names: BTreeMap::new(),
+            limits: BTreeMap::new(),
+            outcome: None,
+            shared: None,
+        };
+        let edit_one = |field: &str, value: Value| EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([(field.into(), value)]),
+        };
+
+        // I32 accepts negative in-range and rejects out-of-range.
+        assert!(read_values(
+            &edit_one("balance", json!({"kind": "i32", "value": -250})),
+            &schemas,
+            Some(&before),
+        )
+        .is_ok());
+        assert!(read_values(
+            &edit_one("balance", json!({"kind": "i32", "value": -600})),
+            &schemas,
+            Some(&before),
+        )
+        .is_err());
+
+        // ScaledInt display-only no-op matches existing held raw=100 (display=12) cleanly.
+        let noop_edit = read_values(
+            &edit_one(
+                "strength",
+                json!({"kind": "scaled_int", "value": {"display": 12}}),
+            ),
+            &schemas,
+            Some(&before),
+        )
+        .expect("display-only no-op must succeed");
+        assert!(check_limits_after(&noop_edit, Some(&before), &before, &schemas).is_ok());
+
+        // ScaledInt refuses {}, unknown keys, new raw > raw_max, and disagreeing {display, raw}.
+        let empty_err = read_values(
+            &edit_one("strength", json!({"kind": "scaled_int", "value": {}})),
+            &schemas,
+            Some(&before),
+        )
+        .expect_err("empty scaled_int must fail");
+        assert!(
+            empty_err.contains(r#"{"kind":"scaled_int","value":{"display":15}}"#),
+            "{empty_err}"
+        );
+        assert!(read_values(
+            &edit_one(
+                "strength",
+                json!({"kind": "scaled_int", "value": {"display": 10, "extra": 1}}),
+            ),
+            &schemas,
+            Some(&before),
+        )
+        .is_err());
+        assert!(read_values(
+            &edit_one(
+                "strength",
+                json!({"kind": "scaled_int", "value": {"raw": 256}})
+            ),
+            &schemas,
+            Some(&before),
+        )
+        .is_err());
+        let conflict_err = read_values(
+            &edit_one(
+                "strength",
+                json!({"kind": "scaled_int", "value": {"display": 31, "raw": 10}}),
+            ),
+            &schemas,
+            Some(&before),
+        )
+        .expect_err("disagreeing display and raw must fail");
+        assert!(
+            conflict_err.contains(r#"{"kind":"scaled_int","value":{"display":31}}"#),
+            "{conflict_err}"
+        );
+
+        // Bitset enforces min_selected, max_selected, and rejects undeclared bits.
+        assert!(read_values(
+            &edit_one("flags", json!({"kind": "bitset", "value": 0b011})),
+            &schemas,
+            Some(&before),
+        )
+        .is_ok());
+        assert!(read_values(
+            &edit_one("flags", json!({"kind": "bitset", "value": 0})),
+            &schemas,
+            Some(&before),
+        )
+        .is_err());
+        assert!(read_values(
+            &edit_one("flags", json!({"kind": "bitset", "value": 0b111})),
+            &schemas,
+            Some(&before),
+        )
+        .is_err());
+        assert!(read_values(
+            &edit_one("flags", json!({"kind": "bitset", "value": 0b1001})),
+            &schemas,
+            Some(&before),
+        )
+        .is_err());
+
+        // List enforces min_len, max_len, gapless, unique, item bounds, and max nesting depth 1.
+        assert!(read_values(
+            &edit_one(
+                "skills",
+                json!({"kind": "list", "value": [{"kind": "u16", "value": 5}, {"kind": "u16", "value": 9}]}),
+            ),
+            &schemas,
+            Some(&before),
+        )
+        .is_ok());
+        for bad_list in [
+            json!({"kind": "list", "value": []}),
+            json!({"kind": "list", "value": [
+                {"kind": "u16", "value": 1}, {"kind": "u16", "value": 2},
+                {"kind": "u16", "value": 3}, {"kind": "u16", "value": 4},
+                {"kind": "u16", "value": 5}
+            ]}),
+            json!({"kind": "list", "value": [{"kind": "u16", "value": 0}, {"kind": "u16", "value": 5}]}),
+            json!({"kind": "list", "value": [{"kind": "u16", "value": 5}, {"kind": "u16", "value": 5}]}),
+            json!({"kind": "list", "value": [{"kind": "u16", "value": 301}]}),
+        ] {
+            assert!(
+                read_values(
+                    &edit_one("skills", bad_list.clone()),
+                    &schemas,
+                    Some(&before)
+                )
+                .is_err(),
+                "{bad_list}"
+            );
+        }
+        assert!(read_values(
+            &edit_one("nested", json!({"kind": "list", "value": []})),
+            &schemas,
+            Some(&before),
+        )
+        .is_err());
+        assert!(read_values(
+            &edit_one(
+                "skills",
+                json!({"kind": "list", "value": [{"kind": "list", "value": []}]}),
+            ),
+            &schemas,
+            Some(&before),
+        )
+        .is_err());
     }
 }

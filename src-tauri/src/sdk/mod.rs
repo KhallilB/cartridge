@@ -12,8 +12,9 @@ pub use game::{
 pub use map_look::{Direction, MapLook, MapMark, MarkKind, Reach, RecordRef};
 pub use platform::{BoundedDiff, ByteDiffHunk, PlatformAdapter, PlatformError, RomHeader};
 pub use schema::{
-    CapabilityDescriptor, CapabilityKind, EntitySchema, FieldConstraints, FieldDescriptor,
-    FieldDisplay, FieldType, FieldValue, MemberSchema, SchemaOperation,
+    BitFlagSpec, CapabilityDescriptor, CapabilityKind, EntitySchema, FieldConstraints,
+    FieldDescriptor, FieldDisplay, FieldType, FieldValue, IntStorage, ListFieldSpec, MemberSchema,
+    ScaledIntSpec, ScaledIntValue, SchemaOperation,
 };
 pub use view::{
     FieldLimit, FieldOffer, NameEntry, Outcome, OutcomeNote, OutcomePart, OutcomePicture,

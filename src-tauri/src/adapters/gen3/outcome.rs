@@ -102,8 +102,17 @@ impl<'a> FieldNames<'a> {
         self.0
             .iter()
             .filter_map(|(field, names)| {
-                let value = number(record.fields.get(*field)?)?;
-                Some(((*field).to_owned(), names.shown(value)?))
+                let shown = match record.fields.get(*field)? {
+                    FieldValue::List(items) => {
+                        let resolved: Vec<String> = items
+                            .iter()
+                            .filter_map(|item| names.shown(number(item)?))
+                            .collect();
+                        (!resolved.is_empty()).then(|| resolved.join(", "))?
+                    }
+                    value => names.shown(number(value)?)?,
+                };
+                Some(((*field).to_owned(), shown))
             })
             .collect()
     }
@@ -177,6 +186,9 @@ fn number(value: &FieldValue) -> Option<u32> {
         FieldValue::U8(v) => Some(v.into()),
         FieldValue::U16(v) => Some(v.into()),
         FieldValue::U32(v) => Some(v),
+        FieldValue::I8(v) => v.try_into().ok(),
+        FieldValue::I16(v) => v.try_into().ok(),
+        FieldValue::I32(v) => v.try_into().ok(),
         _ => None,
     }
 }
@@ -314,7 +326,7 @@ pub(crate) fn notes<'r>(
     table.notes.iter().filter_map(note).collect()
 }
 
-/// The table's records that count towards an offer: readable, and without an empty party.
+/// The table's records that count towards an offer: readable, and with non-empty members.
 pub(crate) fn records_in_use(
     table: &TableDescriptor,
     read: impl Fn(&EntityId) -> Option<EntityRecord>,

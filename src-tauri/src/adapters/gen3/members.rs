@@ -2,11 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
+use crate::adapters::gen3::field_codec::{
+    validate_writable_overlaps, FieldSpecRef, ProfileBitFlag,
+};
 use crate::adapters::gen3::names::NameListConfig;
 use crate::adapters::gen3::pictures::PictureSetConfig;
 use crate::adapters::gen3_engine::{
-    bit_range_for, field_max_for, field_type_for, find_field, gba_ptr_to_offset, kind_length_ok,
-    read_profile_field, ProfileFieldKind, ProfileLoadError, TableDescriptor,
+    find_field, gba_ptr_to_offset, read_profile_field, ProfileFieldKind, ProfileLoadError,
+    TableDescriptor,
 };
 use crate::sdk::{
     AdapterError, FieldConstraints, FieldDescriptor, FieldDisplay, FieldValue, MemberSchema,
@@ -65,8 +68,9 @@ pub struct MemberField {
     pub name: String,
     pub label: String,
     pub kind: ProfileFieldKind,
+    #[serde(default)]
     pub length: usize,
-    /// First bit and width, for a value stored in part of a `u8`.
+    /// First bit and width, for a value stored in part of an 8-, 16-, or 32-bit word.
     pub bits: Option<(u8, u8)>,
     pub min: Option<i64>,
     pub max: Option<i64>,
@@ -82,6 +86,66 @@ pub struct MemberField {
     pub link_schema: Option<String>,
     #[serde(default)]
     pub technical: bool,
+    #[serde(default)]
+    pub raw_max: Option<u32>,
+    #[serde(default)]
+    pub display_max: Option<u32>,
+    #[serde(default)]
+    pub flags: Vec<ProfileBitFlag>,
+    #[serde(default)]
+    pub min_selected: Option<u8>,
+    #[serde(default)]
+    pub max_selected: Option<u8>,
+    #[serde(default)]
+    pub item_kind: Option<ProfileFieldKind>,
+    #[serde(default)]
+    pub item_length: Option<usize>,
+    #[serde(default)]
+    pub min_len: Option<usize>,
+    #[serde(default)]
+    pub max_len: Option<usize>,
+    #[serde(default)]
+    pub item_min: Option<i64>,
+    #[serde(default)]
+    pub item_max: Option<i64>,
+    #[serde(default)]
+    pub empty_value: Option<i64>,
+    #[serde(default)]
+    pub gapless: bool,
+    #[serde(default)]
+    pub unique: bool,
+}
+
+impl MemberField {
+    pub(crate) fn spec(&self) -> FieldSpecRef<'_> {
+        FieldSpecRef {
+            name: &self.name,
+            kind: self.kind,
+            length: self.length,
+            bits: self.bits,
+            min: self.min,
+            max: self.max,
+            readonly: self.readonly,
+            raw_max: self.raw_max,
+            display_max: self.display_max,
+            flags: &self.flags,
+            min_selected: self.min_selected,
+            max_selected: self.max_selected,
+            item_kind: self.item_kind,
+            item_length: self.item_length,
+            min_len: self.min_len,
+            max_len: self.max_len,
+            item_min: self.item_min,
+            item_max: self.item_max,
+            empty_value: self.empty_value,
+            gapless: self.gapless,
+            unique: self.unique,
+        }
+    }
+
+    pub(crate) fn effective_length(&self) -> usize {
+        self.spec().effective_length().unwrap_or(self.length)
+    }
 }
 
 pub(crate) struct ResolvedMembers<'a> {
@@ -122,6 +186,7 @@ pub(crate) fn parse_member_field_name<'a>(
     Some((slot, field))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_members(
     tid: &str,
     table: &TableDescriptor,
@@ -129,6 +194,8 @@ pub(crate) fn validate_members(
     base_names: &BTreeSet<&str>,
     name_lists: &BTreeMap<String, NameListConfig>,
     picture_sets: &BTreeMap<String, PictureSetConfig>,
+    valid_schemas: &BTreeSet<&str>,
+    rom_size: usize,
 ) -> Result<(), ProfileLoadError> {
     if members.prefix.trim().is_empty()
         || members.prefix != members.prefix.trim()
@@ -171,31 +238,17 @@ pub(crate) fn validate_members(
             "table '{tid}' members must declare at least one field"
         )));
     }
-    let mut field_map: BTreeMap<&str, &MemberField> = BTreeMap::new();
+    let mut field_map: BTreeMap<&str, (&MemberField, usize)> = BTreeMap::new();
+    let member_ctx = format!("table '{tid}' member");
     for mf in &members.fields {
-        if mf.name.trim().is_empty() || field_map.insert(mf.name.as_str(), mf).is_some() {
+        if mf.name.trim().is_empty() || field_map.contains_key(mf.name.as_str()) {
             return Err(ProfileLoadError(format!(
                 "table '{tid}' invalid or duplicate member field '{}'",
                 mf.name
             )));
         }
-        if !kind_length_ok(mf.kind, mf.length) {
-            return Err(ProfileLoadError(format!(
-                "table '{tid}' member field '{}' has invalid length",
-                mf.name
-            )));
-        }
-        if let Some((first, width)) = mf.bits {
-            if mf.kind != ProfileFieldKind::U8
-                || width == 0
-                || first.checked_add(width).is_none_or(|e| e > 8)
-            {
-                return Err(ProfileLoadError(format!(
-                    "table '{tid}' member field '{}' has invalid bits",
-                    mf.name
-                )));
-            }
-        }
+        let byte_len = mf.spec().validate(&member_ctx)?;
+        field_map.insert(mf.name.as_str(), (mf, byte_len));
         if let Some(ref mg) = mf.member_group {
             if !group_set.contains(mg.as_str()) {
                 return Err(ProfileLoadError(format!(
@@ -218,6 +271,14 @@ pub(crate) fn validate_members(
                 )));
             }
         }
+        if let Some(ref link) = mf.link_schema {
+            if link.trim().is_empty() || !valid_schemas.contains(link.as_str()) {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' member field '{}' uses unknown link_schema '{link}'",
+                    mf.name
+                )));
+            }
+        }
     }
     if members.layouts.is_empty() {
         return Err(ProfileLoadError(format!(
@@ -234,44 +295,51 @@ pub(crate) fn validate_members(
                 layout.flags_value
             )));
         }
-        if layout.stride == 0 {
+        let max_total = usize::from(members.max_count).checked_mul(layout.stride);
+        if layout.stride == 0
+            || layout.stride > rom_size
+            || max_total.is_none_or(|total| total > rom_size)
+        {
             return Err(ProfileLoadError(format!(
-                "table '{tid}' member layout {} has zero stride",
-                layout.flags_value
+                "table '{tid}' member layout {} has invalid stride {}",
+                layout.flags_value, layout.stride
             )));
         }
         let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(layout.fields.len());
+        let mut plain_spans: Vec<(usize, usize)> = Vec::new();
+        let mut packed_spans: Vec<(usize, usize)> = Vec::new();
         for (name, &offset) in &layout.fields {
-            let Some(mf) = field_map.get(name.as_str()) else {
+            let Some(&(mf, byte_len)) = field_map.get(name.as_str()) else {
                 return Err(ProfileLoadError(format!(
                     "table '{tid}' member layout {} references unknown field '{name}'",
                     layout.flags_value
                 )));
             };
-            if offset
-                .checked_add(mf.length)
-                .is_none_or(|end| end > layout.stride)
-            {
+            let Some(end) = offset
+                .checked_add(byte_len)
+                .filter(|&end| end <= layout.stride)
+            else {
                 return Err(ProfileLoadError(format!(
                     "table '{tid}' member field '{name}' offset exceeds layout stride {}",
                     layout.stride
                 )));
-            }
+            };
             if !mf.readonly {
-                ranges.push(bit_range_for(offset, mf.length, mf.bits));
-            }
-        }
-        ranges.sort_unstable();
-        for pair in ranges.windows(2) {
-            if let [a, b] = pair {
-                if a.1 > b.0 {
-                    return Err(ProfileLoadError(format!(
-                        "table '{tid}' member layout {} has overlapping fields",
-                        layout.flags_value
-                    )));
+                let spec = mf.spec();
+                ranges.extend(spec.bit_ranges(offset));
+                if spec.uses_packed_word() {
+                    packed_spans.push((offset, end));
+                } else {
+                    plain_spans.push((offset, end));
                 }
             }
         }
+        validate_writable_overlaps(
+            &format!("table '{tid}' member layout {}", layout.flags_value),
+            &mut ranges,
+            &plain_spans,
+            &packed_spans,
+        )?;
     }
     for flags_val in 0..=u8::MAX {
         if flags_val & !members.valid_flags_mask == 0 && !seen_flags.contains(&flags_val) {
@@ -400,13 +468,14 @@ pub(crate) fn build_member_fields(members: &MembersConfig) -> Vec<FieldDescripto
     for slot in 0..members.max_count {
         let slot_num = (usize::from(slot) + 1).to_string();
         for mf in &members.fields {
+            let spec = mf.spec();
             fields.push(FieldDescriptor {
                 name: members.field_name(slot, &mf.name),
                 label: mf.label.replace("{slot}", &slot_num),
-                field_type: field_type_for(mf.kind, mf.length),
+                field_type: spec.field_type(),
                 constraints: FieldConstraints {
                     min: mf.min,
-                    max: field_max_for(mf.bits, mf.max),
+                    max: spec.field_max(),
                     readonly: mf.readonly,
                 },
                 display: FieldDisplay {

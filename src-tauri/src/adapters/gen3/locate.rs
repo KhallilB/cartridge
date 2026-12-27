@@ -103,7 +103,11 @@ pub(crate) fn locate_record_fields(
         let rec = rom.get(start..end).unwrap_or_default();
         let mut record = Record::new(ranges);
         for f in &table.fields {
-            record.field(f.name.as_str(), start.saturating_add(f.offset), f.length);
+            record.field(
+                f.name.as_str(),
+                start.saturating_add(f.offset),
+                f.effective_length(),
+            );
         }
         if let Some(members) = &table.members {
             let resolved = resolve_members(rom, rec, table, members, start)?;
@@ -116,7 +120,7 @@ pub(crate) fn locate_record_fields(
                         record.field(
                             members.field_name(slot, &mf.name),
                             member.saturating_add(rel_off),
-                            mf.length,
+                            mf.effective_length(),
                         );
                     }
                 }

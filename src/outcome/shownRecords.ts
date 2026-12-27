@@ -49,8 +49,35 @@ export function readShown(shown: ShownRecord) {
     Object.entries(shown.values).filter(([name]) => failed !== null || isStillThere(preview, name)),
   );
   if (failed === null && after !== null && error === null) {
+    const orderField = schema.members?.order_field;
+    const sentinel = schema.members?.new_slot_sentinel ?? 255;
+    const editedOrder =
+      orderField && Object.hasOwn(preview.edits, orderField)
+        ? preview.edits[orderField]
+        : undefined;
+    const replacedSlots = new Set<number>();
+    if (editedOrder?.kind === "list") {
+      editedOrder.value.forEach((item, pos) => {
+        if (typeof item.value === "number" && (item.value === sentinel || item.value !== pos)) {
+          replacedSlots.add(pos);
+        }
+      });
+    }
+    const fieldSlot = new Map<string, number>();
+    if (replacedSlots.size > 0) {
+      for (const f of schema.fields) {
+        if (f.display?.member != null) fieldSlot.set(f.name, f.display.member);
+      }
+    }
     for (const [name, value] of Object.entries(after.record.fields)) {
-      if (!Object.hasOwn(values, name) && !Object.hasOwn(base, name)) {
+      const slot = fieldSlot.get(name);
+      // Replacement slots reuse baseline field names; show preview defaults until edited.
+      const isReplacedUnedited =
+        slot !== undefined &&
+        replacedSlots.has(slot) &&
+        !Object.hasOwn(preview.edits, name) &&
+        (!Object.hasOwn(values, name) || fieldValuesEqual(values[name], base[name]));
+      if ((!Object.hasOwn(values, name) && !Object.hasOwn(base, name)) || isReplacedUnedited) {
         values[name] = value;
       }
     }

@@ -500,4 +500,153 @@ describe("inspector model", () => {
       expect(detail.value.derived?.[0]?.value).toBe("Steady");
     }
   });
+
+  it("validates member order_field bounds, duplicates, out-of-range slots, and count conflicts", () => {
+    const u8List = (...nums: number[]) => ({
+      kind: "list" as const,
+      value: nums.map((value) => ({ kind: "u8" as const, value })),
+    });
+    const crewSchema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        count_field: "crew_size",
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_size",
+          label: "Crew size",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 4, readonly: false },
+        },
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+        },
+      ],
+    };
+    const baseRecord: EntityRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        crew_size: { kind: "u8", value: 2 },
+        crew_order: u8List(0, 1),
+      },
+    };
+    const withOrder = (nums: number[]) =>
+      updateDraftField(createDraft(baseRecord), "crew_order", u8List(...nums));
+
+    // Valid reorder, shrink to min_count, and add with multiple 255 sentinels.
+    expect(validateDraft(crewSchema, withOrder([1, 0]))).toEqual({});
+    expect(validateDraft(crewSchema, withOrder([1]))).toEqual({});
+    expect(validateDraft(crewSchema, withOrder([0, 1, 255, 255]))).toEqual({});
+
+    // Below min_count and above max_count refused.
+    expect(validateDraft(crewSchema, withOrder([])).crew_order).toBeTruthy();
+    expect(validateDraft(crewSchema, withOrder([0, 1, 255, 255, 255])).crew_order).toBeTruthy();
+
+    // Dynamic count_field limit (e.g. full free space) caps growth with plain reason.
+    const fullSpaceLimits = {
+      crew_size: { min: 1, max: 2, reason: "Free space is full" },
+    };
+    const cappedErr = validateDraft(crewSchema, withOrder([0, 1, 255]), fullSpaceLimits).crew_order;
+    expect(cappedErr).toContain("Free space is full");
+
+    // Duplicate existing source slot index refused.
+    expect(validateDraft(crewSchema, withOrder([0, 0])).crew_order).toMatch(/twice|duplicate/i);
+
+    // Out-of-range non-sentinel index (>= baselineCount = 2) refused.
+    expect(validateDraft(crewSchema, withOrder([0, 2])).crew_order).toBeTruthy();
+    expect(validateDraft(crewSchema, withOrder([0, 99])).crew_order).toBeTruthy();
+
+    // Conflicting order_field + count_field edits in one draft refused.
+    const conflicting = updateDraftField(withOrder([0, 1, 255]), "crew_size", {
+      kind: "u8",
+      value: 3,
+    });
+    expect(validateDraft(crewSchema, conflicting).crew_order).toMatch(/count|same time/i);
+
+    // Explicit can_add: false / can_remove: false guard.
+    const lockedGrowSchema: EntitySchema = {
+      ...crewSchema,
+      members: {
+        ...crewSchema.members!,
+        can_add: false,
+        can_remove: false,
+        resize_reason: "Fixed crew size",
+      },
+    };
+    expect(validateDraft(lockedGrowSchema, withOrder([0, 1, 255])).crew_order).toBe(
+      "Fixed crew size",
+    );
+    expect(validateDraft(lockedGrowSchema, withOrder([0])).crew_order).toBe("Fixed crew size");
+  });
+
+  it("allows editing a CanBeStored field in the same draft once its EnableStorageAction is staged", () => {
+    const schema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      fields: [
+        {
+          name: "has_gear",
+          label: "Has gear",
+          field_type: { kind: "bool" },
+          constraints: { min: null, max: null, readonly: false },
+        },
+        {
+          name: "crew_0_gear",
+          label: "Gear",
+          field_type: { kind: "u8" },
+          constraints: { min: 0, max: 50, readonly: false },
+        },
+      ],
+    };
+    const availability = {
+      crew_0_gear: {
+        state: "can_be_stored" as const,
+        reason: "Layout lacks gear.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Adds a gear slot to every member.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+    };
+    const base: EntityRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: { has_gear: { kind: "bool", value: false } },
+    };
+
+    // Without staging has_gear, editing crew_0_gear is refused and excluded.
+    const blocked = updateDraftField(createDraft(base), "crew_0_gear", { kind: "u8", value: 4 });
+    expect(validateDraft(schema, blocked, {}, availability).crew_0_gear).toBe("Layout lacks gear.");
+    expect(buildChangedFields(schema, blocked, availability)).toEqual({});
+
+    // Once has_gear is staged to true, editing crew_0_gear is valid and included.
+    const enabled = updateDraftField(blocked, "has_gear", { kind: "bool", value: true });
+    expect(validateDraft(schema, enabled, {}, availability)).toEqual({});
+    expect(buildChangedFields(schema, enabled, availability)).toEqual({
+      has_gear: { kind: "bool", value: true },
+      crew_0_gear: { kind: "u8", value: 4 },
+    });
+  });
 });

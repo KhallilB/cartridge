@@ -15,6 +15,7 @@ import type {
   FieldDescriptor,
   FieldLimit,
   FieldValue,
+  MemberSchema,
   ParseResult,
   ScaledIntSpec,
   ScaledIntValue,
@@ -297,6 +298,99 @@ export function validateFieldValue(
   return null;
 }
 
+/** Effective member count bounds combining static schema limits with dynamic record limits. */
+export function resolveMemberCapacity(
+  members: MemberSchema,
+  limits: Readonly<Record<string, FieldLimit>> = {},
+) {
+  const countLimit = members.count_field ? limits[members.count_field] : undefined;
+  return {
+    minCount: Math.max(members.min_count, countLimit?.min ?? members.min_count),
+    maxCount: Math.min(members.max_count, countLimit?.max ?? members.max_count),
+    sentinel: members.new_slot_sentinel ?? 255,
+    countLimit,
+  };
+}
+
+function isEnabledByDraft(
+  avail: FieldAvailability | undefined,
+  values: Readonly<Record<string, FieldValue>>,
+): boolean {
+  return (
+    avail?.state === "can_be_stored" &&
+    avail.enable_action != null &&
+    fieldValuesEqual(values[avail.enable_action.field], avail.enable_action.value)
+  );
+}
+
+function baselineMemberCount(s: EntitySchema, d: InspectorDraft): number {
+  const members = s.members;
+  if (!members) return 0;
+  const orderBase = members.order_field ? d.baseline[members.order_field] : undefined;
+  if (orderBase?.kind === "list") return orderBase.value.length;
+  const countBase = members.count_field ? d.baseline[members.count_field] : undefined;
+  if (countBase && isNumberKind(countBase.kind) && typeof countBase.value === "number") {
+    return countBase.value;
+  }
+  let maxSlot = -1;
+  for (const f of s.fields) {
+    const slot = f.display?.member;
+    if (slot != null && Object.hasOwn(d.baseline, f.name) && slot > maxSlot) maxSlot = slot;
+  }
+  return maxSlot + 1;
+}
+
+function validateMemberOrder(
+  s: EntitySchema,
+  d: InspectorDraft,
+  limits: Readonly<Record<string, FieldLimit>>,
+): string | null {
+  const members = s.members;
+  const orderField = members?.order_field;
+  if (!members || !orderField) return null;
+  const value = d.values[orderField];
+  const base = d.baseline[orderField];
+  if (value === undefined || fieldValuesEqual(base, value)) return null;
+  if (value.kind !== "list") return "This is the wrong kind of value";
+
+  const countField = members.count_field ?? null;
+  if (
+    countField &&
+    d.values[countField] !== undefined &&
+    !fieldValuesEqual(d.baseline[countField], d.values[countField])
+  ) {
+    return "Can't change member order and count at the same time";
+  }
+
+  const { minCount, maxCount, sentinel, countLimit } = resolveMemberCapacity(members, limits);
+  const baseCount = baselineMemberCount(s, d);
+  const len = value.value.length;
+  if (members.can_add === false && len > baseCount) {
+    return members.resize_reason ?? "Can't add members";
+  }
+  if (members.can_remove === false && len < baseCount) {
+    return members.resize_reason ?? "Can't remove members";
+  }
+  if (len < minCount) {
+    const msg = `Needs at least ${minCount} ${minCount === 1 ? "member" : "members"}`;
+    return countLimit?.reason ? `${msg}. ${countLimit.reason}` : msg;
+  }
+  if (len > maxCount) {
+    const msg = `Can have at most ${maxCount} ${maxCount === 1 ? "member" : "members"}`;
+    return countLimit?.reason ? `${msg}. ${countLimit.reason}` : msg;
+  }
+
+  const seen = new Set<number>();
+  for (const item of value.value) {
+    if (item.kind !== "u8" || !inRange(item.value, 255)) return "Must be a whole number";
+    if (item.value === sentinel) continue;
+    if (item.value >= baseCount) return `Member slot ${item.value + 1} does not exist`;
+    if (seen.has(item.value)) return "Member can't appear twice";
+    seen.add(item.value);
+  }
+  return null;
+}
+
 /** Values as they were loaded are never errors, even past a limit, so the rest can still save. */
 export function validateDraft(
   s: EntitySchema,
@@ -311,8 +405,16 @@ export function validateDraft(
     if (value === undefined && base === undefined) continue;
     if (fieldValuesEqual(base, value)) continue;
     const limit = limits[f.name];
-    const err = validateFieldValue(withLimit(f, limit), value, base, availability[f.name]);
+    const avail = isEnabledByDraft(availability[f.name], d.values)
+      ? undefined
+      : availability[f.name];
+    const err = validateFieldValue(withLimit(f, limit), value, base, avail);
     if (err) out[f.name] = limit?.reason ? `${err}. ${limit.reason}` : err;
+  }
+  const orderField = s.members?.order_field;
+  if (orderField && !out[orderField]) {
+    const orderErr = validateMemberOrder(s, d, limits);
+    if (orderErr) out[orderField] = orderErr;
   }
   return out;
 }
@@ -328,7 +430,7 @@ export function buildChangedFields(
     const avail = availability[f.name];
     if (
       !f.constraints.readonly &&
-      (!avail || avail.state === "stored") &&
+      (!avail || avail.state === "stored" || isEnabledByDraft(avail, d.values)) &&
       d.dirtyFields.has(f.name) &&
       v &&
       !fieldValuesEqual(d.baseline[f.name], v)

@@ -34,6 +34,7 @@ pub(super) fn read_views<'a>(
     rom: &'a [u8],
     edits: &'a [EntityEditItem],
     ids: &'a [EntityId],
+    base: Option<BaseProvenance<'a>>,
 ) -> impl Iterator<Item = Result<Result<RecordView, AdapterError>, RuntimeError>> + 'a {
     let mut rest = ids;
     edits
@@ -41,7 +42,8 @@ pub(super) fn read_views<'a>(
         .filter_map(move |group| {
             let (ids, others) = rest.split_at_checked(group.len())?;
             rest = others;
-            let mut views = adapter.view_entities(rom, &group.first()?.schema_id, ids);
+            let mut views =
+                adapter.view_entities_with_base(rom, &group.first()?.schema_id, ids, base);
             Some((1..=ids.len()).map(move |nth| {
                 let view = views.next();
                 let too_many = nth == ids.len() && views.next().is_some();
@@ -144,7 +146,7 @@ pub(super) fn check_for_suggesting(
     let ids: Vec<EntityId> = asked.iter().map(|e| e.entity_id.as_str().into()).collect();
 
     let mut before = Vec::with_capacity(asked.len());
-    for (view, edit) in read_views(adapter, &game.rom, asked, &ids).zip(asked) {
+    for (view, edit) in read_views(adapter, &game.rom, asked, &ids, Some(game.base())).zip(asked) {
         before.push(match view? {
             Err(e @ (AdapterError::UnknownEntity { .. } | AdapterError::UnknownSchema(_))) => {
                 let why = plain_reason(&e, schemas, &edit.schema_id);
@@ -175,7 +177,7 @@ pub(super) fn check_for_suggesting(
 
     let mut patched = game.rom.clone();
     apply_patches(&mut patched, &patches)?;
-    let after = read_views(adapter, &patched, asked, &ids);
+    let after = read_views(adapter, &patched, asked, &ids, Some(game.base()));
     for (nth, ((view, edit), before)) in after.zip(&edits).zip(&before).enumerate() {
         read_after(view?, edit, before.as_ref(), schemas).map_err(|why| refuse(nth, why))?;
     }

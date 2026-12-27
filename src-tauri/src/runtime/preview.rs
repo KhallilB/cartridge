@@ -99,7 +99,7 @@ fn preview_records(
     let adapter = Arc::clone(&game.adapter);
     let schemas = adapter.schemas();
     let ids: Vec<EntityId> = edits.iter().map(|e| e.entity_id.as_str().into()).collect();
-    let views = read_views(&*adapter, &game.rom, edits, &ids);
+    let views = read_views(&*adapter, &game.rom, edits, &ids, Some(game.base()));
     let mut names = RecordNames::new(&*adapter, &game.rom);
     let before = collect_records(views.zip(edits).map(|(view, edit)| {
         view?.map(|view| names.tell_apart(view)).map_err(|error| {
@@ -128,7 +128,7 @@ fn preview_records(
 
     // Read only now, so each record shows what every edit did to it.
     let mut names = RecordNames::new(&*adapter, &game.rom);
-    let after = read_views(&*adapter, &game.rom, edits, &ids)
+    let after = read_views(&*adapter, &game.rom, edits, &ids, Some(game.base()))
         .zip(staged)
         .zip(read.iter().zip(&before))
         .map(|((view, staged), (edit, before))| {

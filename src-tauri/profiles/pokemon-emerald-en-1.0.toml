@@ -13,6 +13,12 @@ checks = [
   { name = "trainer_table_sentinel", offset = 0x310030, expected_hex = "00000000" },
 ]
 
+[[free_space]]
+start = 0x00E40000
+end = 0x01000000
+fill_byte = 0xFF
+guard_bytes = 16
+
 [tables.trainers]
 label = "Trainers"
 offset = 0x310030
@@ -161,6 +167,22 @@ length = 1
 readonly = true
 missing_state = "not_stored"
 missing_reason = "Always 0 on normal trainers; changing them requires new game code."
+
+[[tables.trainers.members.upgrades]]
+field = "party_has_moves"
+label = "Custom moves"
+action_label = "Store custom moves"
+bit = 0
+enables = ["moves"]
+default_fill = "default_moves"
+
+[[tables.trainers.members.upgrades]]
+field = "party_has_items"
+label = "Held items"
+action_label = "Store held items"
+bit = 1
+enables = ["held_item"]
+default_fill = "zero"
 
 [tables.trainers.derived]
 trainer_name_field = "trainer_name"

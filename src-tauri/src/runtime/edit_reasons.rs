@@ -22,10 +22,13 @@ pub(super) fn read_values(
     let mut changes = BTreeMap::new();
     for (field, value) in &edit.fields {
         let known = find_field(schemas, &edit.schema_id, field);
-        if let Some(reason) = unavailable_reason(before, field) {
-            return Err(
-                known.map_or_else(|| reason.to_owned(), |f| format!("{}: {reason}", f.label))
-            );
+        let enabled_in_edit = is_enabled_by_pending(before, field, &edit.fields);
+        if !enabled_in_edit {
+            if let Some(reason) = unavailable_reason(before, field) {
+                return Err(
+                    known.map_or_else(|| reason.to_owned(), |f| format!("{}: {reason}", f.label))
+                );
+            }
         }
         let held = before.and_then(|v| v.record.fields.get(field));
         let limit = before.and_then(|v| v.limits.get(field));
@@ -40,6 +43,9 @@ pub(super) fn read_values(
                 (Some(held), _) if values_equivalent(known, held, read) => true,
                 (_, Some(f)) if f.constraints.readonly => false,
                 (Some(_), Some(f)) => fits_kind(&f.field_type, read) && in_range(f, limit, read),
+                (None, Some(f)) if enabled_in_edit => {
+                    fits_kind(&f.field_type, read) && in_range(f, limit, read)
+                }
                 // The adapter explains a value the record lacks.
                 _ => true,
             }
@@ -82,6 +88,24 @@ pub(super) fn check_limits_after(
         }
     }
     Ok(())
+}
+
+fn is_enabled_by_pending(
+    view: Option<&RecordView>,
+    field: &str,
+    pending: &BTreeMap<String, Value>,
+) -> bool {
+    let Some(FieldAvailability::CanBeStored {
+        enable_action: Some(action),
+        ..
+    }) = view.and_then(|v| v.availability.get(field))
+    else {
+        return false;
+    };
+    pending
+        .get(&action.field)
+        .and_then(|raw| serde_json::from_value::<FieldValue>(raw.clone()).ok())
+        .is_some_and(|val| val == action.value)
 }
 
 fn unavailable_reason<'a>(view: Option<&'a RecordView>, field: &str) -> Option<&'a str> {
@@ -1290,5 +1314,107 @@ mod tests {
         let after_err = check_limits_after(&stored_edit, Some(&before), &after_locked, &schemas)
             .expect_err("after availability refusal must trigger");
         assert_eq!(after_err, "Crew 1 level: Layout no longer stores level.");
+    }
+
+    #[test]
+    fn read_values_accepts_can_be_stored_field_when_enable_action_is_in_same_edit() {
+        use crate::sdk::{EnableStorageAction, EntityRecord};
+
+        let schema = EntitySchema {
+            id: "vessels".into(),
+            label: "Vessels".into(),
+            fields: vec![
+                FieldDescriptor {
+                    name: "crew_has_gear".into(),
+                    label: "Crew gear".into(),
+                    field_type: FieldType::Bool,
+                    constraints: FieldConstraints::default(),
+                    display: FieldDisplay::default(),
+                },
+                FieldDescriptor {
+                    name: "crew_0_gear".into(),
+                    label: "Crew 1 gear".into(),
+                    field_type: FieldType::U16,
+                    constraints: FieldConstraints {
+                        min: Some(0),
+                        max: Some(50),
+                        readonly: false,
+                    },
+                    display: FieldDisplay::default(),
+                },
+            ],
+            operations: Vec::new(),
+            creation_template: None,
+            members: None,
+        };
+        let schemas = [schema];
+        let before = RecordView {
+            record: EntityRecord {
+                schema_id: "vessels".into(),
+                id: "0".into(),
+                fields: BTreeMap::from([("crew_has_gear".into(), FieldValue::Bool(false))]),
+            },
+            names: BTreeMap::new(),
+            limits: BTreeMap::new(),
+            outcome: None,
+            shared: None,
+            availability: BTreeMap::from([(
+                "crew_0_gear".into(),
+                FieldAvailability::CanBeStored {
+                    reason: "This layout does not store gear yet.".into(),
+                    enable_action: Some(EnableStorageAction {
+                        label: "Store gear".into(),
+                        impact: "Upgrades in place.".into(),
+                        field: "crew_has_gear".into(),
+                        value: FieldValue::Bool(true),
+                    }),
+                },
+            )]),
+            derived: Vec::new(),
+        };
+
+        // Without crew_has_gear=true, crew_0_gear is still refused.
+        let alone = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([("crew_0_gear".into(), json!({"kind": "u16", "value": 10}))]),
+        };
+        assert!(read_values(&alone, &schemas, Some(&before)).is_err());
+
+        // With crew_has_gear=true in the same edit, valid crew_0_gear passes and out-of-range fails.
+        let together = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([
+                (
+                    "crew_has_gear".into(),
+                    json!({"kind": "bool", "value": true}),
+                ),
+                ("crew_0_gear".into(), json!({"kind": "u16", "value": 10})),
+            ]),
+        };
+        let staged = read_values(&together, &schemas, Some(&before))
+            .expect("simultaneous enable_action + CanBeStored field should pass");
+        assert_eq!(
+            staged.changes.get("crew_0_gear"),
+            Some(&FieldValue::U16(10))
+        );
+
+        let out_of_range = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([
+                (
+                    "crew_has_gear".into(),
+                    json!({"kind": "bool", "value": true}),
+                ),
+                ("crew_0_gear".into(), json!({"kind": "u16", "value": 99})),
+            ]),
+        };
+        assert_eq!(
+            read_values(&out_of_range, &schemas, Some(&before))
+                .expect_err("out-of-range newly enabled field must still fail"),
+            "Crew 1 gear: must be 0 to 50"
+        );
     }
 }

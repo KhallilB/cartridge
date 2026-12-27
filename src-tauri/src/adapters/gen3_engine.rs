@@ -6,6 +6,9 @@ use std::ops::Range;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::adapters::gba_platform::{
+    validate_free_space_no_overlaps, validate_free_space_ranges, AllocationSession, FreeSpaceRange,
+};
 use crate::adapters::gen3::derived::{
     declared_name_count, validate_derived, DerivedReader, LearnsetsReader, TableDerivedConfig,
 };
@@ -23,8 +26,8 @@ use crate::adapters::gen3::map_people::{
     map_events_schema, person_limits, stage_person, Fighters, MapPeople,
 };
 use crate::adapters::gen3::members::{
-    build_member_fields, build_member_schema, member_availability, parse_member_field_name,
-    resolve_members, validate_members, MembersConfig,
+    build_member_fields, build_member_schema, count_member_ptrs, member_availability,
+    parse_member_field_name, resolve_members, validate_members, MembersConfig,
 };
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
@@ -32,6 +35,9 @@ use crate::adapters::gen3::outcome::{
     NoteConfig, OutcomeConfig,
 };
 use crate::adapters::gen3::pictures::{validate_picture_sets, PictureReader, PictureSetConfig};
+use crate::adapters::gen3::upgrades::{
+    build_upgraded_member_buffer, finalize_member_upgrade, parse_upgrade_request,
+};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
@@ -62,6 +68,8 @@ pub struct Gen3Profile {
     pub game_code: String,
     pub base_sha256: String,
     pub signatures: Signatures,
+    #[serde(default)]
+    pub free_space: Vec<FreeSpaceRange>,
     pub tables: ProfileTables,
     #[serde(default)]
     pub name_lists: BTreeMap<String, NameListConfig>,
@@ -522,7 +530,7 @@ impl GameAdapter for Gen3Adapter {
         schema_id: &str,
         id: &EntityId,
     ) -> Result<RecordView, AdapterError> {
-        self.view_with(rom, &self.field_links(rom, schema_id), schema_id, id)
+        self.view_entity_with_base(rom, schema_id, id, None)
     }
 
     fn view_entities<'a>(
@@ -531,7 +539,27 @@ impl GameAdapter for Gen3Adapter {
         schema_id: &'a str,
         ids: &'a [EntityId],
     ) -> Box<dyn Iterator<Item = Result<RecordView, AdapterError>> + 'a> {
-        let links = self.field_links(rom, schema_id);
+        self.view_entities_with_base(rom, schema_id, ids, None)
+    }
+
+    fn view_entity_with_base(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: &EntityId,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<RecordView, AdapterError> {
+        self.view_with(rom, &self.field_links(rom, schema_id, base), schema_id, id)
+    }
+
+    fn view_entities_with_base<'a>(
+        &'a self,
+        rom: &'a [u8],
+        schema_id: &'a str,
+        ids: &'a [EntityId],
+        base: Option<BaseProvenance<'a>>,
+    ) -> Box<dyn Iterator<Item = Result<RecordView, AdapterError>> + 'a> {
+        let links = self.field_links(rom, schema_id, base);
         Box::new(
             ids.iter()
                 .map(move |id| self.view_with(rom, &links, schema_id, id)),
@@ -577,7 +605,9 @@ impl GameAdapter for Gen3Adapter {
                     })
                     .as_ref()
             };
-            Some(notes(rom, table, lists, before, after, records, learnsets))
+            Some(notes(
+                rom, schema_id, table, lists, before, after, changes, records, learnsets,
+            ))
         };
         let notes = changes.iter().map(for_change);
         notes.map(Option::unwrap_or_default).collect()
@@ -663,6 +693,12 @@ impl GameAdapter for Gen3Adapter {
 
         if let Some(members) = &table.members {
             let info = resolve_members(rom, rec, table, members, start)?;
+            for upgrade in &members.upgrades {
+                fields.insert(
+                    upgrade.field.clone(),
+                    FieldValue::Bool((info.flags & (1u8 << upgrade.bit)) != 0),
+                );
+            }
             for slot in 0..info.size {
                 let entry_off = info
                     .offset
@@ -733,7 +769,10 @@ impl GameAdapter for Gen3Adapter {
     ) -> Result<Vec<BytePatch>, AdapterError> {
         self.verify_rom_bytes(rom, base)
             .map_err(AdapterError::DowngradedToLayer1)?;
-        self.stage_on_verified_rom(rom, edit)
+        let mut session =
+            base.map(|prov| AllocationSession::new(prov.rom, rom, &self.profile.free_space));
+        let ptr_counts = self.member_ptr_counts(rom);
+        self.stage_on_verified_rom(rom, edit, session.as_mut(), &ptr_counts)
     }
 
     fn stage_each_with_base(
@@ -744,8 +783,14 @@ impl GameAdapter for Gen3Adapter {
     ) -> Result<Vec<Result<Vec<BytePatch>, AdapterError>>, AdapterError> {
         self.verify_rom_bytes(rom, base)
             .map_err(AdapterError::DowngradedToLayer1)?;
-        let stage = |edit| self.stage_on_verified_rom(rom, edit);
-        Ok(edits.iter().map(stage).collect())
+        let mut session =
+            base.map(|prov| AllocationSession::new(prov.rom, rom, &self.profile.free_space));
+        let ptr_counts = self.member_ptr_counts(rom);
+        let mut results = Vec::with_capacity(edits.len());
+        for edit in edits {
+            results.push(self.stage_on_verified_rom(rom, edit, session.as_mut(), &ptr_counts));
+        }
+        Ok(results)
     }
 }
 
@@ -758,10 +803,27 @@ struct Links<'a> {
     /// Only for the records that those people link to.
     fighters: Option<Fighters>,
     derived: Option<DerivedReader<'a>>,
+    base_rom: Option<&'a [u8]>,
+    ptr_counts: BTreeMap<u32, usize>,
 }
 
 impl Gen3Adapter {
-    fn field_links<'a>(&'a self, rom: &'a [u8], schema_id: &str) -> Links<'a> {
+    fn member_ptr_counts(&self, rom: &[u8]) -> BTreeMap<u32, usize> {
+        let mut counts = BTreeMap::new();
+        for (schema_id, table) in &self.profile.tables.records {
+            if let Some(members) = &table.members {
+                count_member_ptrs(rom, schema_id, table, members, &mut counts);
+            }
+        }
+        counts
+    }
+
+    fn field_links<'a>(
+        &'a self,
+        rom: &'a [u8],
+        schema_id: &str,
+        base: Option<BaseProvenance<'a>>,
+    ) -> Links<'a> {
         let schema = self.schemas.iter().find(|s| s.id == schema_id);
         let fields = schema.map_or(&[][..], |s| &s.fields);
         let is_people = schema_id == "map_events";
@@ -776,12 +838,25 @@ impl Gen3Adapter {
                 &self.profile.name_lists,
             ))
         });
+        let has_members = self
+            .profile
+            .tables
+            .records
+            .get(schema_id)
+            .is_some_and(|t| t.members.is_some());
+        let ptr_counts = if has_members {
+            self.member_ptr_counts(rom)
+        } else {
+            BTreeMap::new()
+        };
         Links {
             names: FieldNames::open(rom, &self.profile.name_lists, fields),
             pictures: FieldPictures::open(rom, &self.profile.picture_sets, fields),
             people: is_people.then(|| self.map_people(rom)).flatten(),
             fighters: self.fighters(rom, schema_id),
             derived,
+            base_rom: base.map(|b| b.rom),
+            ptr_counts,
         }
     }
 
@@ -811,7 +886,16 @@ impl Gen3Adapter {
                     rom_len: rom.len(),
                 })?;
                 let availability = members.map_or_else(BTreeMap::new, |m| {
-                    member_availability(rom, rec, table, m, start)
+                    member_availability(
+                        rom,
+                        rec,
+                        table,
+                        m,
+                        start,
+                        &self.profile.free_space,
+                        links.base_rom,
+                        &links.ptr_counts,
+                    )
                 });
                 let derived = links
                     .derived
@@ -856,6 +940,8 @@ impl Gen3Adapter {
         &self,
         rom: &[u8],
         edit: &StagedEdit,
+        session: Option<&mut AllocationSession<'_>>,
+        ptr_counts: &BTreeMap<u32, usize>,
     ) -> Result<Vec<BytePatch>, AdapterError> {
         if edit.schema_id == "map_events" {
             return self.stage_person(rom, edit);
@@ -886,6 +972,14 @@ impl Gen3Adapter {
             None => None,
         };
         let mut effective_member_size = member_info.as_ref().map_or(0, |(_, info)| info.size);
+        let parsed_upgrade = match &member_info {
+            Some((members, info)) => Some(parse_upgrade_request(members, info, edit)?),
+            None => None,
+        };
+        let is_upgrading = member_info
+            .as_ref()
+            .zip(parsed_upgrade.as_ref())
+            .is_some_and(|((_, info), up)| up.is_upgrading(info.flags));
         if let Some((members, info)) = &member_info {
             if let Some(val) = edit.changes.get(&members.size_field) {
                 let FieldValue::U8(new_size) = *val else {
@@ -933,6 +1027,7 @@ impl Gen3Adapter {
         let mut patches = Vec::with_capacity(edit.changes.len());
         // One byte per offset that holds packed bits or bitsets, with the blamed field.
         let mut packed: BTreeMap<usize, (&str, u8)> = BTreeMap::new();
+        let mut upgrade_member_edits = Vec::new();
         for (field_name, value) in &edit.changes {
             if let Some(f) = table.fields.iter().find(|f| f.name == *field_name) {
                 let spec = f.spec();
@@ -971,7 +1066,14 @@ impl Gen3Adapter {
                 continue;
             }
             if let Some((members, info)) = &member_info {
+                if members.upgrades.iter().any(|u| u.field == *field_name) {
+                    continue;
+                }
                 if let Some((slot, mf)) = parse_member_field_name(members, field_name) {
+                    if is_upgrading {
+                        upgrade_member_edits.push((field_name.as_str(), slot, mf, value));
+                        continue;
+                    }
                     if slot >= effective_member_size {
                         return Err(AdapterError::ConstraintViolation {
                             field: field_name.clone(),
@@ -1066,6 +1168,46 @@ impl Gen3Adapter {
                 offset: cur_off,
                 bytes: cur_bytes,
             });
+        }
+
+        // Build and validate upgraded member bytes before touching `AllocationSession`.
+        if let (Some((members, orig)), Some(up)) = (&member_info, &parsed_upgrade) {
+            if up.is_upgrading(orig.flags) {
+                let new_layout = members.layout_for(up.new_flags).ok_or_else(|| {
+                    AdapterError::CodecError(format!(
+                        "missing member layout for flags 0x{:02X}",
+                        up.new_flags
+                    ))
+                })?;
+                let new_buf = build_upgraded_member_buffer(
+                    rom,
+                    table,
+                    members,
+                    orig,
+                    new_layout,
+                    effective_member_size,
+                    &up.newly_enabled,
+                    &upgrade_member_edits,
+                    &self.profile.name_lists,
+                )?;
+                let blamed = up.blamed_field.unwrap_or(members.flags_field.as_str());
+                let ptr_is_shared = ptr_counts.get(&orig.ptr).copied().unwrap_or(0) > 1;
+                finalize_member_upgrade(
+                    rom,
+                    start,
+                    table,
+                    members,
+                    orig,
+                    up.new_flags,
+                    new_layout,
+                    new_buf,
+                    blamed,
+                    ptr_is_shared,
+                    session,
+                    |field, off, bytes| reject_signature_overlap(&self.checks, field, off, bytes),
+                    &mut patches,
+                )?;
+            }
         }
 
         patches.sort_by_key(|p| p.offset);
@@ -1292,7 +1434,89 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
         rom_size,
         &table_names,
     )?;
+    validate_profile_free_space(profile, &checks, rom_size)?;
     Ok(checks)
+}
+
+fn validate_profile_free_space(
+    profile: &Gen3Profile,
+    checks: &[DecodedCheck],
+    rom_size: usize,
+) -> Result<(), ProfileLoadError> {
+    if profile.free_space.is_empty() {
+        return Ok(());
+    }
+    validate_free_space_ranges(&profile.free_space, rom_size)
+        .map_err(|e| ProfileLoadError(e.to_string()))?;
+    let mut reserved = Vec::new();
+    reserved.push(0..GBA_HEADER_LEN);
+    for check in checks {
+        if let Some(end) = check.offset.checked_add(check.expected.len()) {
+            reserved.push(check.offset..end);
+        }
+    }
+    for table in profile.tables.records.values() {
+        if let Some(end) = table
+            .record_size
+            .checked_mul(table.count)
+            .and_then(|n| table.offset.checked_add(n))
+        {
+            reserved.push(table.offset..end);
+        }
+        if let Some(derived) = &table.derived {
+            let stats = &derived.species_stats;
+            if let Some(end) = stats
+                .stride
+                .checked_mul(stats.count)
+                .and_then(|n| stats.offset.checked_add(n))
+            {
+                reserved.push(stats.offset..end);
+            }
+            if let Some(end) = derived
+                .learnsets
+                .count
+                .checked_mul(4)
+                .and_then(|n| derived.learnsets.offset.checked_add(n))
+            {
+                reserved.push(derived.learnsets.offset..end);
+            }
+        }
+    }
+    for list in profile.name_lists.values() {
+        if let Some(tbl) = &list.table {
+            if let Some(end) = tbl
+                .stride
+                .checked_mul(tbl.count)
+                .and_then(|n| tbl.offset.checked_add(n))
+            {
+                reserved.push(tbl.offset..end);
+            }
+        }
+        if let Some(detail) = &list.detail {
+            if let Some(tbl) = &detail.table {
+                if let Some(end) = tbl
+                    .stride
+                    .checked_mul(tbl.count)
+                    .and_then(|n| tbl.offset.checked_add(n))
+                {
+                    reserved.push(tbl.offset..end);
+                }
+            }
+        }
+    }
+    if let Some(maps) = &profile.tables.maps {
+        if let Some(end) = maps
+            .bank_sizes
+            .len()
+            .checked_mul(4)
+            .and_then(|n| maps.groups_offset.checked_add(n))
+        {
+            reserved.push(maps.groups_offset..end);
+        }
+    }
+    validate_free_space_no_overlaps(&profile.free_space, &reserved)
+        .map_err(|e| ProfileLoadError(e.to_string()))?;
+    Ok(())
 }
 
 fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
@@ -2448,7 +2672,13 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             technical,
-            ["party_flags", "encounter_music_gender", "party_ptr"]
+            [
+                "party_flags",
+                "encounter_music_gender",
+                "party_ptr",
+                "party_has_moves",
+                "party_has_items",
+            ]
         );
     }
 
@@ -2670,6 +2900,7 @@ pub(crate) mod tests {
                 missing_state: None,
                 missing_reason: None,
             });
+        members.upgrades.clear();
         let layout_3 = members
             .layouts
             .iter_mut()
@@ -3819,6 +4050,7 @@ names = "skills"
         profile.id = "synthetic-four-layouts".into();
         profile.base_sha256 = header.sha256;
         profile.signatures.rom_size = rom.len();
+        profile.free_space.clear();
         profile.signatures.checks[2] = SignatureCheck {
             name: "trainer_table_sentinel".into(),
             offset: 0x0400,

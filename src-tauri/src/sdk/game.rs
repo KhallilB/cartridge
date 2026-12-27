@@ -412,6 +412,30 @@ pub trait GameAdapter: Send + Sync {
         )
     }
 
+    /// A record view with optional immutable rev-0 base provenance for free-space checks.
+    fn view_entity_with_base(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: &EntityId,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<RecordView, AdapterError> {
+        let _ = base;
+        self.view_entity(rom, schema_id, id)
+    }
+
+    /// Views of several records with optional rev-0 base provenance; override to share setup.
+    fn view_entities_with_base<'a>(
+        &'a self,
+        rom: &'a [u8],
+        schema_id: &'a str,
+        ids: &'a [EntityId],
+        base: Option<BaseProvenance<'a>>,
+    ) -> Box<dyn Iterator<Item = Result<RecordView, AdapterError>> + 'a> {
+        let _ = base;
+        self.view_entities(rom, schema_id, ids)
+    }
+
     /// Short facts about a change, which `rom` already has. A note never blocks saving.
     fn notes(&self, rom: &[u8], before: &EntityRecord, after: &EntityRecord) -> Vec<OutcomeNote> {
         let _ = (rom, before, after);

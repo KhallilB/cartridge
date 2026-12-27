@@ -6,7 +6,9 @@ use crate::adapters::gen3::derived::LearnsetsReader;
 use crate::adapters::gen3::members::MembersConfig;
 use crate::adapters::gen3::names::{NameListConfig, NameReader};
 use crate::adapters::gen3::pictures::{PictureReader, PictureSetConfig};
-use crate::adapters::gen3_engine::{find_field, ProfileLoadError, TableDescriptor};
+use crate::adapters::gen3_engine::{
+    find_field, read_profile_field, record_span, ProfileLoadError, TableDescriptor,
+};
 use crate::sdk::{
     EntityId, EntityRecord, FieldDescriptor, FieldLimit, FieldOffer, FieldValue, Outcome,
     OutcomeNote, OutcomePart, OutcomePicture, OutcomePiece,
@@ -287,12 +289,15 @@ fn members(
 }
 
 /// `in_use` and `learnsets` are computed lazily only when a note needs them.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn notes<'r>(
     rom: &[u8],
+    schema_id: &str,
     table: &TableDescriptor,
     lists: &BTreeMap<String, NameListConfig>,
     before: &EntityRecord,
     after: &EntityRecord,
+    changes: &[(&EntityRecord, &EntityRecord)],
     in_use: impl Fn() -> &'r [EntityRecord],
     learnsets: impl Fn() -> Option<&'r LearnsetsReader<'r>>,
 ) -> Vec<OutcomeNote> {
@@ -329,7 +334,96 @@ pub(crate) fn notes<'r>(
     };
     let mut out: Vec<OutcomeNote> = table.notes.iter().filter_map(note).collect();
     unusual_move_notes(rom, table, lists, before, after, learnsets, &mut out);
+    shared_pointer_repoint_notes(rom, schema_id, table, before, after, changes, &mut out);
     out
+}
+
+/// Warns before saving when repointing copies a shared member buffer for only the edited record.
+fn shared_pointer_repoint_notes(
+    rom: &[u8],
+    schema_id: &str,
+    table: &TableDescriptor,
+    before: &EntityRecord,
+    after: &EntityRecord,
+    changes: &[(&EntityRecord, &EntityRecord)],
+    out: &mut Vec<OutcomeNote>,
+) {
+    let Some(members) = table.members.as_ref() else {
+        return;
+    };
+    let (Some(&FieldValue::Pointer(orig_ptr)), Some(&FieldValue::Pointer(new_ptr))) = (
+        before.fields.get(&members.ptr_field),
+        after.fields.get(&members.ptr_field),
+    ) else {
+        return;
+    };
+    if orig_ptr == 0 || new_ptr == orig_ptr {
+        return;
+    }
+    let (Ok(ptr_f), Ok(size_f)) = (
+        find_field(table, &members.ptr_field),
+        find_field(table, &members.size_field),
+    ) else {
+        return;
+    };
+    let mut untouched_peers = 0usize;
+    for idx in 0..table.count {
+        if idx.to_string() == after.id.as_str() {
+            continue;
+        }
+        let Ok((start, end)) = record_span(rom.len(), table, schema_id, idx) else {
+            continue;
+        };
+        let Some(rec) = rom.get(start..end) else {
+            continue;
+        };
+        let Ok(FieldValue::U8(size)) = read_profile_field(rec, size_f, rom.len(), start) else {
+            continue;
+        };
+        if size == 0 {
+            continue;
+        }
+        if matches!(
+            read_profile_field(rec, ptr_f, rom.len(), start),
+            Ok(FieldValue::Pointer(ptr)) if ptr == orig_ptr
+        ) {
+            untouched_peers += 1;
+        }
+    }
+    let label = members.label.to_lowercase();
+    if untouched_peers == 1 {
+        out.push(OutcomeNote {
+            field: members.size_field.clone(),
+            text: format!(
+                "Another record shares this {label}. Saving copies only this record into free space and leaves the other record unchanged."
+            ),
+            offer: None,
+        });
+    } else if untouched_peers > 1 {
+        out.push(OutcomeNote {
+            field: members.size_field.clone(),
+            text: format!(
+                "{untouched_peers} other records share this {label}. Saving copies only this record into free space and leaves them unchanged."
+            ),
+            offer: None,
+        });
+    } else {
+        let shared_in_batch = changes.iter().any(|(other_before, _)| {
+            other_before.schema_id == before.schema_id
+                && other_before.id != before.id
+                && other_before.fields.get(&members.ptr_field)
+                    == Some(&FieldValue::Pointer(orig_ptr))
+        });
+        if shared_in_batch {
+            out.push(OutcomeNote {
+                field: members.size_field.clone(),
+                text: format!(
+                    "Another record shared this {label}. Each upgraded record gets its own copy in free space."
+                ),
+                offer: None,
+            });
+        }
+    }
 }
 
 /// Non-blocking notes when a custom move falls outside the member's normal level-up learnset.

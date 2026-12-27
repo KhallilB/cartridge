@@ -512,7 +512,12 @@ pub fn register_entity_commands(
                         .await?;
                 let view = game
                     .adapter
-                    .view_entity(&game.rom, &r.schema_id, &EntityId::from(r.entity_id))
+                    .view_entity_with_base(
+                        &game.rom,
+                        &r.schema_id,
+                        &EntityId::from(r.entity_id),
+                        Some(game.base()),
+                    )
                     .map_err(|e| refuse(e, game.adapter.schemas(), &r.schema_id))?;
                 let view = RecordNames::new(&*game.adapter, &game.rom).tell_apart(view);
                 to_json(&EntityGetResponse {
@@ -565,7 +570,12 @@ pub fn register_entity_commands(
                     read_matched_revision(&c.writer, &*platform, &catalog, &r.project_id, r.rev)
                         .await?;
                 let ids: Vec<_> = r.entity_ids.into_iter().map(EntityId::from).collect();
-                let views = game.adapter.view_entities(&game.rom, &r.schema_id, &ids);
+                let views = game.adapter.view_entities_with_base(
+                    &game.rom,
+                    &r.schema_id,
+                    &ids,
+                    Some(game.base()),
+                );
                 let schemas = game.adapter.schemas();
                 let mut names = RecordNames::new(&*game.adapter, &game.rom);
                 let named = collect_records(views.map(|view| {

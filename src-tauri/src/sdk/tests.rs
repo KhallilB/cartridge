@@ -900,12 +900,23 @@ fn sdk_new_value_kinds_serde_round_trip_and_scaled_int_rejects_empty_or_unknown_
         assert_eq!(back, val);
     }
 
-    // ScaledIntValue rejects {} and unknown keys.
+    // ScaledIntValue rejects {} and unknown keys; FieldValue rejects unknown outer keys too.
     assert!(serde_json::from_str::<ScaledIntValue>("{}").is_err());
     assert!(serde_json::from_str::<FieldValue>(r#"{"kind":"scaled_int","value":{}}"#).is_err());
     assert!(serde_json::from_str::<ScaledIntValue>(r#"{"display":10,"extra":1}"#).is_err());
     assert!(serde_json::from_str::<FieldValue>(
         r#"{"kind":"scaled_int","value":{"display":10,"extra":1}}"#
+    )
+    .is_err());
+    assert!(
+        serde_json::from_str::<FieldValue>(r#"{"kind":"u8","value":10,"extra":true}"#).is_err()
+    );
+    assert!(serde_json::from_str::<FieldValue>(
+        r#"{"kind":"scaled_int","value":{"display":10},"raw":99}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<FieldValue>(
+        r#"{"kind":"list","value":[{"kind":"u8","value":1,"extra":true}]}"#
     )
     .is_err());
 

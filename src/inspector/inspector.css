@@ -5,9 +5,17 @@
   flex-direction: column;
   gap: var(--crt-space-4);
 }
+.crt-inspector-return {
+  display: flex;
+  min-width: 0;
+}
+.crt-inspector-return .kb-button {
+  max-width: 100%;
+}
 .crt-inspector-bar,
 .crt-inspector-buttons {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--crt-space-2);

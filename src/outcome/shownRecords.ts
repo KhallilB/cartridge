@@ -7,7 +7,7 @@ import {
   useRef,
 } from "react";
 import { type FieldValue, fieldValuesEqual } from "../inspector/model";
-import type { EntitySchema, FieldDescriptor } from "../ipc/types";
+import type { EntitySchema, FieldAvailability, FieldDescriptor } from "../ipc/types";
 import { type PreviewRecord, isStillThere, namesFor, shownValue } from "./model";
 import type { Names } from "./useNames";
 
@@ -35,6 +35,8 @@ function withoutLabel(reason: string, label: string): string {
   return rest.charAt(0).toUpperCase() + rest.slice(1);
 }
 
+const NO_AVAILABILITY: Readonly<Record<string, FieldAvailability>> = {};
+
 /** The values that can be edited, and what is wrong with them or with the record as a whole. */
 export function readShown(shown: ShownRecord) {
   const { schema, preview, failed, only, updating = false } = shown;
@@ -46,10 +48,19 @@ export function readShown(shown: ShownRecord) {
   const values = Object.fromEntries(
     Object.entries(shown.values).filter(([name]) => failed !== null || isStillThere(preview, name)),
   );
-  const editable = schema.fields.filter(
-    ({ name, constraints }) =>
-      !constraints.readonly && Object.hasOwn(values, name) && (only?.has(name) ?? true),
-  );
+  const availability =
+    failed === null && after && error === null
+      ? (after.availability ?? NO_AVAILABILITY)
+      : before.availability;
+  const editable = schema.fields.filter(({ name, constraints }) => {
+    const avail = availability?.[name];
+    return (
+      !constraints.readonly &&
+      (!avail || avail.state === "stored") &&
+      Object.hasOwn(values, name) &&
+      (only?.has(name) ?? true)
+    );
+  });
   const asked = { ...base, ...preview.edits };
   const changedSinceAfter = editable.filter(
     ({ name }) => Object.hasOwn(latest, name) && !fieldValuesEqual(asked[name], latest[name]),

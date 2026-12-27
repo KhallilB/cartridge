@@ -82,3 +82,35 @@ it("keeps a choice that waits for a save when something else is only saved", () 
   act(() => edits.map.onSaving(false));
   expect(first).toHaveBeenCalledOnce();
 });
+
+it("excludes stashed return-stack edits from commit prompts while guarding leave and child back", () => {
+  const { edits, lost, discard } = guard();
+  edits.record.onUnsavedChange("stashed", true);
+
+  // Saving the jumped-to child record does not falsely warn about stashed parent edits.
+  const saveChild = vi.fn();
+  act(() => edits.record.onBeforeCommit(saveChild, "draft"));
+  expect(saveChild).toHaveBeenCalledOnce();
+  expect(lost()).toBeNull();
+
+  // Returning from a clean child record does not warn about the parent's stashed edits.
+  const backClean = vi.fn();
+  act(() => edits.leaveCurrentRecord(backClean));
+  expect(backClean).toHaveBeenCalledOnce();
+  expect(lost()).toBeNull();
+
+  // Returning from a dirty child record asks before discarding the child's edits.
+  edits.record.onUnsavedChange("draft", true);
+  const backDirty = vi.fn();
+  act(() => edits.leaveCurrentRecord(backDirty));
+  expect(backDirty).not.toHaveBeenCalled();
+  expect(lost()).toMatchObject({ record: true, leaving: true });
+  discard();
+  expect(backDirty).toHaveBeenCalledOnce();
+
+  // Leaving the record pane altogether still guards the stashed parent edits.
+  const leaveAll = vi.fn();
+  act(() => edits.openRecord(leaveAll));
+  expect(leaveAll).not.toHaveBeenCalled();
+  expect(lost()).toMatchObject({ record: true, leaving: true });
+});

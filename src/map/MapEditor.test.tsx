@@ -2500,4 +2500,45 @@ describe("Moving whoever is picked", () => {
     release(4, 4);
     expect(boxes()).toEqual(["4", "4"]);
   });
+
+  it("blocks saving when live preview availability marks an edited field unavailable", async () => {
+    await openMap(async (name, _params, usual) => {
+      const reply = (await usual()) as {
+        records?: {
+          schema_id: string;
+          before: Record<string, unknown>;
+          after: { record?: { fields?: { x?: { value?: number } } } } | null;
+        }[];
+      };
+      if (name === "change_preview" && reply.records) {
+        return {
+          ...reply,
+          records: reply.records.map((rec) =>
+            rec.schema_id === "people" && rec.after?.record?.fields?.x?.value === 3
+              ? {
+                  ...rec,
+                  after: {
+                    ...rec.after,
+                    availability: {
+                      sight: {
+                        state: "not_stored",
+                        reason: "Sight is worked out on this layout.",
+                      },
+                    },
+                  },
+                }
+              : rec,
+          ),
+        };
+      }
+      return reply;
+    });
+    await pick();
+    await type("On the map", "Sight", "2");
+    await type("On the map", "Across", "3");
+    await waitFor(() =>
+      expect(screen.getByText("Sight is worked out on this layout.")).toBeTruthy(),
+    );
+    expect(button("Save").disabled).toBe(true);
+  });
 });

@@ -200,8 +200,8 @@ export function MapEditor(p: MapEditorProps) {
   // What the newer version already has is no longer a change, also once a later one lacks it.
   const isFresh = isRead && kept === NO_EDITS;
   useEffect(() => {
-    if (isFresh) store.dispatch({ type: "rebase", now: answers });
-  }, [isFresh, answers, store]);
+    if (isFresh) store.dispatch({ type: "rebase", now: answers, schemas: p.schemas });
+  }, [isFresh, answers, store, p.schemas]);
 
   const isFailed = preview.status === "failed";
   const updating = !isRead || preview.status === "loading" || preview.updating;

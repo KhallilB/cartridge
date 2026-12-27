@@ -158,7 +158,9 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
       guard let commands = renderer.draw(picture, on: update.drawable.texture) else { return }
       #if DEBUG || METER
         if let meter = Meter.shared {
-          commands.addCompletedHandler { done in meter.count { $0.game(done.gpuEndTime - done.gpuStartTime) } }
+          commands.addCompletedHandler { done in
+            if done.error == nil { meter.count { $0.game(done.gpuEndTime - done.gpuStartTime) } }
+          }
           #if targetEnvironment(simulator)
             // It can't say when a picture came on, so this is when it should.
             meter.count { $0.shown(now.frames, at: update.targetPresentationTimestamp) }

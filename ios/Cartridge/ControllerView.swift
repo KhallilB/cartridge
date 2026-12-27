@@ -158,7 +158,7 @@ nonisolated final class ControllerPicture: NSObject, CAMetalDisplayLinkDelegate,
       if let meter = Meter.shared {
         let handed = CACurrentMediaTime()
         commands.addCompletedHandler { done in
-          meter.count { $0.controller(step, at: handed, seconds: done.gpuEndTime - done.gpuStartTime) }
+          if done.error == nil { meter.count { $0.controller(step, at: handed, seconds: done.gpuEndTime - done.gpuStartTime) } }
         }
       }
     #endif

@@ -30,7 +30,7 @@ def holds_game(data):
     return False
 
 files = [file for file in app.rglob("*") if file.is_file()]
-checks = {"a game": holds_game, "the meter": lambda data: b"how-playing-feels.txt" in data,
+checks = {"a game": holds_game, "the meter": lambda data: b"how-playing-feels.txt" in data or b"MeterCounts" in data,
           "the moment check": lambda data: b"MomentProbe" in data}
 found = [f"check-app: {what} is in {file.relative_to(app)}"
          for what, is_in in checks.items() for file in files if is_in(file.read_bytes())]

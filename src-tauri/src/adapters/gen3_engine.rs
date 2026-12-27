@@ -1254,7 +1254,7 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                         label: f.label.clone(),
                         field_type: spec.field_type(),
                         constraints: FieldConstraints {
-                            min: f.min,
+                            min: spec.field_min(),
                             max: spec.field_max(),
                             readonly: f.readonly,
                         },
@@ -2714,6 +2714,14 @@ length = 4
 bits = [0, 1]
 
 [[tables.ships.fields]]
+name = "flag_mid"
+label = "Flag Mid"
+kind = "bool"
+offset = 4
+length = 4
+bits = [3, 1]
+
+[[tables.ships.fields]]
 name = "tier"
 label = "Tier"
 kind = "u8"
@@ -2763,7 +2771,7 @@ length = 1
         );
         assert_eq!(record.fields.get("active"), Some(&FieldValue::Bool(true)));
 
-        // Editing two fields in the 16-bit word merges into ONE 2-byte BytePatch.
+        // Editing two fields sharing byte 1 of the 16-bit word (code flips bit 8: 300 -> 50) merges into ONE 2-byte BytePatch.
         let p16 = adapter
             .apply_stage(
                 &rom,
@@ -2771,13 +2779,13 @@ length = 1
                     schema_id: "ships".into(),
                     id: "0".into(),
                     changes: BTreeMap::from([
-                        ("code".into(), FieldValue::U16(511)),
+                        ("code".into(), FieldValue::U16(50)),
                         ("rank".into(), FieldValue::U8(100)),
                     ]),
                 },
             )
             .expect("stage 16-bit");
-        let expected_u16: u16 = 511 | (100u16 << 9);
+        let expected_u16: u16 = 50 | (100u16 << 9);
         assert_eq!(
             p16,
             vec![BytePatch {
@@ -2786,7 +2794,7 @@ length = 1
             }]
         );
 
-        // Editing three fields in the 32-bit word merges into ONE 4-byte BytePatch and keeps bit 31.
+        // Editing fields sharing byte 0 (flag_low + flag_mid) and upper bytes of the 32-bit word merges into ONE 4-byte BytePatch and keeps bit 31.
         let p32 = adapter
             .apply_stage(
                 &rom,
@@ -2795,13 +2803,14 @@ length = 1
                     id: "0".into(),
                     changes: BTreeMap::from([
                         ("flag_low".into(), FieldValue::Bool(false)),
+                        ("flag_mid".into(), FieldValue::Bool(true)),
                         ("tier".into(), FieldValue::U8(15)),
                         ("flag_high".into(), FieldValue::Bool(true)),
                     ]),
                 },
             )
             .expect("stage 32-bit");
-        let expected_u32: u32 = 0x8000_0000 | (15u32 << 16) | (1u32 << 24);
+        let expected_u32: u32 = 0x8000_0000 | (1u32 << 3) | (15u32 << 16) | (1u32 << 24);
         assert_eq!(
             p32,
             vec![BytePatch {
@@ -3073,6 +3082,15 @@ offset = 0
 length = 2
 raw_max = 255
 display_max = 31
+
+[[tables.ships.fields]]
+name = "rank"
+label = "Rank"
+kind = "u8"
+offset = 2
+length = 1
+min = 0
+max = 99
 "#;
         let adapter = test_rom_with_profile(&mut rom, profile);
 
@@ -3120,6 +3138,34 @@ display_max = 31
                 display: None,
                 raw: Some(300),
             }))
+        );
+
+        // Editing an unrelated sibling field (or echoing untouched raw=300) preserves raw=300 cleanly.
+        let sibling_patches = adapter
+            .apply_stage(
+                &rom,
+                &StagedEdit {
+                    schema_id: "ships".into(),
+                    id: "1".into(),
+                    changes: BTreeMap::from([
+                        ("rank".into(), FieldValue::U8(7)),
+                        (
+                            "strength".into(),
+                            FieldValue::ScaledInt(ScaledIntValue {
+                                display: None,
+                                raw: Some(300),
+                            }),
+                        ),
+                    ]),
+                },
+            )
+            .expect("sibling edit with untouched over-max scaled int must succeed");
+        assert_eq!(
+            sibling_patches,
+            vec![BytePatch {
+                offset: rec + 6,
+                bytes: vec![7],
+            }]
         );
 
         // New write with raw > raw_max (300 on record 0) is refused, and {} / conflicting {display, raw} are refused.
@@ -3251,29 +3297,41 @@ flags = [
   { bit = 2, label = "Signal" },
   { bit = 3, label = "Repair" },
 ]
+
+[[tables.ships.fields]]
+name = "ready"
+label = "Ready"
+kind = "bool"
+offset = 0
+length = 1
+bits = [6, 1]
 "#;
         let adapter = test_rom_with_profile(&mut rom, profile);
         let read = adapter
             .read_entity(&rom, "ships", &EntityId::from("0"))
             .expect("read");
         assert_eq!(read.fields.get("certs"), Some(&FieldValue::Bitset(0b0101)));
+        assert_eq!(read.fields.get("ready"), Some(&FieldValue::Bool(false)));
 
-        // Valid write preserves undeclared bit 7.
+        // Valid write preserves undeclared bit 7, and Bitset + Bool sharing a byte merge into ONE BytePatch.
         let patches = adapter
             .apply_stage(
                 &rom,
                 &StagedEdit {
                     schema_id: "ships".into(),
                     id: "0".into(),
-                    changes: BTreeMap::from([("certs".into(), FieldValue::Bitset(0b1010))]),
+                    changes: BTreeMap::from([
+                        ("certs".into(), FieldValue::Bitset(0b1010)),
+                        ("ready".into(), FieldValue::Bool(true)),
+                    ]),
                 },
             )
-            .expect("stage valid bitset");
+            .expect("stage valid bitset and shared bool");
         assert_eq!(
             patches,
             vec![BytePatch {
                 offset: rec,
-                bytes: vec![0b1000_1010],
+                bytes: vec![0b1100_1010],
             }]
         );
 
@@ -3498,6 +3556,40 @@ names = "skills"
             .expect("probe")
             .sha256;
         assert!(Gen3Adapter::from_toml(&nested_profile.replace("__SHA256__", &sha)).is_err());
+
+        // P1-1: trailing empty_value slots cannot bypass min_len on either gapless=false or gapless=true (without item_min).
+        let gapped_profile = profile.replace("gapless = true", "gapless = false");
+        let gapped_adapter = test_rom_with_profile(&mut rom, &gapped_profile);
+        assert!(gapped_adapter
+            .apply_stage(
+                &rom,
+                &StagedEdit {
+                    schema_id: "squads".into(),
+                    id: "0".into(),
+                    changes: BTreeMap::from([(
+                        "crew_0_skills".into(),
+                        FieldValue::List(vec![FieldValue::U16(0)]),
+                    )]),
+                },
+            )
+            .is_err());
+        let no_min_profile = profile
+            .replace("min_len = 1\n", "min_len = 2\n")
+            .replace("item_min = 1\n", "");
+        let no_min_adapter = test_rom_with_profile(&mut rom, &no_min_profile);
+        assert!(no_min_adapter
+            .apply_stage(
+                &rom,
+                &StagedEdit {
+                    schema_id: "squads".into(),
+                    id: "0".into(),
+                    changes: BTreeMap::from([(
+                        "crew_0_skills".into(),
+                        FieldValue::List(vec![FieldValue::U16(3), FieldValue::U16(0)]),
+                    )]),
+                },
+            )
+            .is_err());
     }
 
     #[test]
@@ -3563,5 +3655,22 @@ names = "skills"
             .fields[1]
             .link_schema = Some("trainers".into());
         assert!(Gen3Adapter::from_profile(p_ok).is_ok());
+
+        // P2-3: min/max on non-integer field kinds (e.g. gen3_text / gba_ptr) are rejected.
+        let mut p_bad_min = adapter.profile().clone();
+        let name_field = p_bad_min
+            .tables
+            .records
+            .get_mut("trainers")
+            .expect("table")
+            .fields
+            .iter_mut()
+            .find(|f| f.name == "trainer_name")
+            .expect("trainer_name");
+        name_field.min = Some(1);
+        assert!(
+            Gen3Adapter::from_profile(p_bad_min).is_err(),
+            "min on non-integer kind must be rejected"
+        );
     }
 }

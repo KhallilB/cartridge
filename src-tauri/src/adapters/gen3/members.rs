@@ -474,7 +474,7 @@ pub(crate) fn build_member_fields(members: &MembersConfig) -> Vec<FieldDescripto
                 label: mf.label.replace("{slot}", &slot_num),
                 field_type: spec.field_type(),
                 constraints: FieldConstraints {
-                    min: mf.min,
+                    min: spec.field_min(),
                     max: spec.field_max(),
                     readonly: mf.readonly,
                 },

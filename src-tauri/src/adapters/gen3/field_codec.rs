@@ -61,6 +61,9 @@ impl FieldSpecRef<'_> {
 
     pub(crate) fn validate(&self, context: &str) -> Result<usize, ProfileLoadError> {
         let err = |msg: &str| ProfileLoadError(format!("{context} field '{}' {msg}", self.name));
+        if !is_integer_kind(self.kind) && (self.min.is_some() || self.max.is_some()) {
+            return Err(err("sets min or max on a non-integer field"));
+        }
         if self.kind != ProfileFieldKind::ScaledInt
             && (self.raw_max.is_some() || self.display_max.is_some())
         {
@@ -265,16 +268,12 @@ impl FieldSpecRef<'_> {
         }
     }
 
+    pub(crate) fn field_min(&self) -> Option<i64> {
+        is_integer_kind(self.kind).then_some(self.min).flatten()
+    }
+
     pub(crate) fn field_max(&self) -> Option<i64> {
-        if matches!(
-            self.kind,
-            ProfileFieldKind::Bool
-                | ProfileFieldKind::ScaledInt
-                | ProfileFieldKind::Bitset
-                | ProfileFieldKind::List
-                | ProfileFieldKind::Gen3Text
-                | ProfileFieldKind::GbaPtr
-        ) {
+        if !is_integer_kind(self.kind) {
             return None;
         }
         field_max_for(self.bits, self.max)
@@ -454,10 +453,9 @@ impl FieldSpecRef<'_> {
             (current_word & !mask) | ((bits_val & low_mask_u32(width)) << first)
         };
         let new_bytes = new_word.to_le_bytes();
-        for i in 0..len {
+        for (i, (&new_byte, &cur_byte)) in new_bytes.iter().zip(&cur_bytes).take(len).enumerate() {
             let byte_off = abs_offset + i;
-            let new_byte = new_bytes[i];
-            if new_byte != cur_bytes[i] {
+            if new_byte != cur_byte {
                 packed.insert(byte_off, (field_name, new_byte));
             } else {
                 packed.entry(byte_off).or_insert((field_name, new_byte));
@@ -571,7 +569,12 @@ impl FieldSpecRef<'_> {
                 }
                 let min_len = self.min_len.unwrap_or(0);
                 let max_len = self.max_len.unwrap_or(0);
-                if items.len() < min_len {
+                let empty = self.empty_field_value();
+                let non_empty = match empty.as_ref() {
+                    Some(empty_val) => items.iter().filter(|item| *item != empty_val).count(),
+                    None => items.len(),
+                };
+                if non_empty < min_len {
                     return Err(AdapterError::ConstraintViolation {
                         field: field_name.to_owned(),
                         message: format!("must have at least {min_len}"),
@@ -589,7 +592,6 @@ impl FieldSpecRef<'_> {
                 let item_len = self.item_length.ok_or_else(|| {
                     AdapterError::CodecError(format!("missing item_length for '{field_name}'"))
                 })?;
-                let empty = self.empty_field_value();
                 if self.gapless {
                     if let Some(ref empty_val) = empty {
                         let mut seen_empty = false;
@@ -730,6 +732,18 @@ pub(crate) fn field_max_for(bits: Option<(u8, u8)>, max: Option<i64>) -> Option<
         }
         None => max,
     }
+}
+
+fn is_integer_kind(kind: ProfileFieldKind) -> bool {
+    matches!(
+        kind,
+        ProfileFieldKind::U8
+            | ProfileFieldKind::U16
+            | ProfileFieldKind::U32
+            | ProfileFieldKind::I8
+            | ProfileFieldKind::I16
+            | ProfileFieldKind::I32
+    )
 }
 
 fn int_storage_for(length: usize) -> Option<IntStorage> {

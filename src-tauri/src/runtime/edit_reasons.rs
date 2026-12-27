@@ -225,11 +225,20 @@ fn has_duplicate(spec: &ListFieldSpec, items: &[FieldValue]) -> bool {
     false
 }
 
+fn non_empty_count(empty: Option<&FieldValue>, items: &[FieldValue]) -> usize {
+    match empty {
+        Some(empty) => items.iter().filter(|item| *item != empty).count(),
+        None => items.len(),
+    }
+}
+
 fn list_in_range(spec: &ListFieldSpec, items: &[FieldValue]) -> bool {
     if matches!(*spec.item_type, FieldType::List(_)) {
         return false;
     }
-    if items.len() < spec.min_len || items.len() > spec.max_len {
+    if non_empty_count(spec.empty_value.as_deref(), items) < spec.min_len
+        || items.len() > spec.max_len
+    {
         return false;
     }
     if has_gap(spec, items) || has_duplicate(spec, items) {
@@ -329,7 +338,10 @@ fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>)
                 if items.iter().any(|item| matches!(item, FieldValue::List(_))) {
                     return format!("{label}: nested lists are not supported");
                 }
-                if items.len() < spec.min_len {
+                if !items.iter().all(|item| fits_kind(&spec.item_type, item)) {
+                    return how();
+                }
+                if non_empty_count(spec.empty_value.as_deref(), &items) < spec.min_len {
                     return format!("{label}: must have at least {}", spec.min_len);
                 }
                 if items.len() > spec.max_len {
@@ -393,9 +405,18 @@ fn number_range_for(
     Some((within(min, smallest), within(max, largest)))
 }
 
-fn example_scalar(field_type: &FieldType, bounds: &FieldConstraints) -> Value {
-    let number =
-        number_range_for(field_type, bounds, None).map_or(0, |(min, max)| 5.max(min).min(max));
+fn example_scalar_at(
+    field_type: &FieldType,
+    bounds: &FieldConstraints,
+    index: usize,
+    count: usize,
+) -> Value {
+    let offset = i64::try_from(index).unwrap_or(i64::MAX);
+    let span = i64::try_from(count.saturating_sub(1)).unwrap_or(i64::MAX);
+    let number = number_range_for(field_type, bounds, None).map_or(offset, |(min, max)| {
+        let start = 5.max(min).min(max.saturating_sub(span).max(min));
+        start.saturating_add(offset).min(max)
+    });
     match field_type {
         FieldType::U8 => json!({"kind": "u8", "value": number}),
         FieldType::U16 => json!({"kind": "u16", "value": number}),
@@ -403,14 +424,27 @@ fn example_scalar(field_type: &FieldType, bounds: &FieldConstraints) -> Value {
         FieldType::I8 => json!({"kind": "i8", "value": number}),
         FieldType::I16 => json!({"kind": "i16", "value": number}),
         FieldType::I32 => json!({"kind": "i32", "value": number}),
-        FieldType::Bool => json!({"kind": "bool", "value": true}),
-        FieldType::Text { .. } => json!({"kind": "text", "value": "A"}),
-        FieldType::Pointer => json!({"kind": "pointer", "value": 0}),
-        FieldType::Enum { variants } => json!({"kind": "enum", "value": variants.first()}),
-        FieldType::Bytes { len } => json!({"kind": "bytes", "value": vec![0; *len]}),
-        FieldType::EntityRef { .. } => json!({"kind": "entity_ref", "value": "1"}),
+        FieldType::Bool => json!({"kind": "bool", "value": index.is_multiple_of(2)}),
+        FieldType::Text { max_len } => {
+            let letter = char::from(b'A' + (index % 26) as u8);
+            let text = if *max_len == 0 {
+                String::new()
+            } else {
+                letter.to_string()
+            };
+            json!({"kind": "text", "value": text})
+        }
+        FieldType::Pointer => json!({"kind": "pointer", "value": index}),
+        FieldType::Enum { variants } => {
+            json!({"kind": "enum", "value": variants.get(index).or_else(|| variants.first())})
+        }
+        FieldType::Bytes { len } => json!({"kind": "bytes", "value": vec![index as u8; *len]}),
+        FieldType::EntityRef { .. } => {
+            json!({"kind": "entity_ref", "value": (index + 1).to_string()})
+        }
         FieldType::ScaledInt(spec) => {
-            json!({"kind": "scaled_int", "value": {"display": 15.min(spec.display_max)}})
+            let d = 15.min(spec.display_max).saturating_sub(index as u32);
+            json!({"kind": "scaled_int", "value": {"display": d}})
         }
         FieldType::Bitset {
             bits, min_selected, ..
@@ -419,6 +453,7 @@ fn example_scalar(field_type: &FieldType, bounds: &FieldConstraints) -> Value {
             let mask = bits
                 .iter()
                 .filter(|f| f.bit < 32)
+                .skip(index)
                 .take(take)
                 .fold(0u32, |acc, f| acc | (1u32 << f.bit));
             json!({"kind": "bitset", "value": mask})
@@ -479,7 +514,12 @@ fn what_to_send(
                 Vec::new()
             } else {
                 let count = spec.min_len.max(1).min(spec.max_len);
-                vec![example_scalar(&spec.item_type, &spec.item_constraints); count]
+                (0..count)
+                    .map(|i| {
+                        let idx = if spec.unique { i } else { 0 };
+                        example_scalar_at(&spec.item_type, &spec.item_constraints, idx, count)
+                    })
+                    .collect()
             };
             ("list", json!(items))
         }
@@ -963,6 +1003,149 @@ mod tests {
             ),
             &schemas,
             Some(&before),
+        )
+        .is_err());
+
+        // P1-2: wrong item kind inside List<U16> returns a what_to_send hint, not a range error.
+        for wrong_items in [
+            json!({"kind": "list", "value": [{"kind": "u8", "value": 5}]}),
+            json!({"kind": "list", "value": [{"kind": "text", "value": "oops"}]}),
+        ] {
+            let err = read_values(&edit_one("skills", wrong_items), &schemas, Some(&before))
+                .expect_err("wrong item kind must fail");
+            assert!(
+                err.contains(r#"send skills as {"kind":"list""#),
+                "expected what_to_send hint, got: {err}"
+            );
+            assert!(
+                !err.contains("entries must be"),
+                "must not emit numeric range error for wrong item kind: {err}"
+            );
+        }
+
+        // P1-1 & P3-2: trailing empty_value slots cannot bypass min_len (gapless=false and gapless=true without item_min),
+        // and what_to_send emits distinct sample entries when unique && min_len >= 2.
+        let extra_schema = EntitySchema {
+            id: "lists".into(),
+            label: "Lists".into(),
+            fields: vec![
+                FieldDescriptor {
+                    name: "gapped".into(),
+                    label: "Gapped".into(),
+                    field_type: FieldType::List(ListFieldSpec {
+                        item_type: Box::new(FieldType::U16),
+                        item_constraints: FieldConstraints {
+                            min: Some(1),
+                            max: Some(300),
+                            readonly: false,
+                        },
+                        min_len: 1,
+                        max_len: 4,
+                        empty_value: Some(Box::new(FieldValue::U16(0))),
+                        gapless: false,
+                        unique: false,
+                    }),
+                    constraints: FieldConstraints::default(),
+                    display: FieldDisplay::default(),
+                },
+                FieldDescriptor {
+                    name: "pair".into(),
+                    label: "Pair".into(),
+                    field_type: FieldType::List(ListFieldSpec {
+                        item_type: Box::new(FieldType::U16),
+                        item_constraints: FieldConstraints::default(),
+                        min_len: 2,
+                        max_len: 4,
+                        empty_value: Some(Box::new(FieldValue::U16(0))),
+                        gapless: true,
+                        unique: true,
+                    }),
+                    constraints: FieldConstraints::default(),
+                    display: FieldDisplay::default(),
+                },
+            ],
+            operations: Vec::new(),
+            creation_template: None,
+            members: None,
+        };
+        let extra_before = RecordView {
+            record: EntityRecord {
+                schema_id: "lists".into(),
+                id: "0".into(),
+                fields: BTreeMap::from([
+                    ("gapped".into(), FieldValue::List(vec![FieldValue::U16(1)])),
+                    (
+                        "pair".into(),
+                        FieldValue::List(vec![FieldValue::U16(1), FieldValue::U16(2)]),
+                    ),
+                ]),
+            },
+            names: BTreeMap::new(),
+            limits: BTreeMap::new(),
+            outcome: None,
+            shared: None,
+        };
+        let list_edit = |field: &str, value: Value| EntityEditItem {
+            schema_id: "lists".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([(field.into(), value)]),
+        };
+        assert!(read_values(
+            &list_edit(
+                "gapped",
+                json!({"kind": "list", "value": [{"kind": "u16", "value": 0}]})
+            ),
+            std::slice::from_ref(&extra_schema),
+            Some(&extra_before),
+        )
+        .is_err());
+        assert!(read_values(
+            &list_edit(
+                "pair",
+                json!({"kind": "list", "value": [{"kind": "u16", "value": 5}, {"kind": "u16", "value": 0}]}),
+            ),
+            std::slice::from_ref(&extra_schema),
+            Some(&extra_before),
+        )
+        .is_err());
+        let pair_hint = what_to_send(&extra_schema.fields[1], None, None);
+        assert!(
+            pair_hint.contains(r#"[{"kind":"u16","value":5},{"kind":"u16","value":6}]"#),
+            "unique list hint must emit distinct items: {pair_hint}"
+        );
+
+        // P2-2: sibling edit and echoing existing raw > raw_max on ScaledInt both succeed; new raw > raw_max fails.
+        let mut over_max_before = before.clone();
+        over_max_before.record.fields.insert(
+            "strength".into(),
+            FieldValue::ScaledInt(ScaledIntValue {
+                display: None,
+                raw: Some(300),
+            }),
+        );
+        assert!(read_values(
+            &EntityEditItem {
+                schema_id: "vessels".into(),
+                entity_id: "0".into(),
+                fields: BTreeMap::from([
+                    ("balance".into(), json!({"kind": "i32", "value": 42})),
+                    (
+                        "strength".into(),
+                        json!({"kind": "scaled_int", "value": {"raw": 300}})
+                    ),
+                ]),
+            },
+            &schemas,
+            Some(&over_max_before),
+        )
+        .is_ok());
+        assert!(read_values(
+            &edit_one(
+                "strength",
+                json!({"kind": "scaled_int", "value": {"raw": 301}})
+            ),
+            &schemas,
+            Some(&over_max_before),
         )
         .is_err());
     }

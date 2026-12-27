@@ -202,12 +202,17 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
       return [{ label: field.label, before: before ?? "", after: after ?? "" }];
     });
 
-    const fields = schema?.fields.filter((f) => Object.hasOwn(values, f.name)) ?? [];
-    const draft = { baseline: record.fields, values, dirtyFields: listed };
     const liveAvailability =
       !isFailed && now.after !== null
         ? (now.after.availability ?? NO_AVAILABILITY)
         : now.before.availability;
+    const fields =
+      schema?.fields.filter(
+        (f) =>
+          Object.hasOwn(values, f.name) ||
+          Object.hasOwn(liveAvailability ?? NO_AVAILABILITY, f.name),
+      ) ?? [];
+    const draft = { baseline: record.fields, values, dirtyFields: listed };
     const invalid = schema
       ? validateDraft({ ...schema, fields }, draft, limits, liveAvailability)
       : {};

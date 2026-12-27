@@ -193,6 +193,7 @@ export function RecordChange(p: RecordChangeProps) {
           isNumbered(text) && text !== nameMember(i) ? `${i + 1}. ${text}` : text,
         )}
         memberPieces={namedAs}
+        memberOrderApplied={Boolean(split && failed === null && next !== null)}
         notes={preview.notes}
         errors={errors}
         source={p.source}

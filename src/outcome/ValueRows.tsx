@@ -49,6 +49,8 @@ export interface ValueRowsProps {
   readonly pictures?: PictureSource;
   readonly memberTitles: readonly string[];
   readonly memberPieces?: readonly OutcomePiece[];
+  /** True when memberTitles and memberPieces already reflect after order from change_preview. */
+  readonly memberOrderApplied?: boolean;
   readonly notes: readonly OutcomeNote[];
   readonly errors: Readonly<Record<string, string>>;
   readonly source: ValueSource;
@@ -139,9 +141,10 @@ function groupFields(
 ): readonly Group[] {
   const groups = new Map<string, Group>();
   const members = new Set(present.flatMap((f) => f.display?.member ?? []));
+  const orderField = skipMembers ? (p.schema.members?.order_field ?? null) : null;
   for (const field of present) {
     const { technical = false, group = null, member: slot = null } = field.display ?? {};
-    if (skipMembers && slot !== null) continue;
+    if (skipMembers && (slot !== null || field.name === orderField)) continue;
     const unavailable = isUnavailable(availability[field.name]);
     if (
       p.only ? !p.only.has(field.name) : technical || (field.constraints.readonly && !unavailable)
@@ -181,12 +184,12 @@ export function ValueRows(p: ValueRowsProps) {
     (f) => Object.hasOwn(p.values, f.name) || Object.hasOwn(availability, f.name),
   );
   const memberSlots = collectMemberSlots(p, present, availability);
-  const useAccordion = shouldUseMemberAccordion(
-    p.schema.members,
-    memberSlots,
-    availability,
-    accordionDerived,
-  );
+  const orderFieldName = p.schema.members?.order_field ?? null;
+  const onlyTouchesMembers =
+    !p.only || memberSlots.length > 0 || (orderFieldName !== null && p.only.has(orderFieldName));
+  const useAccordion =
+    onlyTouchesMembers &&
+    shouldUseMemberAccordion(p.schema.members, memberSlots, availability, accordionDerived);
   const groups = groupFields(p, present, availability, useAccordion);
   const namesOf = (field: FieldDescriptor) => namesFor(field, p.names, p.named ?? []);
 
@@ -241,7 +244,11 @@ export function ValueRows(p: ValueRowsProps) {
 
   const details = p.only ? [] : present.filter((f) => Object.hasOwn(p.values, f.name));
   const editable = details.filter(
-    (f) => f.display?.technical && !f.constraints.readonly && !isUnavailable(availability[f.name]),
+    (f) =>
+      f.display?.technical &&
+      !f.constraints.readonly &&
+      !isUnavailable(availability[f.name]) &&
+      !(useAccordion && f.name === orderFieldName),
   );
   const raw = details.filter(
     (f) => (f.constraints.readonly && !isUnavailable(availability[f.name])) || namesOf(f),
@@ -286,12 +293,17 @@ export function ValueRows(p: ValueRowsProps) {
         slots={memberSlots}
         memberTitles={p.memberTitles}
         memberPieces={p.memberPieces}
+        orderApplied={p.memberOrderApplied}
         pictures={p.pictures}
         base={p.base}
         values={p.values}
+        limits={p.limits}
         errors={p.errors}
         source={p.source}
+        locked={p.locked}
+        readOnly={readOnly}
         opening={opening}
+        onChange={readOnly ? undefined : p.onChange}
         renderRow={row}
         renderDerived={(slot) => {
           const slotBefore = beforeDerived.filter((d) => d.member === slot);

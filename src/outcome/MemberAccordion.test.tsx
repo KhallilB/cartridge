@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FieldValue } from "../inspector/model";
@@ -399,5 +399,514 @@ describe("MemberAccordion", () => {
     expect(secondTrigger.getAttribute("aria-expanded")).toBe("false");
     expect(secondTrigger.closest(".crt-member-item")?.hasAttribute("data-invalid")).toBe(true);
     expect(within(secondTrigger).getByText(/Error/)).toBeTruthy();
+  });
+
+  it("adds members via new_slot_sentinel, announces politely, and disables with plain reason at max or full free space", () => {
+    const orderList = (...nums: number[]): FieldValue => ({
+      kind: "list",
+      value: nums.map((value) => ({ kind: "u8", value })),
+    });
+    const mutableSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        min_count: 1,
+        max_count: 3,
+        count_field: "crew_size",
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 3,
+          },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: null, technical: true },
+        },
+        ...RICH_SCHEMA.fields,
+      ],
+    };
+    const base: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      crew_order: orderList(0, 1),
+    };
+    const onChange = vi.fn();
+
+    function Harness({
+      limits = {},
+    }: {
+      readonly limits?: Readonly<
+        Record<string, { min: number | null; max: number | null; reason: string | null }>
+      >;
+    }) {
+      const [values, setValues] = useState(base);
+      const highlight = useHighlight();
+      return (
+        <ValueRows
+          schema={mutableSchema}
+          base={base}
+          values={values}
+          limits={limits}
+          names={new Map()}
+          memberTitles={["1. Helmsman", "2. Navigator"]}
+          memberPieces={MEMBER_PIECES}
+          notes={[]}
+          errors={{}}
+          source="you"
+          locked={false}
+          highlight={highlight}
+          onChange={(field, value) => {
+            onChange(field, value);
+            setValues((prev) => ({ ...prev, [field]: value }));
+          }}
+        />
+      );
+    }
+
+    render(<Harness />);
+    const addBtn = screen.getByRole<HTMLButtonElement>("button", { name: /Add member/i });
+    expect(addBtn.disabled).toBe(false);
+    expect(addBtn.hasAttribute("title")).toBe(false);
+
+    // Clicking Add appends sentinel 255 to order_field and announces politely.
+    fireEvent.click(addBtn);
+    expect(onChange).toHaveBeenLastCalledWith("crew_order", orderList(0, 1, 255));
+    const live = document.querySelector('[aria-live="polite"]');
+    expect(live?.textContent).toMatch(/Added member/i);
+
+    // At max_count = 3, Add is disabled with plain reason and no native title hint.
+    expect(addBtn.disabled).toBe(true);
+    expect(addBtn.hasAttribute("title")).toBe(false);
+    expect(screen.getByText("Maximum reached")).toBeTruthy();
+
+    // Dynamic limits[count_field].max (full free space) caps growth at 2 with its plain reason.
+    cleanup();
+    render(<Harness limits={{ crew_size: { min: 1, max: 2, reason: "Free space is full" } }} />);
+    const cappedAdd = screen.getByRole<HTMLButtonElement>("button", { name: /Add member/i });
+    expect(cappedAdd.disabled).toBe(true);
+    expect(screen.getByText("Free space is full")).toBeTruthy();
+  });
+
+  it("removes middle member, restores focus, announces politely, and disables remove at min_count", async () => {
+    const orderList = (...nums: number[]): FieldValue => ({
+      kind: "list",
+      value: nums.map((value) => ({ kind: "u8", value })),
+    });
+    const threeSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        min_count: 1,
+        max_count: 4,
+        order_field: "crew_order",
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        ...RICH_SCHEMA.fields,
+        memberField(2, "lvl", "Level", "Basics"),
+        memberField(2, "strength", "Strength", "Strength"),
+        memberField(2, "gear", "Gear", "Loadout"),
+      ],
+    };
+    const base: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      crew_2_lvl: { kind: "u8", value: 22 },
+      crew_2_strength: { kind: "u8", value: 14 },
+      crew_2_gear: { kind: "u8", value: 1 },
+      crew_order: orderList(0, 1, 2),
+    };
+    const onChange = vi.fn();
+    function Harness() {
+      const [values, setValues] = useState(base);
+      const highlight = useHighlight();
+      return (
+        <ValueRows
+          schema={threeSchema}
+          base={base}
+          values={values}
+          limits={{}}
+          names={new Map()}
+          memberTitles={["1. Helmsman", "2. Navigator", "3. Engineer"]}
+          notes={[]}
+          errors={{}}
+          source="you"
+          locked={false}
+          highlight={highlight}
+          onChange={(field, value) => {
+            onChange(field, value);
+            setValues((prev) => ({ ...prev, [field]: value }));
+          }}
+        />
+      );
+    }
+
+    render(<Harness />);
+    // Remove middle member (index 1 -> Navigator).
+    const removeSecond = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Remove .*Navigator/i,
+    });
+    expect(removeSecond.hasAttribute("title")).toBe(false);
+    fireEvent.click(removeSecond);
+    expect(onChange).toHaveBeenLastCalledWith("crew_order", orderList(0, 2));
+
+    // Announces removal and restores focus to adjacent member trigger (now 2. Engineer).
+    const live = document.querySelector('[aria-live="polite"]');
+    expect(live?.textContent).toMatch(/Removed/i);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: /2\. Engineer/ }));
+    });
+
+    // Remove second remaining member -> at min_count = 1, last Remove button is disabled.
+    fireEvent.click(screen.getByRole("button", { name: /Remove .*Engineer/i }));
+    expect(onChange).toHaveBeenLastCalledWith("crew_order", orderList(0));
+    const remainingRemove = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Remove .*Helmsman/i,
+    });
+    expect(remainingRemove.disabled).toBe(true);
+  });
+
+  it("reorders members via Move up/down buttons and Alt+ArrowUp/Down with polite announcements and focus retention", async () => {
+    const orderList = (...nums: number[]): FieldValue => ({
+      kind: "list",
+      value: nums.map((value) => ({ kind: "u8", value })),
+    });
+    const reorderSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        order_field: "crew_order",
+        can_add: false,
+        can_remove: false,
+        can_reorder: true,
+      },
+    };
+    const base: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      crew_order: orderList(0, 1),
+    };
+    const onChange = vi.fn();
+    function Harness() {
+      const [values, setValues] = useState(base);
+      const highlight = useHighlight();
+      return (
+        <ValueRows
+          schema={reorderSchema}
+          base={base}
+          values={values}
+          limits={{}}
+          names={new Map()}
+          memberTitles={["1. Helmsman", "2. Navigator"]}
+          memberPieces={MEMBER_PIECES}
+          notes={[]}
+          errors={{}}
+          source="you"
+          locked={false}
+          highlight={highlight}
+          onChange={(field, value) => {
+            onChange(field, value);
+            setValues((prev) => ({ ...prev, [field]: value }));
+          }}
+        />
+      );
+    }
+
+    render(<Harness />);
+    // Move up on position 2 (Navigator) swaps [0, 1] -> [1, 0], with ActionTooltip and no title.
+    const moveUp = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Move .*Navigator.* up/i,
+    });
+    expect(moveUp.hasAttribute("title")).toBe(false);
+    act(() => moveUp.focus());
+    expect(await screen.findByText("Move up")).toBeTruthy();
+    fireEvent.click(moveUp);
+    expect(onChange).toHaveBeenLastCalledWith("crew_order", orderList(1, 0));
+
+    const live = document.querySelector('[aria-live="polite"]');
+    expect(live?.textContent).toMatch(/position 1/i);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: /1\. Navigator/ }));
+    });
+
+    // Alt+ArrowDown on 1. Navigator moves it back to position 2 ([0, 1]) and keeps focus on it.
+    const navTrigger = screen.getByRole("button", { name: /1\. Navigator/ });
+    fireEvent.keyDown(navTrigger, { key: "ArrowDown", altKey: true });
+    expect(onChange).toHaveBeenLastCalledWith("crew_order", orderList(0, 1));
+    expect(live?.textContent).toMatch(/position 2/i);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: /2\. Navigator/ }));
+    });
+  });
+
+  it("renders EnableStorageAction inside an expanded member, supports Undo, and omits buttons when null or read-only", () => {
+    const schema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        order_field: "crew_order",
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "has_gear",
+          label: "Has gear",
+          field_type: { kind: "bool" },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: null, technical: true },
+        },
+        ...RICH_SCHEMA.fields,
+      ],
+    };
+    const base: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      has_gear: { kind: "bool", value: false },
+      crew_order: {
+        kind: "list",
+        value: [
+          { kind: "u8", value: 0 },
+          { kind: "u8", value: 1 },
+        ],
+      },
+    };
+    const onChange = vi.fn();
+
+    function Harness({
+      locked = false,
+      withAction = true,
+    }: { locked?: boolean; withAction?: boolean }) {
+      const [values, setValues] = useState(base);
+      const highlight = useHighlight();
+      return (
+        <ValueRows
+          schema={schema}
+          base={base}
+          values={values}
+          limits={{}}
+          availability={{
+            crew_0_gear: {
+              state: "can_be_stored",
+              reason: "This layout does not store gear yet.",
+              enable_action: withAction
+                ? {
+                    label: "Enable gear",
+                    impact: "Adds a gear slot to every member.",
+                    field: "has_gear",
+                    value: { kind: "bool", value: true },
+                  }
+                : null,
+            },
+          }}
+          names={new Map()}
+          memberTitles={["1. Helmsman", "2. Navigator"]}
+          memberPieces={MEMBER_PIECES}
+          notes={[]}
+          errors={{}}
+          source={locked ? "agent" : "you"}
+          locked={locked}
+          highlight={highlight}
+          onChange={(field, value) => {
+            onChange(field, value);
+            setValues((prev) => ({ ...prev, [field]: value }));
+          }}
+        />
+      );
+    }
+
+    render(<Harness />);
+    expect(screen.getByText("Adds a gear slot to every member.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Enable gear" }));
+    expect(onChange).toHaveBeenLastCalledWith("has_gear", { kind: "bool", value: true });
+    expect(screen.getByText("Pending")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Undo/i }));
+    expect(onChange).toHaveBeenLastCalledWith("has_gear", { kind: "bool", value: false });
+
+    // enable_action: null renders NO button.
+    cleanup();
+    render(<Harness withAction={false} />);
+    expect(screen.getByText("This layout does not store gear yet.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Enable gear" })).toBeNull();
+
+    // Read-only suggestion (locked without waiting) renders NO mutation or EnableStorageAction buttons.
+    cleanup();
+    render(<Harness locked={true} withAction={true} />);
+    expect(screen.queryByRole("button", { name: "Enable gear" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add member/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Move .* up/i })).toBeNull();
+  });
+
+  it("enables MemberAccordion controls on 1-2 field members when member mutation is declared", () => {
+    const simpleMutableSchema: EntitySchema = {
+      id: "patrols",
+      label: "Patrols",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        order_field: "crew_order",
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        memberField(0, "role", "Role", "Basics"),
+        memberField(0, "lvl", "Level", "Basics"),
+        memberField(1, "role", "Role", "Basics"),
+        memberField(1, "lvl", "Level", "Basics"),
+      ],
+    };
+    const base: Readonly<Record<string, FieldValue>> = {
+      crew_0_role: { kind: "u8", value: 1 },
+      crew_0_lvl: { kind: "u8", value: 10 },
+      crew_1_role: { kind: "u8", value: 2 },
+      crew_1_lvl: { kind: "u8", value: 12 },
+      crew_order: {
+        kind: "list",
+        value: [
+          { kind: "u8", value: 0 },
+          { kind: "u8", value: 1 },
+        ],
+      },
+    };
+    function Harness() {
+      const highlight = useHighlight();
+      return (
+        <ValueRows
+          schema={simpleMutableSchema}
+          base={base}
+          values={base}
+          limits={{}}
+          names={new Map()}
+          memberTitles={["1. Scout", "2. Guard"]}
+          notes={[]}
+          errors={{}}
+          source="you"
+          locked={false}
+          highlight={highlight}
+          onChange={vi.fn()}
+        />
+      );
+    }
+
+    render(<Harness />);
+    expect(screen.getByRole("button", { name: /1\. Scout/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Add member/i })).toBeTruthy();
+  });
+
+  it("renders read-only suggestion cards without mutation or EnableStorageAction buttons at 390 px", () => {
+    const orderList = (...nums: number[]): FieldValue => ({
+      kind: "list",
+      value: nums.map((value) => ({ kind: "u8", value })),
+    });
+    const mutableSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        order_field: "crew_order",
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "has_gear",
+          label: "Has gear",
+          field_type: { kind: "bool" },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: null, technical: true },
+        },
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: null, technical: true },
+        },
+        ...RICH_SCHEMA.fields,
+      ],
+    };
+    const baseFields: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      has_gear: { kind: "bool", value: false },
+      crew_order: orderList(0, 1),
+    };
+    const preview: PreviewRecord = {
+      schema_id: "squads",
+      entity_id: "0",
+      before: {
+        record: { schema_id: "squads", id: "0", fields: baseFields },
+        names: {},
+        limits: {},
+        availability: {
+          crew_0_gear: {
+            state: "can_be_stored",
+            reason: "This layout does not store gear yet.",
+            enable_action: {
+              label: "Enable gear",
+              impact: "Adds a gear slot to every member.",
+              field: "has_gear",
+              value: { kind: "bool", value: true },
+            },
+          },
+        },
+        outcome: {
+          main: {
+            picture: null,
+            title: { text: "Deck Crew", field: null, label: null },
+            details: [],
+          },
+          members: MEMBER_PIECES,
+        },
+      },
+      after: null,
+      notes: [],
+      error: null,
+      edits: { crew_order: orderList(1, 0) },
+    };
+
+    render(
+      <div style={{ width: "390px" }}>
+        <RecordChange
+          schema={mutableSchema}
+          preview={preview}
+          failed={null}
+          values={{ ...baseFields, crew_order: orderList(1, 0) }}
+          names={new Map()}
+          errors={{}}
+          source="agent"
+          locked={true}
+          saved={false}
+          onChange={vi.fn()}
+        />
+      </div>,
+    );
+
+    // Reordered titles render on matte stone, while mutation and upgrade buttons stay absent.
+    expect(screen.getByRole("button", { name: /1\. Navigator/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /2\. Helmsman/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Add member/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Move .* up/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Enable gear" })).toBeNull();
   });
 });

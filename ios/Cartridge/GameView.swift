@@ -2,20 +2,21 @@ import CartridgeKit
 import SwiftUI
 import Synchronization
 
-/// Puts the game's picture on the screen from a thread of its own, and tells the game about every refresh.
-/// It lasts as long as the app.
+/// Tells the game about every refresh of the screen, and puts its newest picture there. Each has a thread of its own,
+/// so a drawing that waits for the graphics chip never makes the game or its sound late. It lasts as long as the app.
 nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
   let layer = CAMetalLayer()
   private let renderer: GameRenderer
-  private let playing = Atomic(false)
-  private let loop = Mutex<CFRunLoop?>(nil)
+  /// Decides for both threads when they follow the screen.
+  private let watch = Mutex(ScreenWatch())
+  private let threads = Mutex<[(loop: CFRunLoop, follow: @Sendable (Bool) -> Void)]>([])
 
-  // Only the drawing thread uses these.
-  private var session: GameSession?
+  // Only the clock's thread uses this one, and only the drawing thread the next two.
+  private var clock: CADisplayLink?
   private var link: CAMetalDisplayLink?
-  private var lastTime: Double?
   private var drawn = (frames: -1, width: 0)
-  private var idle = 0
+  /// Set before either thread starts.
+  private var session: GameSession?
 
   /// Compiling the shader takes a while, so that part leaves the main thread. The layer must be made on it.
   @MainActor static func make() async throws -> GamePicture {
@@ -37,28 +38,45 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   }
 
   func start(_ session: GameSession) {
-    let thread = Thread { [self] in
-      self.session = session
+    self.session = session
+    let rates = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    run("Clock") { [self] in
+      let clock = CADisplayLink(target: self, selector: #selector(refreshed))
+      clock.preferredFrameRateRange = rates
+      clock.add(to: .current, forMode: .common)
+      self.clock = clock
+    } follow: { [self] isOn in
+      clock?.isPaused = !isOn
+    }
+    run("Picture") { [self] in
       let link = CAMetalDisplayLink(metalLayer: layer)
       link.delegate = self
       link.preferredFrameLatency = 1
-      link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+      link.preferredFrameRateRange = rates
       link.add(to: .current, forMode: .common)
       self.link = link
-      loop.withLock { $0 = CFRunLoopGetCurrent() }
+    } follow: { [self] isOn in
+      if isOn { drawn.frames = -1 }
+      link?.isPaused = !isOn
+    }
+  }
+
+  private func run(
+    _ name: String, _ begin: @escaping @Sendable () -> Void, follow: @escaping @Sendable (Bool) -> Void
+  ) {
+    let thread = Thread { [self] in
+      begin()
+      threads.withLock { $0.append((CFRunLoopGetCurrent(), follow)) }
+      tellThreads()
       CFRunLoopRun()
     }
-    thread.name = "Picture"
+    thread.name = name
     thread.qualityOfService = .userInteractive
     thread.start()
   }
 
-  var isPlaying: Bool {
-    get { playing.load(ordering: .relaxed) }
-    set {
-      playing.store(newValue, ordering: .relaxed)
-      wake()
-    }
+  func follow(isPlaying: Bool, isInFront: Bool) {
+    change { ($0.isPlaying, $0.isInFront) = (isPlaying, isInFront) }
   }
 
   /// Puts the picture in `frame`, on whole pixels.
@@ -70,46 +88,51 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
     layer.frame = pixels.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
     layer.drawableSize = pixels.size
     CATransaction.commit()
-    wake()
+    change { $0.wake() }
   }
 
-  /// Draws again, and watches the screen for as long as the game plays.
-  private func wake() {
-    loop.withLock { loop in
-      guard let loop else { return }
-      CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
-        drawn.frames = -1
-        idle = 0
-        link?.isPaused = false
+  private func change(_ change: (inout ScreenWatch) -> Void) {
+    watch.withLock { change(&$0) }
+    tellThreads()
+  }
+
+  /// Each asks the watch once it gets there, so the last change always wins.
+  private func tellThreads() {
+    threads.withLock { threads in
+      for (loop, follow) in threads {
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in follow(watch.withLock { $0.isOn }) }
+        CFRunLoopWakeUp(loop)
       }
-      CFRunLoopWakeUp(loop)
     }
+  }
+
+  /// The link's own two times, since a refresh that was missed doesn't make the screen slower.
+  @objc private func refreshed(_ clock: CADisplayLink) {
+    session?.screenRefreshed(at: clock.targetTimestamp, interval: clock.targetTimestamp - clock.timestamp)
   }
 
   func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
     // This thread has no pool of its own, and the drawables must be given back.
-    autoreleasepool { refresh(link, update) }
+    autoreleasepool { draw(update) }
   }
 
-  private func refresh(_ link: CAMetalDisplayLink, _ update: CAMetalDisplayLink.Update) {
+  private func draw(_ update: CAMetalDisplayLink.Update) {
     guard let session else { return }
-    let time = update.targetTimestamp
-    // Every rate an iPhone's screen uses is 120 divided by a whole number.
-    let refreshes = max(1, ((time - (lastTime ?? time)) * 120).rounded())
-    session.screenRefreshed(at: time, interval: refreshes / 120)
-    lastTime = time
-
     let now = (frames: session.framesPlayed, width: update.drawable.texture.width)
     guard now != drawn else {
-      idle += 1
-      if idle > 30, !isPlaying { (link.isPaused, lastTime) = (true, nil) }
+      let isOn = watch.withLock { watch in
+        watch.refreshed(drew: false)
+        return watch.isOn
+      }
+      if !isOn { tellThreads() }
       return
     }
     session.withNewestPicture { picture in
       guard let commands = renderer.draw(picture, on: update.drawable.texture) else { return }
       commands.present(update.drawable)
       commands.commit()
-      (drawn, idle) = (now, 0)
+      drawn = now
+      watch.withLock { $0.refreshed(drew: true) }
       #if DEBUG
         findDot(in: picture)
       #endif

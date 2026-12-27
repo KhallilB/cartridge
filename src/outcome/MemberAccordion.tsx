@@ -171,13 +171,15 @@ export function MemberAccordion(p: MemberAccordionProps) {
               {summary && (
                 <span className="crt-member-summary crt-voice-reads crt-one-line">{summary}</span>
               )}
-              {dirty && (
-                <span className="crt-member-mark crt-voice-names" data-source={source}>
-                  {source === "agent" ? "Suggested" : "Edited"}
+              <span className="crt-member-tail">
+                {dirty && (
+                  <span className="crt-member-mark crt-voice-names" data-source={source}>
+                    {source === "agent" ? "Suggested" : "Edited"}
+                  </span>
+                )}
+                <span className="crt-member-chevron" aria-hidden="true">
+                  {isOpen ? "▾" : "▸"}
                 </span>
-              )}
-              <span className="crt-member-chevron" aria-hidden="true">
-                {isOpen ? "▾" : "▸"}
               </span>
             </button>
             <section

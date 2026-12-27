@@ -67,9 +67,9 @@ interface Group {
 /** Enough to recognise a long run of bytes; the Bytes panel shows the rest. */
 const SHOWN_BYTES = 16;
 
-/** The short label needs its group's heading above it to make sense. */
+/** The short label needs a group or member heading above it to make sense. */
 const rowLabel = ({ label, display }: FieldDescriptor) =>
-  (display?.group ? display.short_label : null) ?? label;
+  (display?.group || display?.member != null ? display.short_label : null) ?? label;
 
 /** The number itself, with its name when no control above shows it. */
 function rawValue(value: FieldValue | undefined, names?: readonly NameEntry[]): string {

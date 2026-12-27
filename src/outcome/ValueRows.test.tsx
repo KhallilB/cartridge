@@ -363,4 +363,29 @@ describe("ValueRows", () => {
     fireEvent.click(screen.getByRole("button", { name: "Enable gear" }));
     expect(onChange).toHaveBeenCalledWith("has_gear", { kind: "bool", value: true });
   });
+
+  it("keeps edited BitsetField readable on matte stone with undo button below without overlap", () => {
+    const certs: FieldDescriptor = {
+      name: "certs",
+      label: "Certifications",
+      field_type: {
+        kind: "bitset",
+        bits: [
+          { bit: 0, label: "Helm" },
+          { bit: 1, label: "Engine" },
+        ],
+        min_selected: 1,
+      },
+      constraints: { min: null, max: null, readonly: false },
+      display: { ...DISPLAY, group: "Skills" },
+    };
+    show([certs], { certs: { kind: "bitset", value: 0b01 } });
+    fireEvent.click(screen.getByRole("switch", { name: "Engine" }));
+
+    const row = document.querySelector('[data-field="certs"]');
+    expect(row?.getAttribute("data-state")).toBe("committed");
+    expect(row?.getAttribute("data-multiline")).toBe("true");
+    const undo = screen.getByRole("button", { name: "Put certifications back to Helm" });
+    expect(undo).toBeTruthy();
+  });
 });

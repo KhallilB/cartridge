@@ -183,12 +183,15 @@ export function ValueRow(p: ValueRowProps) {
     row.current?.querySelector<HTMLElement>(CONTROL)?.focus();
   };
 
+  const multiline = field.field_type.kind === "bitset" || field.field_type.kind === "list";
+
   return (
     <div
       ref={row}
       className="crt-value-row"
       data-field={field.name}
       data-state={surfaceState}
+      data-multiline={multiline ? "true" : undefined}
       data-invalid={error ? true : undefined}
       data-locked={locked || undefined}
       data-pointed={highlight.has(field.name) || undefined}

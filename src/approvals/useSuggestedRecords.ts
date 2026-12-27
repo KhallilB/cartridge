@@ -8,7 +8,7 @@ import {
   validateDraft,
 } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
-import type { EntitySchema } from "../ipc/types";
+import type { EntitySchema, FieldAvailability } from "../ipc/types";
 import { type PreviewRecord, isStillThere, namesFor, shownValue } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
 import type { PictureSource } from "../outcome/usePictures";
@@ -77,6 +77,7 @@ export interface SuggestedRecords {
 const [askInTurn, askFirst] = [askAs("card"), askAs("edited")];
 const NO_EDITS: readonly RecordEdit[] = [];
 const NO_NAMES: Names = new Map();
+const NO_AVAILABILITY: Readonly<Record<string, FieldAvailability>> = {};
 /** What to call each record these edits change. One not read yet goes by its kind and number. */
 export function editedRecordLabels(
   edits: readonly RecordEdit[],
@@ -191,14 +192,18 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
       const field = schema?.fields.find((f) => f.name === name);
       if (!field || !isReadOnly(edit, name)) return [];
       const list = namesFor(field, names, [now.before]);
-      const [before, after] = [record.fields[name], value].map((v) => shownValue(v, list));
+      const [before, after] = [record.fields[name], value].map((v) => shownValue(v, list, field));
       return [{ label: field.label, before: before ?? "", after: after ?? "" }];
     });
 
     const fields = schema?.fields.filter((f) => Object.hasOwn(values, f.name)) ?? [];
     const draft = { baseline: record.fields, values, dirtyFields: listed };
+    const liveAvailability =
+      !isFailed && now.after !== null
+        ? (now.after.availability ?? NO_AVAILABILITY)
+        : now.before.availability;
     const invalid = schema
-      ? validateDraft({ ...schema, fields }, draft, limits, now.before.availability)
+      ? validateDraft({ ...schema, fields }, draft, limits, liveAvailability)
       : {};
     const errors = Object.entries({ ...invalid, ...rawErrors[key] }).filter(([n]) => isKept(n));
     const changed = [...listed].filter((name) => isKept(name) && differs(name, values[name]));

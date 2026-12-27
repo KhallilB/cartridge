@@ -138,9 +138,9 @@
     .crt-picture-control,
     .kb-combobox-shell,
     .kb-numberfield-group,
-    .kb-switch-field,
     .kb-input-control
-  ) {
+  ),
+.crt-value-row[data-invalid] .crt-value-control > .kb-switch .kb-switch-field {
   outline: 1px solid var(--kb-color-danger);
   outline-offset: -1px;
 }
@@ -468,6 +468,12 @@
 }
 
 /* Out-of-scale ScaledInt raw display on matte stone. */
+.crt-scaled-raw-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-1);
+  min-width: 0;
+}
 .crt-scaled-raw {
   display: flex;
   flex-wrap: wrap;
@@ -484,6 +490,25 @@
   font-size: 12px;
 }
 
+/* Multiline matte-stone rows (Bitset / List): keep stone ink and flow undo below without overlap. */
+.crt-value-row[data-multiline] {
+  --crt-value-ink: var(--kb-color-fg);
+}
+.crt-value-row[data-multiline] .crt-value-undo {
+  grid-area: auto;
+  grid-column: 2;
+  justify-content: flex-start;
+  height: auto;
+  margin: var(--crt-space-1) 0 0;
+}
+.crt-value-row[data-multiline] .crt-value-undo::before {
+  display: none;
+}
+.crt-value-row[data-multiline] .crt-value-old {
+  padding: 0;
+  color: var(--kb-color-accent-ink);
+}
+
 /* Bitset control: compact switches on matte stone with visible labels. */
 .crt-bitset {
   display: flex;
@@ -493,6 +518,12 @@
   padding: 0;
   border: 0;
   min-width: 0;
+}
+.crt-value-row[data-invalid] .crt-bitset {
+  padding: var(--crt-space-1) var(--crt-space-2);
+  border-radius: var(--crt-radius-control);
+  outline: 1px solid var(--kb-color-danger);
+  outline-offset: -1px;
 }
 .crt-bitset-summary {
   color: var(--kb-color-muted);
@@ -510,6 +541,8 @@
   gap: var(--crt-space-2);
   background: none;
   box-shadow: none;
+  color: var(--kb-color-fg);
+  outline: 0;
 }
 .crt-bitset-error {
   color: var(--kb-color-danger);
@@ -579,6 +612,13 @@
   min-width: 0;
   color: var(--kb-color-muted);
   font-size: 12px;
+}
+.crt-member-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--crt-space-2);
+  flex: none;
+  margin-left: auto;
 }
 .crt-member-mark {
   flex: none;

@@ -376,6 +376,59 @@ describe("inspector model", () => {
     expect(validateFieldValue(bitsetField, { kind: "bitset", value: 0 })).not.toBeNull();
     expect(validateFieldValue(bitsetField, { kind: "bitset", value: 0b011 })).toBeNull();
     expect(validateFieldValue(bitsetField, { kind: "bitset", value: 0b111 })).not.toBeNull();
+    // Preserved pre-existing undeclared bits are allowed; newly flipped undeclared bits are refused.
+    expect(
+      validateFieldValue(
+        bitsetField,
+        { kind: "bitset", value: 0b1000_0011 },
+        { kind: "bitset", value: 0b1000_0001 },
+      ),
+    ).toBeNull();
+    expect(
+      validateFieldValue(
+        bitsetField,
+        { kind: "bitset", value: 0b1000_0001 },
+        { kind: "bitset", value: 0b0000_0001 },
+      ),
+    ).not.toBeNull();
+    expect(validateFieldValue(bitsetField, { kind: "bitset", value: 0b1000_0001 })).not.toBeNull();
+
+    // Raw-only ScaledInt still checks display constraints.min / constraints.max.
+    const boundedScaled = { ...scaledField, constraints: { min: 10, max: 20, readonly: false } };
+    expect(
+      validateFieldValue(boundedScaled, { kind: "scaled_int", value: { raw: 50 } }),
+    ).not.toBeNull();
+    expect(
+      validateFieldValue(boundedScaled, { kind: "scaled_int", value: { raw: 124 } }),
+    ).toBeNull();
+
+    // List min_len counts non-empty items when empty_value is declared.
+    const listField = {
+      name: "skills",
+      label: "Skills",
+      field_type: {
+        kind: "list" as const,
+        item_type: { kind: "u16" as const },
+        item_constraints: { min: 1, max: 350, readonly: false },
+        min_len: 1,
+        max_len: 4,
+        empty_value: { kind: "u16" as const, value: 0 },
+        gapless: true,
+      },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    expect(
+      validateFieldValue(listField, { kind: "list", value: [{ kind: "u16", value: 0 }] }),
+    ).not.toBeNull();
+    expect(
+      validateFieldValue(listField, {
+        kind: "list",
+        value: [
+          { kind: "u16", value: 5 },
+          { kind: "u16", value: 0 },
+        ],
+      }),
+    ).toBeNull();
 
     // Unavailable fields cannot be edited
     expect(

@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useRef, useState } from "react";
 import { type FieldValue, fieldValuesEqual, recordLabel } from "../inspector/model";
-import type { EntitySchema } from "../ipc/types";
+import type { DerivedValue, EntitySchema, FieldAvailability } from "../ipc/types";
 import { useMakeRoom } from "../ui/useMakeRoom";
 import type { PartLinks } from "./Part";
 import { Result } from "./Result";
@@ -57,6 +57,8 @@ export interface RecordChangeProps
 const MANY_MEMBERS = 3;
 /** What slides when a member joins, or a reason appears under a value. */
 const ROWS = ".crt-value-row:not(.crt-value-details *), .crt-value-heading, .crt-value-details";
+const NO_AVAILABILITY: Readonly<Record<string, FieldAvailability>> = {};
+const NO_DERIVED: readonly DerivedValue[] = [];
 
 /** The result on top, and the values that make it underneath. */
 export function RecordChange(p: RecordChangeProps) {
@@ -177,8 +179,8 @@ export function RecordChange(p: RecordChangeProps) {
         base={base}
         values={values}
         limits={before.limits}
-        availability={live.availability ?? before.availability}
-        derived={live.derived ?? before.derived}
+        availability={live.availability ?? NO_AVAILABILITY}
+        derived={live.derived ?? NO_DERIVED}
         names={p.names}
         named={after ? [before, after] : [before]}
         pictures={p.pictures}

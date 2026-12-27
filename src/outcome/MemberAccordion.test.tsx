@@ -261,4 +261,113 @@ describe("MemberAccordion", () => {
     fireEvent.click(second);
     expect(second.getAttribute("aria-expanded")).toBe("true");
   });
+
+  it("treats omitted after.availability as empty instead of falling back to stale before", () => {
+    const schema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      fields: [
+        {
+          name: "has_gear",
+          label: "Has gear",
+          field_type: { kind: "bool" },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: "Loadout", member: null },
+        },
+        {
+          name: "gear",
+          label: "Squad gear",
+          field_type: { kind: "u8" },
+          constraints: { min: 0, max: 100, readonly: false },
+          display: { ...DISPLAY, short_label: "Gear", group: null, member: 0 },
+        },
+      ],
+    };
+    const preview: PreviewRecord = {
+      schema_id: "squads",
+      entity_id: "0",
+      before: {
+        record: {
+          schema_id: "squads",
+          id: "0",
+          fields: { has_gear: { kind: "bool", value: false } },
+        },
+        names: {},
+        limits: {},
+        availability: {
+          gear: { state: "can_be_stored", reason: "Layout lacks gear slot." },
+        },
+        outcome: null,
+      },
+      // Rust omits empty availability via skip_serializing_if once layout upgrades.
+      after: {
+        record: {
+          schema_id: "squads",
+          id: "0",
+          fields: {
+            has_gear: { kind: "bool", value: true },
+            gear: { kind: "u8", value: 0 },
+          },
+        },
+        names: {},
+        limits: {},
+        outcome: null,
+      },
+      notes: [],
+      error: null,
+      edits: { has_gear: { kind: "bool", value: true } },
+    };
+
+    render(
+      <RecordChange
+        schema={schema}
+        preview={preview}
+        failed={null}
+        values={{
+          has_gear: { kind: "bool", value: true },
+          gear: { kind: "u8", value: 0 },
+        }}
+        names={new Map()}
+        errors={{}}
+        source="you"
+        locked={false}
+        saved={false}
+        onChange={vi.fn()}
+      />,
+    );
+
+    // Once after omits availability, gear is editable (not stale AvailabilityRow) and uses short_label.
+    expect(screen.queryByText("Layout lacks gear slot.")).toBeNull();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Gear" }).value).toBe("0");
+  });
+
+  it("right-aligns trailing mark and chevron in a tail container even when summary is absent", () => {
+    const piecesWithoutSummary: readonly OutcomePiece[] = MEMBER_PIECES.map((piece) => ({
+      ...piece,
+      summary: null,
+    }));
+    function Harness() {
+      const highlight = useHighlight();
+      return (
+        <ValueRows
+          schema={RICH_SCHEMA}
+          base={RICH_BASE}
+          values={RICH_BASE}
+          limits={{}}
+          names={new Map()}
+          memberTitles={["1. Helmsman", "2. Navigator"]}
+          memberPieces={piecesWithoutSummary}
+          notes={[]}
+          errors={{}}
+          source="you"
+          locked={false}
+          highlight={highlight}
+          onChange={vi.fn()}
+        />
+      );
+    }
+    render(<Harness />);
+    const second = screen.getByRole("button", { name: /2\. Navigator/ });
+    expect(second.querySelector(".crt-member-tail .crt-member-chevron")).toBeTruthy();
+  });
 });

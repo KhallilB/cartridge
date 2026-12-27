@@ -124,11 +124,18 @@ function ScaledIntBox(p: FieldRendererProps) {
   const display = displayOf(value);
   if (display === null && value.value.raw != null && value.value.raw > spec.raw_max) {
     return (
-      <div className="crt-scaled-raw" aria-label={`${field.label}: raw ${value.value.raw}`}>
-        <span className="crt-voice-counts">{value.value.raw}</span>
-        <span className="crt-scaled-raw-note crt-voice-reads">
-          Raw value above {spec.raw_max}, shown as stored
-        </span>
+      <div className="crt-scaled-raw-wrap">
+        <div className="crt-scaled-raw" aria-label={`${field.label}: raw ${value.value.raw}`}>
+          <span className="crt-voice-counts">{value.value.raw}</span>
+          <span className="crt-scaled-raw-note crt-voice-reads">
+            Raw value above {spec.raw_max}, shown as stored
+          </span>
+        </div>
+        {error && (
+          <p className="crt-bitset-error crt-voice-reads" role="alert">
+            {error}
+          </p>
+        )}
       </div>
     );
   }

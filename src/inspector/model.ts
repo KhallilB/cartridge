@@ -231,17 +231,24 @@ export function validateFieldValue(
     const d = v.value.display ?? null;
     const r = v.value.raw ?? null;
     if (d === null && r === null) return "Must provide a display or raw value";
-    if (d !== null) {
+    if (r !== null && !inRange(r, ft.raw_max)) return `Raw value must be 0 to ${ft.raw_max}`;
+    const effectiveDisplay = d ?? (r !== null ? scaledRawToDisplay(r, ft) : null);
+    if (effectiveDisplay !== null) {
       const min = Math.max(0, f.constraints.min ?? 0);
       const max = Math.min(ft.display_max, f.constraints.max ?? ft.display_max);
-      if (!inRange(d, max, min)) return `Must be ${min} to ${max}`;
+      if (!inRange(effectiveDisplay, max, min)) return `Must be ${min} to ${max}`;
     }
-    if (r !== null && !inRange(r, ft.raw_max)) return `Raw value must be 0 to ${ft.raw_max}`;
     if (d !== null && r !== null && scaledRawToDisplay(r, ft) !== d) {
       return "Display and raw disagree; send only display";
     }
   } else if (ft.kind === "bitset" && v.kind === "bitset") {
     if (!inRange(v.value, MAX_POINTER)) return "Must be a whole number";
+    const declaredMask = ft.bits.reduce((m, b) => (m | (1 << b.bit)) >>> 0, 0);
+    const undeclaredDiff =
+      base?.kind === "bitset"
+        ? ((v.value ^ base.value) & ~declaredMask) >>> 0 !== 0
+        : (v.value & ~declaredMask) >>> 0 !== 0;
+    if (undeclaredDiff) return "Can't change undeclared flags";
     const selected = ft.bits.filter((b) => ((v.value >>> b.bit) & 1) === 1).length;
     if (ft.min_selected != null && selected < ft.min_selected) {
       return `Choose at least ${ft.min_selected}`;
@@ -253,13 +260,14 @@ export function validateFieldValue(
     if (ft.item_type.kind === "list" || v.value.some((item) => item.kind === "list")) {
       return "Nested lists aren't allowed";
     }
-    if (v.value.length < ft.min_len) {
+    const empty = ft.empty_value ?? null;
+    const nonEmpty = empty ? v.value.filter((item) => !fieldValuesEqual(item, empty)) : v.value;
+    if (nonEmpty.length < ft.min_len) {
       return `Needs at least ${ft.min_len} ${ft.min_len === 1 ? "item" : "items"}`;
     }
     if (v.value.length > ft.max_len) {
       return `Can have at most ${ft.max_len} ${ft.max_len === 1 ? "item" : "items"}`;
     }
-    const empty = ft.empty_value ?? null;
     if (ft.gapless && empty) {
       let seenEmpty = false;
       for (const item of v.value) {
@@ -268,7 +276,6 @@ export function validateFieldValue(
       }
     }
     if (ft.unique) {
-      const nonEmpty = empty ? v.value.filter((item) => !fieldValuesEqual(item, empty)) : v.value;
       for (let i = 0; i < nonEmpty.length; i++) {
         for (let j = i + 1; j < nonEmpty.length; j++) {
           if (fieldValuesEqual(nonEmpty[i], nonEmpty[j])) return "Items must be distinct";

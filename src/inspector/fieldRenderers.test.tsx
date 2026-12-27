@@ -158,18 +158,20 @@ describe("ScaledIntBox", () => {
     });
   });
 
-  it("shows out-of-scale raw > raw_max honestly without guessing", () => {
+  it("shows out-of-scale raw > raw_max honestly without guessing and surfaces inline errors", () => {
     const onChange = vi.fn();
     render(
       FIELD_RENDERERS.scaled_int({
         field: STRENGTH,
         value: { kind: "scaled_int", value: { display: null, raw: 300 } },
+        error: "Raw value must be 0 to 255",
         readOnly: false,
         onChange,
       }),
     );
     expect(screen.getByText("300")).toBeTruthy();
     expect(screen.getByText(/above 255/i)).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("Raw value must be 0 to 255");
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
   });

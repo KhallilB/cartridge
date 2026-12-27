@@ -174,9 +174,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     edits: {},
   };
   const liveAvailability =
-    (preview.status === "ready" ? shown.after?.availability : undefined) ??
-    shown.before.availability ??
-    availability;
+    preview.status === "ready" && shown.after !== null
+      ? (shown.after.availability ?? NO_AVAILABILITY)
+      : (shown.before.availability ?? availability);
   const updating = p.client !== undefined && (preview.status === "loading" || preview.updating);
   const refused = preview.status === "ready" && shown.error !== null;
   const isKept = (name: string) => preview.status === "failed" || isStillThere(shown, name);

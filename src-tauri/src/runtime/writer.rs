@@ -286,7 +286,8 @@ pub struct ProjectWriter {
     tx: mpsc::Sender<WriteOp>,
     clock: Clock,
     proposal_ttl_secs: i64,
-    gate: Option<WriteGate>,
+    /// Never closes, except on a writer from `gated`.
+    pub(crate) gate: WriteGate,
 }
 
 impl ProjectWriter {
@@ -311,14 +312,14 @@ impl ProjectWriter {
             tx,
             clock,
             proposal_ttl_secs: DEFAULT_PROPOSAL_TTL_SECS,
-            gate: None,
+            gate: WriteGate::default(),
         })
     }
 
     /// The same writer, for work that must end when `gate` closes.
     pub(crate) fn gated(&self, gate: &WriteGate) -> Self {
         Self {
-            gate: Some(gate.clone()),
+            gate: gate.clone(),
             ..self.clone()
         }
     }
@@ -330,11 +331,9 @@ impl ProjectWriter {
         let (tx, rx) = oneshot::channel();
         let gate = self.gate.clone();
         let job: WriteOp = Box::new(move |store, events| {
-            let running = gate.as_ref().map(WriteGate::enter);
-            if matches!(running, Some(None)) {
-                return;
+            if let Some(_open) = gate.enter() {
+                let _ = tx.send(op(store, events));
             }
-            let _ = tx.send(op(store, events));
         });
         self.tx
             .send(job)

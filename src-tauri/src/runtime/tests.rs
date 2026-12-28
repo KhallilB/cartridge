@@ -12,7 +12,7 @@ use crate::runtime::registry::{
     register_core_commands, CallerKind, CommandContext, CommandMeta, CommandRegistry, RiskLevel,
     RuntimeError,
 };
-use crate::runtime::writer::{ProjectWriter, ProposalDraft};
+use crate::runtime::writer::{ProjectWriter, ProposalDraft, WriteGate};
 
 pub(super) struct TempDir(PathBuf);
 
@@ -627,6 +627,21 @@ async fn agent_focus_carries_a_square() {
             "y": 11
         })
     );
+}
+
+#[tokio::test]
+async fn a_stopped_chat_cannot_move_the_screen() {
+    let (_dir, reg, mut ctx) = setup_runtime("focus-stopped").await;
+    let mut rx = ctx.events.subscribe();
+    let gate = WriteGate::default();
+    ctx.writer = ctx.writer.gated(&gate);
+    let focus = || reg.dispatch("agent_focus", focus_on(json!({})), &ctx);
+    focus().await.expect("agent_focus");
+    rx.try_recv().expect("the chat can still show a record");
+
+    gate.close();
+    focus().await.expect_err("stopped");
+    assert!(rx.try_recv().is_err(), "nothing moves after Stop");
 }
 
 #[tokio::test]

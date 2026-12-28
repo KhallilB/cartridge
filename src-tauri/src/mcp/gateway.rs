@@ -16,7 +16,7 @@ use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::{
     CallerKind, CommandContext, CommandMeta, CommandRegistry, ErrorPayload, RiskLevel, RuntimeError,
 };
-use crate::runtime::writer::{ProjectWriter, WriteGate};
+use crate::runtime::writer::ProjectWriter;
 
 /// Who sent a request, as its key shows.
 #[derive(Clone)]
@@ -158,7 +158,8 @@ impl McpGateway {
                 let kind = CallerKind::McpAgent {
                     client_id: client_id.clone(),
                 };
-                tool_answer(self.run_tool(kind, None, &params.name, args).await?)
+                let ctx = self.context(kind, self.writer.clone())?;
+                tool_answer(self.run_tool(&ctx, &params.name, args).await?)
             }
             Caller::Chat(caller) => self.chat_call(caller, &params.name, args).await,
         }
@@ -175,13 +176,15 @@ impl McpGateway {
             .message
             .as_deref()
             .ok_or_else(JsonRpcError::cancelled)?;
-        // Holding the gate keeps tool activity from showing up after Stop.
-        let show = |payload: Value| {
-            let _open = message.gate.enter()?;
-            let kind = StudioEventKind::AgentToolCall;
-            Some(self.events.publish(&caller.chat.project_id, kind, payload))
+        let kind = CallerKind::EmbeddedAgent {
+            provider: caller.chat.agent.clone(),
         };
-        let tools = self.registry.list_commands(&self.active_capabilities()?);
+        let ctx = self.context(kind, self.writer.gated(&message.gate))?;
+        let show = |payload: Value| {
+            let kind = StudioEventKind::AgentToolCall;
+            ctx.publish(&caller.chat.project_id, kind, payload)
+        };
+        let tools = self.registry.list_commands(&ctx.active_capabilities);
         let Some(call_id) = message.next_call() else {
             return to_value(CallToolResult::err(&ErrorPayload {
                 code: "OUT_OF_CALLS".into(),
@@ -191,12 +194,7 @@ impl McpGateway {
         let turn_id = &message.turn_id;
         show(tool_started(turn_id, &call_id, tool)).ok_or_else(JsonRpcError::cancelled)?;
         let outcome = match caller.check(&tools, tool, &args) {
-            Ok(()) => {
-                let kind = CallerKind::EmbeddedAgent {
-                    provider: caller.chat.agent.clone(),
-                };
-                self.run_tool(kind, Some(&message.gate), tool, args).await
-            }
+            Ok(()) => self.run_tool(&ctx, tool, args).await,
             Err(refused) => Ok(Err(refused)),
         };
         let ended = match &outcome {
@@ -215,36 +213,33 @@ impl McpGateway {
             .map_err(|_| JsonRpcError::new(ERR_INTERNAL, "capability lock poisoned", None))
     }
 
+    fn context(
+        &self,
+        caller: CallerKind,
+        writer: ProjectWriter,
+    ) -> Result<CommandContext, JsonRpcError> {
+        Ok(CommandContext {
+            caller,
+            active_capabilities: self.active_capabilities()?,
+            writer,
+            events: self.events.clone(),
+        })
+    }
+
     /// The outer error means the call was cancelled or ran out of time.
     async fn run_tool(
         &self,
-        caller: CallerKind,
-        gate: Option<&WriteGate>,
+        ctx: &CommandContext,
         name: &str,
         args: Value,
     ) -> Result<Result<Value, RuntimeError>, JsonRpcError> {
-        let ctx = CommandContext {
-            caller,
-            active_capabilities: self.active_capabilities()?,
-            writer: match gate {
-                Some(gate) => self.writer.gated(gate),
-                None => self.writer.clone(),
-            },
-            events: self.events.clone(),
-        };
         let mut cancel_rx = self.cancel_tx.subscribe();
         cancel_rx.borrow_and_update();
-        let stopped = async {
-            match gate {
-                Some(gate) => gate.closed().await,
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! {
             biased;
-            _ = stopped => Err(JsonRpcError::cancelled()),
+            _ = ctx.writer.gate.closed() => Err(JsonRpcError::cancelled()),
             _ = cancel_rx.changed() => Err(JsonRpcError::cancelled()),
-            res = self.registry.dispatch(name, args, &ctx) => Ok(res),
+            res = self.registry.dispatch(name, args, ctx) => Ok(res),
             _ = tokio::time::sleep(self.call_timeout) => Err(JsonRpcError::timeout()),
         }
     }

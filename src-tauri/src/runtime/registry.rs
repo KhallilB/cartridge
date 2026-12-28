@@ -16,7 +16,7 @@ use crate::persistence::store::{
 };
 use crate::runtime::byte_suggestions::{register_byte_suggestions, Games};
 use crate::runtime::entities::AdapterCatalog;
-use crate::runtime::events::{EventBus, StudioEventKind};
+use crate::runtime::events::{EventBus, StudioEvent, StudioEventKind};
 use crate::runtime::writer::{ProjectWriter, ProposalDraft, ProposalPayload};
 use crate::sdk::PlatformAdapter;
 
@@ -55,6 +55,19 @@ pub struct CommandContext {
     pub active_capabilities: BTreeSet<String>,
     pub writer: ProjectWriter,
     pub events: EventBus,
+}
+
+impl CommandContext {
+    /// `None` if the caller was stopped, so nothing it shows can follow Stop.
+    pub(crate) fn publish(
+        &self,
+        project_id: &str,
+        kind: StudioEventKind,
+        payload: Value,
+    ) -> Option<StudioEvent> {
+        let _open = self.writer.gate.enter()?;
+        Some(self.events.publish(project_id, kind, payload))
+    }
 }
 
 /// Describes `entity_type`, which other tools call `schema_id`.
@@ -487,8 +500,8 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
                 }
             }
             let ev = c
-                .events
-                .publish(r.project_id, StudioEventKind::AgentFocus, body);
+                .publish(&r.project_id, StudioEventKind::AgentFocus, body)
+                .ok_or(RuntimeError::WriterUnavailable)?;
             serde_json::to_value(&ev).map_err(|e| RuntimeError::Internal(e.to_string()))
         },
     )?;

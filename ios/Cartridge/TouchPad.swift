@@ -42,7 +42,7 @@ final class TouchPadView: UIView {
 
   func show(_ layout: ControllerLayout, isAttached: Bool, isPlaying: Bool) {
     if layout != self.layout || isAttached != self.isAttached {
-      (self.layout, self.isAttached, tracker) = (layout, isAttached, TouchTracker(layout: layout))
+      (self.layout, self.isAttached, tracker, cartridgeTouch) = (layout, isAttached, TouchTracker(layout: layout), nil)
       player.haptics.take(roundKey: roundKeyTouch != nil)
       send()
     }

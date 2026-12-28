@@ -64,8 +64,14 @@ private struct OpenGame: View {
         Group {
           // As it comes out, the game's screen goes dark.
           if player.cartridge.isUp { Color.black.opacity(0.9).allowsHitTesting(false).transition(.opacity) }
-          if case .paused(let reason) = session.state, !player.menu.isOpen { paused(reason) }
-          if let notice = session.notice { news(notice).frame(maxHeight: .infinity, alignment: .top) }
+          VStack(spacing: 0) {
+            if let notice = session.notice { news(notice) }
+            if case .paused(let reason) = session.state, !player.menu.isOpen {
+              paused(reason)
+            } else if session.notice != nil {
+              Spacer(minLength: 0)
+            }
+          }
         }
         .frame(width: frame.width, height: frame.height)
         .position(x: frame.midX, y: frame.midY)

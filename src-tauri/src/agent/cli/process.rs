@@ -1,18 +1,17 @@
-//! Starts an agent program the user installed, and makes sure nothing it started is left behind.
+//! Starts an agent program the user installed, and ends it with what it started.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::{env, io, iter, thread};
 
 use serde_json::Value;
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
-use tokio::time::{sleep, timeout};
+use tokio::time::{sleep, sleep_until, timeout, Instant};
 
 use crate::agent::config::AgentError;
 
@@ -20,7 +19,6 @@ use crate::agent::config::AgentError;
 const GRACE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(20);
 const MAX_LINE: usize = 16 << 20;
-const STDERR_TAIL: usize = 4096;
 
 pub struct Launch {
     /// A full path the caller already chose. On Windows, an `.exe`.
@@ -30,14 +28,15 @@ pub struct Launch {
 }
 
 /// A running agent program. Dropping it ends the program and everything it started.
+/// The one exception, on macOS and Linux: a child that called `setsid` itself.
 pub struct AgentProcess {
     tree: Tree,
     /// `None` closes the program's input once everything sent has been written.
     input: Option<mpsc::UnboundedSender<Vec<u8>>>,
     output: BufReader<ChildStdout>,
     line: Vec<u8>,
-    exited: bool,
-    stderr: Arc<Mutex<Vec<u8>>>,
+    /// Set once the program has exited: when to stop waiting for the rest of its output.
+    give_up: Option<Instant>,
 }
 
 impl AgentProcess {
@@ -57,15 +56,14 @@ impl AgentProcess {
 
         let (input, lines) = mpsc::unbounded_channel();
         tokio::spawn(write_lines(stdin, lines));
-        let tail = Arc::default();
-        tokio::spawn(keep_tail(stderr, Arc::clone(&tail)));
+        // Never kept, because it may hold a sign-in.
+        tokio::spawn(discard(stderr));
         Ok(Self {
             tree,
             input: Some(input),
             output: BufReader::new(stdout),
             line: Vec::new(),
-            exited: false,
-            stderr: tail,
+            give_up: None,
         })
     }
 
@@ -77,7 +75,7 @@ impl AgentProcess {
     }
 
     /// The next whole line. Safe to drop and call again: text already read is kept.
-    /// After an error the program has been ended, and a last line without an end is dropped.
+    /// An error ends the program and the chat. A last line without an end is dropped.
     pub async fn next_line(&mut self) -> Result<String, AgentError> {
         let line = self.read_line().await;
         if line.is_err() {
@@ -88,16 +86,17 @@ impl AgentProcess {
 
     async fn read_line(&mut self) -> Result<String, AgentError> {
         loop {
+            if self.tree.has_exited() {
+                // A child left behind would hold the output open.
+                self.tree.kill();
+                self.give_up.get_or_insert_with(|| Instant::now() + GRACE);
+            }
+            let give_up = self.give_up;
             let read = tokio::select! {
                 biased;
                 read = self.output.fill_buf() => read.unwrap_or_default(),
-                () = self.tree.exited(), if !self.exited => {
-                    // A child left behind would hold the output open.
-                    self.tree.kill();
-                    self.exited = true;
-                    continue;
-                }
-                () = sleep(GRACE), if self.exited => &[],
+                () = sleep_until(give_up.unwrap_or_else(Instant::now)), if give_up.is_some() => &[],
+                () = sleep(POLL) => continue,
             };
             if read.is_empty() {
                 return Err(stopped());
@@ -119,20 +118,15 @@ impl AgentProcess {
         }
     }
 
-    /// The end of the program's error output. It may hold a sign-in: never log or show it.
-    pub fn stderr_tail(&self) -> String {
-        let tail = self.stderr.lock().unwrap_or_else(PoisonError::into_inner);
-        String::from_utf8_lossy(&tail).into_owned()
-    }
-
     /// Closes the program's input and gives it a moment to finish before ending everything.
-    pub async fn end(mut self) {
-        self.input = None;
+    pub async fn end(self) {
+        let mut tree = self.tree;
+        drop(self.input);
+        // A program that can't write its last output can't finish.
+        tokio::spawn(discard(self.output));
         let finished = async {
-            tokio::select! {
-                () = self.tree.exited() => {}
-                // A program that can't write its last output can't finish.
-                () = discard(&mut self.output) => {}
+            while !tree.has_exited() {
+                sleep(POLL).await;
             }
         };
         let _ = timeout(GRACE, finished).await;
@@ -180,20 +174,9 @@ async fn write_lines(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<V
     }
 }
 
-async fn keep_tail(mut stderr: ChildStderr, tail: Arc<Mutex<Vec<u8>>>) {
-    let mut chunk = [0; STDERR_TAIL];
-    while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
-        let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
-        tail.extend(chunk.iter().take(read));
-        let extra = tail.len().saturating_sub(STDERR_TAIL);
-        tail.drain(..extra);
-    }
-}
-
-/// Reads and drops output. Never returns, because closed output doesn't mean the program ended.
-async fn discard(output: &mut BufReader<ChildStdout>) {
-    let _ = tokio::io::copy(output, &mut tokio::io::sink()).await;
-    std::future::pending().await
+/// Reads and drops output, because a full pipe would block the program.
+async fn discard(mut output: impl AsyncRead + Unpin) {
+    let _ = tokio::io::copy(&mut output, &mut tokio::io::sink()).await;
 }
 
 /// The program, everything it starts, and the folder it runs in.
@@ -204,24 +187,17 @@ struct Tree {
     folder: TempDir,
 }
 
-impl Tree {
-    async fn exited(&mut self) {
-        while !self.has_exited() {
-            sleep(POLL).await;
-        }
-    }
-}
-
 impl Drop for Tree {
     fn drop(&mut self) {
-        self.kill();
         let deadline = Instant::now() + GRACE;
         let wait_until = |done: &mut dyn FnMut() -> bool| {
             while !done() && Instant::now() < deadline {
                 thread::sleep(POLL);
             }
         };
-        // Collecting the program frees its group id, so nothing may signal the group after this.
+        // The second look finds a child whose start was still in progress during the first.
+        wait_until(&mut || !self.kill() && !self.kill());
+        // Collecting the program frees its id, so nothing may use that id after this.
         wait_until(&mut || !matches!(self.child.try_wait(), Ok(None)));
         // Windows keeps a folder until the last program running in it is gone.
         let folder = self.folder.path();
@@ -236,8 +212,14 @@ impl Tree {
 
         let private = std::fs::Permissions::from_mode(0o700);
         let folder = tempfile::Builder::new().permissions(private).tempdir()?;
-        // The group is set before the program runs, so no child can start outside it.
-        let child = command.current_dir(&folder).process_group(0).spawn()?;
+        // SAFETY: `setsid` and reading errno are both allowed between fork and exec.
+        unsafe {
+            command.pre_exec(|| match libc::setsid() {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            })
+        };
+        let child = command.current_dir(&folder).spawn()?;
         Ok(Self { child, folder })
     }
 
@@ -255,12 +237,54 @@ impl Tree {
         (result == 0).then_some(info.si_signo != 0)
     }
 
-    fn kill(&mut self) {
-        if self.peek().is_some() {
-            // SAFETY: no memory is shared, and an uncollected child keeps its group id from reuse.
-            unsafe { libc::killpg(self.child.id().cast_signed(), libc::SIGKILL) };
+    /// Kills every process found in the program's session. Returns whether any was still running.
+    fn kill(&mut self) -> bool {
+        // An uncollected child keeps its id, and so its session's id, from being reused.
+        if self.peek().is_none() {
+            return false;
         }
+        let session = self.child.id().cast_signed();
+        let mut running = false;
+        // The program is named too, in case the list can't be read.
+        for id in process_ids().into_iter().chain([session]) {
+            // SAFETY: neither call takes a pointer. The session is checked right before the signal.
+            let ours = unsafe { libc::getsid(id) == session && libc::kill(id, libc::SIGKILL) == 0 };
+            running |= ours && !is_zombie(id);
+        }
+        running
     }
+}
+
+#[cfg(target_os = "macos")]
+fn process_ids() -> Vec<libc::pid_t> {
+    // Ids stop at 99999 on macOS, so this holds every process.
+    let mut ids = vec![0; 100_000];
+    let size = size_of_val(ids.as_slice()) as libc::c_int;
+    // SAFETY: the pointer and size describe `ids`, which outlives the call.
+    let found = unsafe { libc::proc_listallpids(ids.as_mut_ptr().cast(), size) };
+    ids.truncate(usize::try_from(found).unwrap_or(0));
+    ids
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn process_ids() -> Vec<libc::pid_t> {
+    let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    let id = |entry: std::fs::DirEntry| entry.file_name().to_str()?.parse().ok();
+    entries.filter_map(id).collect()
+}
+
+/// Whether a process has ended and only waits to be collected.
+#[cfg(unix)]
+fn is_zombie(id: libc::pid_t) -> bool {
+    if cfg!(target_os = "macos") {
+        // `getsid` never finds a zombie there.
+        return false;
+    }
+    let stat = std::fs::read(format!("/proc/{id}/stat")).unwrap_or_default();
+    // The state follows the name, which is in brackets and may hold brackets itself.
+    let name_end = stat.iter().rposition(|&byte| byte == b')');
+    let state = name_end.and_then(|at| stat.get(at + 2));
+    matches!(state, None | Some(b'Z' | b'X'))
 }
 
 #[cfg(windows)]
@@ -303,7 +327,8 @@ impl Tree {
         !matches!(self.child.try_wait(), Ok(None))
     }
 
-    fn kill(&mut self) {
+    /// Ends every program in the job at once, so none is left running.
+    fn kill(&mut self) -> bool {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 
@@ -311,6 +336,7 @@ impl Tree {
         unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
         // Covers a program that could not join the job.
         let _ = self.child.kill();
+        false
     }
 }
 

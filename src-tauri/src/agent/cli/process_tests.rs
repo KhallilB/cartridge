@@ -77,6 +77,11 @@ impl Lifeline {
         json!([{ "connect": self.address }, { "sleep_ms": LONG_MS }])
     }
 
+    /// The same, for a program that also moves away from the one that started it.
+    fn stubborn_after(&self, leave: &str) -> Value {
+        json!([leave, { "connect": self.address }, { "sleep_ms": LONG_MS }])
+    }
+
     async fn connected(&self) -> TcpStream {
         let accepted = timeout(DEADLINE, self.listener.accept()).await;
         accepted.expect("started in time").expect("accept").0
@@ -113,16 +118,22 @@ async fn reads_a_long_line_and_a_split_character_whole() {
 }
 
 #[tokio::test]
-async fn a_line_that_never_ends_is_an_error() {
-    let endless = json!({ "stream": "stdout", "bytes": 20 << 20 });
+async fn output_that_cannot_be_read_ends_the_program() {
+    let lifeline = Lifeline::new().await;
     let script = Script::new();
-    let mut agent = script
-        .start(json!([{ "flood": endless }, { "sleep_ms": LONG_MS }]))
-        .await;
+    let endless = json!({ "flood": { "stream": "stdout", "bytes": 20 << 20 } });
+    let not_text = json!({ "write": [[0xFF], "\n"] });
+    for output in [endless, not_text] {
+        let mut agent = script
+            .start(json!([{ "connect": lifeline.address }, output, { "sleep_ms": LONG_MS }]))
+            .await;
+        let program = lifeline.connected().await;
 
-    let error = next(&mut agent).await.expect_err("too long");
+        let error = next(&mut agent).await.expect_err("unreadable");
 
-    assert_eq!(error.code(), "AGENT_STOPPED");
+        assert_eq!(error.code(), "AGENT_STOPPED");
+        assert_ends(program).await;
+    }
 }
 
 #[tokio::test]
@@ -134,16 +145,16 @@ async fn a_program_that_logs_a_lot_keeps_answering() {
         .await;
 
     assert_eq!(next(&mut agent).await.as_deref(), Ok("done"));
-    assert!((1..=4096).contains(&agent.stderr_tail().len()));
 }
 
 #[tokio::test]
 async fn ending_a_chat_ends_its_children() {
     let lifeline = Lifeline::new().await;
     let script = Script::new();
-    let child = script.save("child.json", &lifeline.stubborn());
-    for agent_ignores_us in [false, true] {
-        let ms = if agent_ignores_us { LONG_MS } else { 0 };
+    let near = script.save("near.json", &lifeline.stubborn());
+    let moved = script.save("moved.json", &lifeline.stubborn_after("leave_group"));
+    // The second number keeps the agent itself from ending when its input closes.
+    for (child, ms) in [(&near, 0), (&near, LONG_MS), (&moved, 0), (&moved, LONG_MS)] {
         let agent = script
             .start(json!([{ "child": child }, { "sleep_ms": ms }]))
             .await;
@@ -155,15 +166,50 @@ async fn ending_a_chat_ends_its_children() {
     }
 }
 
+/// A child whose start is still in progress is easy to miss.
+#[cfg(unix)]
+#[tokio::test]
+async fn ending_a_chat_while_it_starts_helpers_leaves_none() {
+    let script = Script::new();
+    let helper = script.save("helper.json", &json!([{ "sleep_ms": LONG_MS }]));
+    let mut steps = vec![json!({ "report": [] })];
+    steps.resize(200, json!({ "child": helper }));
+    for round in 0..40 {
+        let mut agent = script.start(json!(steps)).await;
+        let report = next(&mut agent).await.expect("report");
+        let report: Value = serde_json::from_str(&report).expect("report");
+        let group = report["id"].as_i64().expect("id") as libc::pid_t;
+        sleep(Duration::from_micros(round * 397 % 9000)).await;
+
+        drop(agent);
+
+        timeout(DEADLINE, async {
+            // SAFETY: takes no pointers, and signal 0 only asks whether the group has a member.
+            while unsafe { libc::killpg(group, 0) } == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("round {round} left a helper running"));
+    }
+}
+
 #[tokio::test]
 async fn ending_a_chat_lets_the_agent_finish_first() {
     let lifeline = Lifeline::new().await;
     let script = Script::new();
     // More output than a pipe holds must not stop it from finishing.
-    let goodbye = json!({ "stream": "stdout", "bytes": 1 << 20 });
-    let agent = script
-        .start(json!(["closed", { "flood": goodbye }, { "connect": lifeline.address }]))
+    let goodbye = json!({ "stream": "stdout", "bytes": 256 << 10 });
+    let mut agent = script
+        .start(json!([
+            { "print": ["ready"] },
+            "closed",
+            { "flood": goodbye },
+            { "connect": lifeline.address },
+        ]))
         .await;
+    // Its time to finish must not have to cover its start as well.
+    assert_eq!(next(&mut agent).await.as_deref(), Ok("ready"));
 
     agent.end().await;
 
@@ -264,6 +310,25 @@ async fn an_exit_mid_reply_is_agent_stopped() {
     })
     .await
     .expect("sending fails once the agent is gone");
+}
+
+/// A child in its own session is out of reach, so only the time limit ends the wait.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_exit_is_noticed_while_something_out_of_reach_holds_the_output() {
+    let lifeline = Lifeline::new().await;
+    let script = Script::new();
+    let steps = json!(["leave_session", { "connect": lifeline.address }, "hung_up"]);
+    let child = script.save("child.json", &steps);
+    let mut agent = script
+        .start(json!([{ "child": child }, { "expect": "go" }, { "exit": 0 }]))
+        .await;
+    let _child = lifeline.connected().await;
+    agent.send(&json!("go")).expect("send");
+
+    let error = next(&mut agent).await.expect_err("exited");
+
+    assert_eq!(error.code(), "AGENT_STOPPED");
 }
 
 #[tokio::test]

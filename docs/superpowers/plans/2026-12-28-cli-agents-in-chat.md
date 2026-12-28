@@ -102,7 +102,7 @@ impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken
 - [ ] **Step 2:** Write process tests: `reads_a_long_line_and_a_split_character_whole`, `ending_a_chat_ends_its_children`, `runs_in_an_empty_private_folder`, `puts_the_programs_own_folder_on_path`, `an_exit_mid_reply_is_agent_stopped`.
 - [ ] **Step 3:** Write config tests: `todays_settings_file_still_loads`, `a_cli_choice_survives_a_restart_and_holds_no_secret`.
 - [ ] **Step 4:** Run `light cargo test -p cartridge --lib agent::`; the new tests fail.
-- [ ] **Step 5:** Implement `process.rs`. Ending closes stdin, waits 2 s, then ends the whole group: a process group on macOS and Linux (`libc::killpg`), a job object on Windows (`windows-sys`). Both crates are already in `Cargo.lock`. Each `unsafe` call states why it is sound.
+- [ ] **Step 5:** Implement `process.rs`. Ending closes stdin, waits 2 s, then ends everything it started: every process in the program's session on macOS and Linux (`setsid`, then `getsid` and `kill`, repeated until none is left), a job object on Windows (`windows-sys`). A child that starts its own session on macOS or Linux escapes. Both crates are already in `Cargo.lock`. Each `unsafe` call states why it is sound.
 - [ ] **Step 6:** Implement `SavedAgent` and the branch in `AgentHost::send_message`. The CLI branch keeps `Conversation`'s ticket, begin, finish and cancel, sends the same events, and holds the `CliChat` beside its `ChatKey`. New chat, a changed choice, project close and exit drop both.
 - [ ] **Step 7:** Tests pass. Commit. Split the PR at Step 6 if it passes 400 lines.
 

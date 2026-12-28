@@ -30,7 +30,13 @@ enum Step {
     Child(PathBuf),
     /// Connects and stays connected, so a test sees this program end.
     Connect(String),
-    /// Prints the current folder and these environment variables as JSON.
+    /// Waits until the test closes the newest connection.
+    HungUp,
+    /// Moves to a new process group. Does nothing on Windows, like the next one.
+    LeaveGroup,
+    /// Moves to a new session.
+    LeaveSession,
+    /// Prints the process id, the current folder and these environment variables as JSON.
     Report(Vec<String>),
 }
 
@@ -89,13 +95,27 @@ pub fn play(script: &Path) {
             Step::Connect(address) => {
                 connections.push(TcpStream::connect(address).expect("connect"));
             }
+            Step::HungUp => {
+                let connection: &mut TcpStream = connections.last_mut().expect("a connection");
+                let _ = io::copy(connection, &mut io::sink());
+            }
+            Step::LeaveGroup => {
+                // SAFETY: takes no pointers and only moves this process.
+                #[cfg(unix)]
+                assert_eq!(unsafe { libc::setpgid(0, 0) }, 0);
+            }
+            Step::LeaveSession => {
+                // SAFETY: takes no pointers and only moves this process.
+                #[cfg(unix)]
+                assert_ne!(unsafe { libc::setsid() }, -1);
+            }
             Step::Report(names) => {
                 let env: Map<String, Value> = names
                     .into_iter()
                     .map(|name| (name.clone(), env::var(name).ok().into()))
                     .collect();
                 let folder = env::current_dir().expect("folder");
-                let report = json!({ "folder": folder, "env": env });
+                let report = json!({ "id": process::id(), "folder": folder, "env": env });
                 write(&Stream::Stdout, format!("{report}\n").as_bytes());
             }
         }

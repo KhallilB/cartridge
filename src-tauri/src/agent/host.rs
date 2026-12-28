@@ -229,7 +229,6 @@ impl AgentHost {
                 let question = Question {
                     turn_id: &turn_id,
                     prompt: &prompt,
-                    events: &self.events,
                     cancel: &turn.cancel,
                 };
                 let start = self.start_program(*cli, model.clone(), &project_id);

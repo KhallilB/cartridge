@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -79,7 +80,10 @@ struct App {
     server: Arc<McpServerHandle>,
     events: EventBus,
     seen: broadcast::Receiver<StudioEvent>,
+    tools_begun: Arc<AtomicUsize>,
     let_tool_end: Arc<Semaphore>,
+    /// Made once, because making one takes longer than a burst of text.
+    client: reqwest::Client,
     script: Script,
     folder: tempfile::TempDir,
 }
@@ -93,6 +97,8 @@ impl App {
         let mut registry = CommandRegistry::new();
         let let_tool_end = Arc::new(Semaphore::new(0));
         let ends = Arc::clone(&let_tool_end);
+        let tools_begun = Arc::new(AtomicUsize::new(0));
+        let begun = Arc::clone(&tools_begun);
         let wait = CommandMeta {
             name: "wait".into(),
             description: "Waits".into(),
@@ -101,6 +107,7 @@ impl App {
             input_schema: json!({ "type": "object" }),
         };
         let waits = Arc::new(move |_, _| -> crate::runtime::registry::CommandFuture {
+            begun.fetch_add(1, Ordering::SeqCst);
             let ends = Arc::clone(&ends);
             Box::pin(async move {
                 ends.acquire().await.expect("open").forget();
@@ -130,7 +137,9 @@ impl App {
             server,
             seen: events.subscribe(),
             events,
+            tools_begun,
             let_tool_end,
+            client: reqwest::Client::new(),
             script: Script::new(),
             folder,
         };
@@ -208,11 +217,9 @@ impl App {
         let body = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "wait" }
         });
+        let client = self.client.clone();
         tokio::spawn(async move {
-            let request = reqwest::Client::new()
-                .post(url)
-                .bearer_auth(token)
-                .json(&body);
+            let request = client.post(url).bearer_auth(token).json(&body);
             let answer = request.send().await.expect("answer");
             answer.json().await.expect("JSON")
         })
@@ -473,8 +480,8 @@ async fn a_failed_limit_or_an_exit_ends_the_program_and_the_next_message_starts_
     }
 }
 
-/// Sends a message whose reply ends while its tool still runs.
-async fn reply_with_an_open_tool() -> (App, Answer, JoinHandle<Value>) {
+#[tokio::test]
+async fn a_reply_waits_for_its_open_tool_calls() {
     let gate = Lifeline::new().await;
     let mut app = App::new(json!([
         { "expect": "first" }, text("One"),
@@ -487,12 +494,6 @@ async fn reply_with_an_open_tool() -> (App, Answer, JoinHandle<Value>) {
     let started = app.next(StudioEventKind::AgentToolCall).await;
     assert_eq!(started["status"], "started");
     drop(reply);
-    (app, first, tool)
-}
-
-#[tokio::test]
-async fn a_reply_waits_for_its_open_tool_calls() {
-    let (mut app, first, tool) = reply_with_an_open_tool().await;
     // Long enough for a reply that doesn't wait to end and cancel the tool.
     sleep(Duration::from_millis(300)).await;
     assert!(!first.is_finished());
@@ -508,22 +509,88 @@ async fn a_reply_waits_for_its_open_tool_calls() {
     assert_eq!(app.next(StudioEventKind::AgentMessage).await["done"], true);
 }
 
-#[tokio::test]
-async fn a_tool_call_that_was_lost_sight_of_is_shown_as_ended() {
-    let (mut app, first, tool) = reply_with_an_open_tool().await;
+/// More text at once than the event bus holds.
+const BURST: usize = 5_000;
 
-    // More than the bus holds, so the chat can't know whether the call has ended.
-    for _ in 0..300 {
-        app.events
-            .publish("p1", StudioEventKind::EmuInput, json!({}));
+/// A reply with a burst of text that ends while a tool runs. Returns the tool's answer, how many
+/// calls the reply counted, and what the chat showed. `None` if this test missed an event.
+async fn reply_with_a_burst(tool_starts_during_it: bool) -> Option<(Value, usize, Vec<Value>)> {
+    let gate = Lifeline::new().await;
+    let burst = vec![json!({ "text": "x" }); BURST];
+    let app = App::new(json!([
+        { "expect": "first" }, { "connect": gate.address }, "hung_up", { "print": burst },
+        { "connect": gate.address }, "hung_up", { "print": ["done"] },
+    ]))
+    .await;
+    let mut bus = app.events.subscribe();
+    let shown = tokio::task::spawn_blocking(move || {
+        let mut tools = Vec::new();
+        while let Ok(event) = bus.blocking_recv() {
+            if event.kind == StudioEventKind::AgentToolCall {
+                tools.push(event.payload);
+            } else if event.payload["done"] == true {
+                return Some(tools);
+            }
+        }
+        None
+    });
+    let first = app.send("first");
+    drop(gate.connected().await);
+    let (tool, end) = if tool_starts_during_it {
+        sleep(Duration::from_millis(5)).await;
+        (app.call_tool(), gate.connected().await)
+    } else {
+        let end = gate.connected().await;
+        (app.call_tool(), end)
+    };
+    within(async {
+        while app.tools_begun.load(Ordering::SeqCst) == 0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    drop(end);
+    sleep(Duration::from_millis(300)).await;
+    app.let_tool_end.add_permits(1);
+
+    let result = within(tool).await.expect("join");
+    let reply = within(first).await.expect("join").expect("reply");
+    assert_eq!(reply.content.len(), BURST);
+    let shown = within(shown).await.expect("join")?;
+    Some((result, reply.tool_calls, shown))
+}
+
+async fn a_burst_leaves_the_tool_alone(tool_starts_during_it: bool) {
+    let mut checked = 0;
+    for _ in 0..5 {
+        let Some((result, calls, shown)) = reply_with_a_burst(tool_starts_during_it).await else {
+            continue;
+        };
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        let shown: Vec<_> = shown
+            .iter()
+            .map(|tool| (&tool["status"], &tool["result"]))
+            .collect();
+        let (started, completed) = (json!("started"), json!("completed"));
+        assert_eq!(
+            shown,
+            [
+                (&started, &Value::Null),
+                (&completed, &json!({ "waited": true }))
+            ]
+        );
+        assert_eq!(calls, 1);
+        checked += 1;
     }
-    app.seen = app.events.subscribe();
+    assert!(checked > 0, "this test missed events every time");
+}
 
-    assert_eq!(answer(first).await.as_deref(), Ok("One"));
-    assert!(cancelled(&within(tool).await.expect("join")));
-    let ended = app.next(StudioEventKind::AgentToolCall).await;
-    assert_eq!(
-        (&ended["status"], &ended["code"]),
-        (&json!("error"), &json!("CANCELLED"))
-    );
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_text_does_not_cut_off_a_later_tool_call() {
+    a_burst_leaves_the_tool_alone(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_call_that_starts_in_a_burst_of_text_is_shown_until_it_ends() {
+    a_burst_leaves_the_tool_alone(true).await;
 }

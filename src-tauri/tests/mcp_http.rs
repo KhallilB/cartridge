@@ -2512,6 +2512,45 @@ async fn the_server_reports_a_chats_tool_calls() {
     assert_eq!(started.len(), 24);
 }
 
+/// Calls keep arriving while the message ends, so some come at the very last moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_call_shown_as_started_is_shown_as_ended_when_a_message_finishes() {
+    let mut studio = ChatStudio::open("chat-finish").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    studio.finish_slow.add_permits(10_000);
+    for turn in 0..100 {
+        let message = chat.answer(&format!("turn-{turn}"));
+        let calls: Vec<_> = (0..8)
+            .map(|_| studio.start_call(&key, "slow_tool", json!({})))
+            .collect();
+        studio.slow_began.recv().await.expect("a call began");
+
+        let made = within(message.finish()).await;
+
+        let mut done = 0;
+        for call in calls {
+            let (_, answer) = call.await.expect("join call");
+            let cancelled = answer["error"]["data"]["code"] == "CANCELLED";
+            assert!(
+                cancelled || answer["result"]["isError"] == false,
+                "{answer}"
+            );
+            done += usize::from(!cancelled);
+        }
+        let shown = studio.events_so_far();
+        let count = |status| {
+            shown
+                .iter()
+                .filter(|e| e.payload["status"] == status)
+                .count()
+        };
+        assert_eq!((count("started"), count("completed")), (done, done));
+        assert_eq!((made, shown.len()), (done, 2 * done));
+        while studio.slow_began.try_recv().is_ok() {}
+    }
+}
+
 #[tokio::test]
 async fn a_call_whose_connection_closes_does_not_stay_running_in_the_chat() {
     let mut studio = ChatStudio::open("chat-disconnect").await;

@@ -77,7 +77,7 @@ Dropping `AnswerGuard` cancels that chat's calls. A suggestion already handed to
 
 ### Task 3: Start and talk to an agent program (CRT-139)
 
-**Files:** Create `agent/cli/mod.rs`, `agent/cli/process.rs`, `agent/cli/chat.rs`, `crates/scripted-agent/`. Modify `agent/config.rs`, `agent/host.rs`, `agent/conversation.rs`, `lib.rs` (gives `AgentHost` a way to open a chat key once the MCP server runs, and ends the program on exit), `Cargo.toml` files, `package.json` and `tauri.conf.json` (dev and build commands also build `mcp-stdio-shim`).
+**Files:** Create `agent/cli/mod.rs`, `agent/cli/process.rs`, `agent/cli/chat.rs`, `crates/scripted-agent/`. Modify `agent/config.rs`, `agent/host.rs`, `agent/conversation.rs`, `mcp/chat_key.rs`, `lib.rs` (gives `AgentHost` a way to open a chat key once the MCP server runs, and ends the program on exit), `Cargo.toml` files, `package.json` and `tauri.conf.json` (dev and build commands also build `mcp-stdio-shim`).
 
 **Interfaces:** Produces
 ```rust
@@ -103,7 +103,7 @@ impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken
 - [ ] **Step 3:** Write config tests: `todays_settings_file_still_loads`, `a_cli_choice_survives_a_restart_and_holds_no_secret`.
 - [ ] **Step 4:** Run `light cargo test -p cartridge --lib agent::`; the new tests fail.
 - [ ] **Step 5:** Implement `process.rs`. Ending closes stdin, waits 2 s, then ends everything it started: every process in the program's session on macOS and Linux (`setsid`, then `getsid` and `kill`, repeated until none is left), a job object on Windows (`windows-sys`). A child that starts its own session on macOS or Linux escapes. Both crates are already in `Cargo.lock`. Each `unsafe` call states why it is sound.
-- [ ] **Step 6:** Implement `SavedAgent` and the branch in `AgentHost::send_message`. The CLI branch keeps `Conversation`'s ticket, begin, finish and cancel, sends the same events, and holds the `CliChat` beside its `ChatKey`. New chat, a changed choice, project close and exit drop both. The server ties a call to the message in which it arrives, so it can't catch a program that holds a call from a stopped message and sends it during the next one: the adapter must confirm the stopped reply has ended before the next `answer`. If it can't within 3 s, or on any error, the program is ended and the next message starts a new one. A reply waits for its open tool calls before its key stops answering. Exit waits until every program has ended.
+- [ ] **Step 6:** Implement `SavedAgent` and the branch in `AgentHost::send_message`. The CLI branch keeps `Conversation`'s ticket, begin, finish and cancel, sends the same events, and holds the `CliChat` beside its `ChatKey`. New chat, a changed choice, project close and exit drop both. The server ties a call to the message in which it arrives, so it can't catch a program that holds a call from a stopped message and sends it during the next one: the adapter must confirm the stopped reply has ended before the next `answer`. If it can't within 3 s, or on any error, the program is ended and the next message starts a new one. The key counts a message's open tool calls, and a reply waits for them before its key stops answering. Exit waits until every program has ended.
 - [ ] **Step 7:** Tests pass. Commit. Three PRs: Steps 1, 2 and 5; Step 3 with the types and adapters that refuse; then Step 6. A command that ends by itself, such as `codex login status`, uses `process::run`.
 
 ### Task 4: Claude Code (CRT-140)

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::mcp::protocol::MCP_PROTOCOL_VERSION;
 use crate::mcp::McpError;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,6 +15,17 @@ pub struct SessionManifest {
     pub token: String,
     pub pid: u32,
     pub protocol_version: String,
+}
+
+impl SessionManifest {
+    pub(crate) fn new(port: u16, token: String) -> Self {
+        Self {
+            port,
+            token,
+            pid: std::process::id(),
+            protocol_version: MCP_PROTOCOL_VERSION.into(),
+        }
+    }
 }
 
 impl fmt::Debug for SessionManifest {

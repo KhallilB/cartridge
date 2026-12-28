@@ -55,7 +55,7 @@
 
 ### Task 2: A key for one chat (CRT-138)
 
-**Files:** Create `src-tauri/src/mcp/chat_key.rs`. Modify `mcp/mod.rs`, `mcp/http.rs`, `mcp/gateway.rs`, `mcp/manifest.rs` (file name per chat). Test `src-tauri/tests/mcp_http.rs`.
+**Files:** Create `src-tauri/src/mcp/chat_key.rs`. Modify `mcp/mod.rs`, `mcp/http.rs`, `mcp/gateway.rs`, `mcp/manifest.rs`, `mcp/protocol.rs`, `agent/host.rs` (tool filter and event fields, shared) and `runtime/writer.rs` (`WriteGate`). Test `src-tauri/tests/mcp_http.rs`.
 
 **Interfaces:** Produces
 ```rust
@@ -66,10 +66,10 @@ impl ChatKey {
     pub fn answer(&self, turn_id: &str) -> AnswerGuard<'_>;
 }
 ```
-Dropping `AnswerGuard` cancels that chat's calls. Dropping `ChatKey` deletes its file and ends the key.
+Dropping `AnswerGuard` cancels that chat's calls. A suggestion already handed to the writer outlives its call, so the guard also closes a `WriteGate`: queued work is skipped, and the drop waits for a save in progress. Dropping `ChatKey` deletes its file and ends the key.
 
 - [ ] **Step 1:** Write tests against a running server: `a_chat_key_lists_only_tools_that_read_or_suggest`, `a_chat_key_cannot_approve`, `a_chat_key_cannot_suggest_in_another_project`, `a_chat_key_is_refused_between_messages`, `a_chat_key_stops_when_the_chat_ends` (HTTP 401, file gone).
-- [ ] **Step 2:** Write `stop_cancels_only_that_chats_calls`: a slow call on the chat key ends without a suggestion, and a slow call on the main key finishes.
+- [ ] **Step 2:** Write `stop_cancels_only_that_chats_calls`: a slow call on the chat key ends without a suggestion, and a slow call on the main key finishes. `stop_drops_a_suggestion_that_waits_to_be_saved` and `stop_waits_for_a_suggestion_that_is_being_saved` cover the writer. `a_call_that_arrives_across_two_messages_is_refused` ties a call to the message it arrived in.
 - [ ] **Step 3:** Write `the_server_reports_a_chats_tool_calls`: `agent.tool_call` with `started`, then `completed` or `error`, in the fields `host.rs` sends today. The 25th call in one message answers that none are left.
 - [ ] **Step 4:** Run `light cargo test -p cartridge --test mcp_http`; the new tests fail.
 - [ ] **Step 5:** Implement. `http.rs` turns the bearer key into `Caller::Outside { client_id }` or `Caller::Chat(..)`, comparing every key in constant time, and `gateway.rs` takes that instead of `client_id: String`. Chat calls use `CallerKind::EmbeddedAgent` and the same risk filter as `host.rs`.
@@ -103,7 +103,7 @@ impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken
 - [ ] **Step 3:** Write config tests: `todays_settings_file_still_loads`, `a_cli_choice_survives_a_restart_and_holds_no_secret`.
 - [ ] **Step 4:** Run `light cargo test -p cartridge --lib agent::`; the new tests fail.
 - [ ] **Step 5:** Implement `process.rs`. Ending closes stdin, waits 2 s, then ends everything it started: every process in the program's session on macOS and Linux (`setsid`, then `getsid` and `kill`, repeated until none is left), a job object on Windows (`windows-sys`). A child that starts its own session on macOS or Linux escapes. Both crates are already in `Cargo.lock`. Each `unsafe` call states why it is sound.
-- [ ] **Step 6:** Implement `SavedAgent` and the branch in `AgentHost::send_message`. The CLI branch keeps `Conversation`'s ticket, begin, finish and cancel, sends the same events, and holds the `CliChat` beside its `ChatKey`. New chat, a changed choice, project close and exit drop both.
+- [ ] **Step 6:** Implement `SavedAgent` and the branch in `AgentHost::send_message`. The CLI branch keeps `Conversation`'s ticket, begin, finish and cancel, sends the same events, and holds the `CliChat` beside its `ChatKey`. New chat, a changed choice, project close and exit drop both. The server ties a call to the message in which it arrives, so it can't catch a program that holds a call from a stopped message and sends it during the next one: the adapter must confirm the stopped reply has ended before the next `answer`.
 - [ ] **Step 7:** Tests pass. Commit. Split the PR at Step 6 if it passes 400 lines.
 
 ### Task 4: Claude Code (CRT-140)

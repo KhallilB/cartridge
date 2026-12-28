@@ -1,3 +1,4 @@
+pub mod chat_key;
 pub mod connect_agent;
 pub mod connection;
 pub mod gateway;
@@ -16,9 +17,9 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::mcp::chat_key::{clear_old_files, ChatKey, ChatKeys};
 use crate::mcp::gateway::McpGateway;
 use crate::mcp::manifest::{generate_session_token, ManifestGuard, SessionManifest};
-use crate::mcp::protocol::MCP_PROTOCOL_VERSION;
 use crate::runtime::events::EventBus;
 use crate::runtime::registry::CommandRegistry;
 use crate::runtime::writer::ProjectWriter;
@@ -74,6 +75,7 @@ pub struct McpServerHandle {
     token: String,
     manifest_path: PathBuf,
     manifest: Mutex<ManifestGuard>,
+    chat_keys: ChatKeys,
     gateway: McpGateway,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     server_task: Option<JoinHandle<()>>,
@@ -96,9 +98,16 @@ impl McpServerHandle {
         self.gateway.cancel_in_flight();
     }
 
-    /// Synchronously cancels in-flight calls, signals shutdown, and removes the manifest.
+    /// Lets one in-app chat use the tools that read, and suggest changes in `project_id`.
+    pub fn open_chat_key(&self, project_id: &str, agent: &str) -> Result<ChatKey, McpError> {
+        let dir = self.manifest_path.parent().unwrap_or(Path::new(""));
+        self.chat_keys.open(dir, self.port(), project_id, agent)
+    }
+
+    /// Synchronously cancels in-flight calls, signals shutdown, and removes every key's file.
     pub fn shutdown_now(&self) {
         self.gateway.cancel_in_flight();
+        self.chat_keys.end_all();
         if let Some(tx) = self
             .shutdown_tx
             .lock()
@@ -134,22 +143,20 @@ pub async fn start_mcp_server(
     events: EventBus,
     capabilities: Arc<RwLock<BTreeSet<String>>>,
 ) -> Result<McpServerHandle, McpError> {
+    clear_old_files(&config.manifest_dir);
     let (listener, addr) = http::bind_loopback().await?;
     let token = generate_session_token()?;
-    let manifest_data = SessionManifest {
-        port: addr.port(),
-        token: token.clone(),
-        pid: std::process::id(),
-        protocol_version: MCP_PROTOCOL_VERSION.into(),
-    };
+    let manifest_data = SessionManifest::new(addr.port(), token.clone());
     let manifest =
         ManifestGuard::write_atomic(&config.manifest_dir, MANIFEST_FILENAME, &manifest_data)?;
     let manifest_path = manifest.path().to_path_buf();
     let gateway = McpGateway::new(registry, writer, events, capabilities, config.call_timeout);
+    let chat_keys = ChatKeys::default();
     let (shutdown_tx, server_task) = http::spawn_server(
         listener,
         addr.port(),
         token.clone(),
+        chat_keys.clone(),
         config.max_body_bytes,
         gateway.clone(),
     );
@@ -158,6 +165,7 @@ pub async fn start_mcp_server(
         token,
         manifest_path,
         manifest: Mutex::new(manifest),
+        chat_keys,
         gateway,
         shutdown_tx: Mutex::new(Some(shutdown_tx)),
         server_task: Some(server_task),

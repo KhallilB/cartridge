@@ -3,7 +3,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, State};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -13,7 +14,8 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::mcp::gateway::McpGateway;
+use crate::mcp::chat_key::ChatKeys;
+use crate::mcp::gateway::{Caller, McpGateway};
 use crate::mcp::protocol::{
     JsonRpcError, JsonRpcRequest, JsonRpcResponse, ERR_INVALID_REQUEST, ERR_PARSE,
 };
@@ -24,6 +26,7 @@ const MAX_BATCH_SIZE: usize = 64;
 struct HttpState {
     port: u16,
     token: String,
+    chat_keys: ChatKeys,
     gateway: McpGateway,
 }
 
@@ -47,6 +50,7 @@ pub(crate) fn spawn_server(
     listener: TcpListener,
     port: u16,
     token: String,
+    chat_keys: ChatKeys,
     max_body_bytes: usize,
     gateway: McpGateway,
 ) -> (oneshot::Sender<()>, JoinHandle<()>) {
@@ -56,6 +60,7 @@ pub(crate) fn spawn_server(
         .with_state(Arc::new(HttpState {
             port,
             token,
+            chat_keys,
             gateway,
         }));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -69,31 +74,63 @@ pub(crate) fn spawn_server(
     (shutdown_tx, task)
 }
 
-async fn handle_mcp_post(
-    State(state): State<Arc<HttpState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !single_header(&headers, header::HOST).is_some_and(|h| is_valid_host(h, state.port)) {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response();
+type Refusal = (StatusCode, Json<Value>);
+
+fn refuse(status: StatusCode, error: &str) -> Refusal {
+    (status, Json(json!({ "error": error })))
+}
+
+/// Runs before the body is read, so a slow request can't join a chat's next message.
+impl FromRequestParts<Arc<HttpState>> for Caller {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<HttpState>,
+    ) -> Result<Self, Self::Rejection> {
+        identify(&parts.headers, state)
+    }
+}
+
+fn identify(headers: &HeaderMap, state: &HttpState) -> Result<Caller, Refusal> {
+    let forbidden = || refuse(StatusCode::FORBIDDEN, "forbidden");
+    if !single_header(headers, header::HOST).is_some_and(|h| is_valid_host(h, state.port)) {
+        return Err(forbidden());
     }
     let origin_count = headers.get_all(header::ORIGIN).iter().count();
     if origin_count > 1
         || (origin_count == 1
-            && !single_header(&headers, header::ORIGIN).is_some_and(is_valid_origin))
+            && !single_header(headers, header::ORIGIN).is_some_and(is_valid_origin))
     {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response();
+        return Err(forbidden());
     }
-    let auth_ok = single_header(&headers, header::AUTHORIZATION)
+    let unauthorized = || refuse(StatusCode::UNAUTHORIZED, "unauthorized");
+    let key = single_header(headers, header::AUTHORIZATION)
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|p| constant_time_eq(state.token.as_bytes(), p.as_bytes()));
-    if !auth_ok {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "unauthorized" })),
-        )
-            .into_response();
+        .ok_or_else(unauthorized)?;
+    if !constant_time_eq(state.token.as_bytes(), key.as_bytes()) {
+        let chat = state.chat_keys.find(key).ok_or_else(unauthorized)?;
+        return Ok(Caller::Chat(chat));
     }
+    let client_id = headers
+        .get("x-cartridge-client")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64 && s.is_ascii())
+        .unwrap_or("mcp-http");
+    Ok(client_id.into())
+}
+
+async fn handle_mcp_post(
+    State(state): State<Arc<HttpState>>,
+    caller: Result<Caller, Refusal>,
+    body: Bytes,
+) -> Response {
+    // Refused only now: closing with the body unread can reset the connection before the answer.
+    let caller = match caller {
+        Ok(caller) => caller,
+        Err(refusal) => return refusal.into_response(),
+    };
     let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
         let err = JsonRpcResponse::err(
             Value::Null,
@@ -101,13 +138,6 @@ async fn handle_mcp_post(
         );
         return (StatusCode::BAD_REQUEST, Json(err)).into_response();
     };
-    let client_id = headers
-        .get("x-cartridge-client")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 64 && s.is_ascii())
-        .unwrap_or("mcp-http")
-        .to_owned();
 
     if let Value::Array(items) = payload {
         if items.is_empty() || items.len() > MAX_BATCH_SIZE {
@@ -121,7 +151,7 @@ async fn handle_mcp_post(
         for item in items {
             match serde_json::from_value::<JsonRpcRequest>(item) {
                 Ok(req) => {
-                    if let Some(resp) = state.gateway.handle_request(req, client_id.clone()).await {
+                    if let Some(resp) = state.gateway.handle_request(req, caller.clone()).await {
                         responses.push(resp);
                     }
                 }
@@ -145,7 +175,7 @@ async fn handle_mcp_post(
         );
         return (StatusCode::BAD_REQUEST, Json(err)).into_response();
     };
-    match state.gateway.handle_request(req, client_id).await {
+    match state.gateway.handle_request(req, caller).await {
         Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }

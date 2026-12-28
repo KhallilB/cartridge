@@ -35,7 +35,7 @@ pub struct AgentProcess {
     input: Option<mpsc::UnboundedSender<Vec<u8>>>,
     output: BufReader<ChildStdout>,
     line: Vec<u8>,
-    /// Set once the program has exited: when to stop waiting for the rest of its output.
+    /// Set once the program has exited: when to stop waiting for more output.
     give_up: Option<Instant>,
 }
 
@@ -110,6 +110,7 @@ impl AgentProcess {
             }
             self.line.extend(read.iter().take(used));
             self.output.consume(used);
+            self.give_up = None;
             if end.is_some() {
                 let line = String::from_utf8(std::mem::take(&mut self.line))
                     .map_err(|_| AgentError::Stopped("The agent sent unreadable text".into()))?;

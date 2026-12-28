@@ -25,6 +25,7 @@ public final class Speaker: Sendable {
   /// Every start goes through here. What waited while nothing was heard is old.
   public func start(_ engine: () throws -> Void) -> Bool {
     isStale.store(true, ordering: .releasing)
+    ring.markRestart()
     do {
       try engine()
       return true

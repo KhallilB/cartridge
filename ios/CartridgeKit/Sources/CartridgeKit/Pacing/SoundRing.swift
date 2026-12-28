@@ -8,6 +8,7 @@ public final class SoundRing: @unchecked Sendable {
   // Pairs written and read since the start. Only the writer moves one, and only the reader the other.
   private let written = Atomic(0)
   private let taken = Atomic(0)
+  private let restarts = Atomic(0)
 
   public init(frames: Int) {
     size = frames
@@ -55,4 +56,8 @@ public final class SoundRing: @unchecked Sendable {
   public func empty() {
     taken.store(written.load(ordering: .acquiring), ordering: .releasing)
   }
+
+  var restartCount: Int { restarts.load(ordering: .acquiring) }
+
+  func markRestart() { restarts.add(1, ordering: .releasing) }
 }

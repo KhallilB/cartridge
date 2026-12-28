@@ -7,6 +7,7 @@ struct SoundMaker {
   static let ringSize = Int(8 * perFrame)
 
   private let ring: SoundRing
+  private var seenRestarts = 0
   private var resampler = Resampler()
   private var control = RateControl(target: target)
   private var fromGame = [Int16](repeating: 0, count: 8192)
@@ -18,6 +19,7 @@ struct SoundMaker {
   }
 
   mutating func startAgain() {
+    seenRestarts = ring.restartCount
     resampler = Resampler()
     control = RateControl(target: Self.target)
   }
@@ -26,6 +28,7 @@ struct SoundMaker {
   mutating func take(from core: GameCore, isHeard: Bool, gameRate: Double) {
     let pairs = fromGame.withUnsafeMutableBufferPointer { core.readSound(into: $0) }
     guard isHeard else { return startAgain() }
+    if ring.restartCount != seenRestarts { startAgain() }
     // Empty means the sound is starting, or was held up. Silence first, so it doesn't run out again at once.
     if ring.filled == 0 { _ = silence.withUnsafeBufferPointer { ring.write($0) } }
     let ratio = gameRate / FramePacer.hardwareRate * control.adjustment(filled: ring.filled)

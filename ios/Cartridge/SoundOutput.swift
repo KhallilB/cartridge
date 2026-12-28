@@ -21,12 +21,20 @@ nonisolated final class SoundOutput: @unchecked Sendable {
     #if DEBUG
       Self.alive.add(1, ordering: .relaxed)
     #endif
-    listen(.AVAudioEngineConfigurationChange) { output, _ in
-      // An engine that still runs has already followed the change.
-      output.engine?.isRunning == false ? output.plan.engineBroke() : nil
+    listen(.AVAudioEngineConfigurationChange) { output, note in
+      guard let engine = output.engine, note.object == ObjectIdentifier(engine) else { return nil }
+      return output.plan.engineBroke()
     }
-    listen(AVAudioSession.interruptionNotification) { output, type in
-      type == .began ? output.plan.lost() : output.plan.engineBroke()
+    listen(AVAudioSession.routeChangeNotification) { output, note in
+      switch note.routeReason {
+      case .newDeviceAvailable, .oldDeviceUnavailable, .override,
+        .wakeFromSleep, .noSuitableRouteForCategory, .routeConfigurationChange:
+        return output.plan.engineBroke()
+      default: return nil
+      }
+    }
+    listen(AVAudioSession.interruptionNotification) { output, note in
+      note.interruption == .began ? output.plan.lost() : output.plan.engineBroke()
     }
     listen(AVAudioSession.mediaServicesWereResetNotification) { output, _ in output.plan.engineBroke() }
   }
@@ -45,16 +53,26 @@ nonisolated final class SoundOutput: @unchecked Sendable {
   var timesDry: Int { speaker.timesDry }
   var helpings: Int { speaker.helpings }
 
+  private struct Note: Sendable {
+    let object: ObjectIdentifier?
+    let interruption: AVAudioSession.InterruptionType?
+    let routeReason: AVAudioSession.RouteChangeReason?
+  }
+
   private func listen(
     _ name: Notification.Name,
-    _ next: @escaping @Sendable (SoundOutput, AVAudioSession.InterruptionType?) -> SoundPlan.Step?
+    _ next: @escaping @Sendable (SoundOutput, Note) -> SoundPlan.Step?
   ) {
     let centre = NotificationCenter.default
     let observer = centre.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
-      let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
-        .flatMap(AVAudioSession.InterruptionType.init)
+      let info = Note(
+        object: (note.object as? AVAudioEngine).map(ObjectIdentifier.init),
+        interruption: (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+          .flatMap(AVAudioSession.InterruptionType.init),
+        routeReason: (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+          .flatMap(AVAudioSession.RouteChangeReason.init))
       self?.queue.async { [weak self] in
-        if let self { follow(next(self, type)) }
+        if let self { follow(next(self, info)) }
       }
     }
     observers.append(observer)

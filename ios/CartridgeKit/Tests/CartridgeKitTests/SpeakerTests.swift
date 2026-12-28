@@ -1,4 +1,5 @@
-import CartridgeKit
+@testable import CartridgeKit
+import Foundation
 import Testing
 
 @Suite struct SpeakerTests {
@@ -44,5 +45,35 @@ import Testing
     #expect(heard(1) == [0, 0])
     #expect(speaker.timesDry == 1)
     #expect(speaker.helpings == 1)
+  }
+
+  @Test func aMidPlaySpeakerRestartResetsTheSoundMaker() throws {
+    let ring = SoundRing(frames: SoundMaker.ringSize)
+    let speaker = Speaker(ring: ring)
+    var maker = SoundMaker(ring: ring)
+    let core = try GameCore(game: Data(tone))
+    let target = Int(2.5 * 48_000 / FramePacer.hardwareRate)
+    let pad = [Int16](repeating: 0, count: target * 2)
+    func resetToTarget() {
+      var out = [Int16](repeating: 0, count: ring.capacity * 2)
+      out.withUnsafeMutableBufferPointer { speaker.fill($0) }
+      _ = pad.withUnsafeBufferPointer { ring.write($0) }
+    }
+    #expect(speaker.start {})
+    maker.startAgain()
+    for _ in 0..<120 {
+      core.run(keys: [])
+      maker.take(from: core, isHeard: true, gameRate: FramePacer.hardwareRate)
+    }
+    resetToTarget()
+    core.run(keys: [])
+    maker.take(from: core, isHeard: true, gameRate: FramePacer.hardwareRate)
+    let saturated = ring.filled
+
+    #expect(speaker.start {})
+    resetToTarget()
+    core.run(keys: [])
+    maker.take(from: core, isHeard: true, gameRate: FramePacer.hardwareRate)
+    #expect(ring.filled > saturated)
   }
 }

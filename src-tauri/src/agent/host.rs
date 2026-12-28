@@ -186,7 +186,9 @@ impl AgentHost {
     /// For quitting. Ends the chat's program and waits until every program has ended.
     pub async fn shut_down(&self) {
         self.conversation.close();
-        let _ = timeout(QUIT_LIMIT, self.programs.write()).await;
+        let all_ended = timeout(QUIT_LIMIT, Arc::clone(&self.programs).write_owned()).await;
+        // Never released, so a message already on its way starts nothing.
+        std::mem::forget(all_ended);
     }
 
     pub async fn send_message(&self, input: AgentSendInput) -> Result<AgentTurnReply, AgentError> {
@@ -272,7 +274,7 @@ impl AgentHost {
         );
     }
 
-    async fn start_program(
+    pub(super) async fn start_program(
         &self,
         cli: CliKind,
         model: Option<String>,

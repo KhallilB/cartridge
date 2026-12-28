@@ -447,6 +447,20 @@ fn quitting_ends_the_program_before_the_app_is_gone() {
 }
 
 #[tokio::test]
+async fn a_message_already_on_its_way_starts_nothing_after_quitting() {
+    let app = App::new(json!([])).await;
+    let model = app.script.save("agent.json", &json!([]));
+    let model = model.to_string_lossy().into_owned();
+
+    app.host.shut_down().await;
+    // Where a message is once it has passed its last check for Stop.
+    let start = app.host.start_program(CliKind::Scripted, Some(model), "p1");
+
+    assert_eq!(start.await.err(), Some(AgentError::Cancelled));
+    assert!(app.key_files().is_empty());
+}
+
+#[tokio::test]
 async fn a_failed_limit_or_an_exit_ends_the_program_and_the_next_message_starts_over() {
     let lifeline = Lifeline::new().await;
     let unlimited = AgentError::NotLimited(CliKind::Scripted);

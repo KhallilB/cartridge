@@ -1,0 +1,284 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use tokio::io::AsyncReadExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Runtime;
+use tokio::time::{sleep, timeout};
+
+use super::process::{AgentProcess, Launch};
+use crate::agent::config::AgentError;
+
+const DEADLINE: Duration = Duration::from_secs(30);
+/// Longer than `DEADLINE`, so a program that sleeps this long didn't end by itself.
+const LONG_MS: u32 = 120_000;
+
+struct Script(TempDir);
+
+impl Script {
+    fn new() -> Self {
+        Self(tempfile::tempdir().expect("folder"))
+    }
+
+    fn save(&self, name: &str, steps: &Value) -> PathBuf {
+        let path = self.0.path().join(name);
+        std::fs::write(&path, steps.to_string()).expect("script");
+        path
+    }
+
+    fn launch(&self, steps: &Value) -> Launch {
+        let script = self.save("agent.json", steps);
+        Launch {
+            program: scripted_agent::PROGRAM.into(),
+            args: Vec::new(),
+            env: vec![
+                ("SCRIPTED_AGENT".into(), script.into()),
+                ("CLAUDECODE".into(), "1".into()),
+            ],
+        }
+    }
+
+    async fn start(&self, steps: Value) -> AgentProcess {
+        let started = AgentProcess::start(self.launch(&steps)).await;
+        started.unwrap_or_else(|e| panic!("did not start: {e}"))
+    }
+}
+
+/// Gives up on each read quickly, so this also proves that no text is lost when a read is dropped.
+async fn next(agent: &mut AgentProcess) -> Result<String, AgentError> {
+    timeout(DEADLINE, async {
+        loop {
+            if let Ok(line) = timeout(Duration::from_millis(5), agent.next_line()).await {
+                return line;
+            }
+        }
+    })
+    .await
+    .expect("a line in time")
+}
+
+/// Notices when a program ends, because the system then closes its connection.
+struct Lifeline {
+    listener: TcpListener,
+    address: String,
+}
+
+impl Lifeline {
+    async fn new() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+        let address = listener.local_addr().expect("address").to_string();
+        Self { listener, address }
+    }
+
+    /// Steps for a program that ignores closed input and its parent's exit.
+    fn stubborn(&self) -> Value {
+        json!([{ "connect": self.address }, { "sleep_ms": LONG_MS }])
+    }
+
+    async fn connected(&self) -> TcpStream {
+        let accepted = timeout(DEADLINE, self.listener.accept()).await;
+        accepted.expect("started in time").expect("accept").0
+    }
+}
+
+async fn assert_ends(mut program: TcpStream) {
+    let read = timeout(DEADLINE, program.read(&mut [0])).await;
+    assert!(
+        matches!(read.expect("still running"), Ok(0) | Err(_)),
+        "a lifeline carries no data"
+    );
+}
+
+#[tokio::test]
+async fn reads_a_long_line_and_a_split_character_whole() {
+    let long = "long ".repeat(100_000);
+    let script = Script::new();
+    let mut agent = script
+        .start(json!([
+            { "expect": "\"say\":\"go\"" },
+            { "print": [long] },
+            { "write": ["split ", [0xE3, 0x81]] },
+            { "sleep_ms": 100 },
+            { "write": [[0x82], "\r\n"] },
+        ]))
+        .await;
+
+    agent.send(&json!({ "say": "wait" })).expect("send");
+    agent.send(&json!({ "say": "go" })).expect("send");
+
+    assert!(next(&mut agent).await.expect("long line") == long);
+    assert_eq!(next(&mut agent).await.as_deref(), Ok("split あ"));
+}
+
+#[tokio::test]
+async fn a_line_that_never_ends_is_an_error() {
+    let endless = json!({ "stream": "stdout", "bytes": 20 << 20 });
+    let script = Script::new();
+    let mut agent = script
+        .start(json!([{ "flood": endless }, { "sleep_ms": LONG_MS }]))
+        .await;
+
+    let error = next(&mut agent).await.expect_err("too long");
+
+    assert_eq!(error.code(), "AGENT_STOPPED");
+}
+
+#[tokio::test]
+async fn a_program_that_logs_a_lot_keeps_answering() {
+    let log = json!({ "stream": "stderr", "bytes": 1 << 20 });
+    let script = Script::new();
+    let mut agent = script
+        .start(json!([{ "flood": log }, { "print": ["done"] }]))
+        .await;
+
+    assert_eq!(next(&mut agent).await.as_deref(), Ok("done"));
+    assert!((1..=4096).contains(&agent.stderr_tail().len()));
+}
+
+#[tokio::test]
+async fn ending_a_chat_ends_its_children() {
+    let lifeline = Lifeline::new().await;
+    let script = Script::new();
+    let child = script.save("child.json", &lifeline.stubborn());
+    for agent_ignores_us in [false, true] {
+        let ms = if agent_ignores_us { LONG_MS } else { 0 };
+        let agent = script
+            .start(json!([{ "child": child }, { "sleep_ms": ms }]))
+            .await;
+        let child = lifeline.connected().await;
+
+        timeout(DEADLINE, agent.end()).await.expect("ends in time");
+
+        assert_ends(child).await;
+    }
+}
+
+#[tokio::test]
+async fn ending_a_chat_lets_the_agent_finish_first() {
+    let lifeline = Lifeline::new().await;
+    let script = Script::new();
+    // More output than a pipe holds must not stop it from finishing.
+    let goodbye = json!({ "stream": "stdout", "bytes": 1 << 20 });
+    let agent = script
+        .start(json!(["closed", { "flood": goodbye }, { "connect": lifeline.address }]))
+        .await;
+
+    agent.end().await;
+
+    lifeline.connected().await;
+}
+
+#[test]
+fn dropping_a_chat_outside_tokio_ends_everything() {
+    let watching = Runtime::new().expect("runtime");
+    let lifeline = watching.block_on(Lifeline::new());
+    let script = Script::new();
+    let child = script.save("child.json", &lifeline.stubborn());
+    let steps = json!([{ "child": child }, { "report": [] }, { "sleep_ms": LONG_MS }]);
+
+    let running = Runtime::new().expect("runtime");
+    let mut agent = running.block_on(script.start(steps));
+    let folder = folder_of(&running.block_on(next(&mut agent)).expect("report"));
+    let child = watching.block_on(lifeline.connected());
+    running.shutdown_background();
+    drop(agent);
+
+    watching.block_on(assert_ends(child));
+    assert!(!folder.exists());
+}
+
+fn folder_of(report: &str) -> PathBuf {
+    let report: Value = serde_json::from_str(report).expect("report");
+    report["folder"].as_str().expect("folder").into()
+}
+
+#[tokio::test]
+async fn runs_in_an_empty_private_folder() {
+    let script = Script::new();
+    let mut agent = script
+        .start(json!([{ "report": ["CLAUDECODE", "SCRIPTED_AGENT"] }]))
+        .await;
+
+    let report = next(&mut agent).await.expect("report");
+
+    let folder = folder_of(&report);
+    assert_eq!(std::fs::read_dir(&folder).expect("folder").count(), 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&folder).expect("folder").permissions();
+        assert_eq!(mode.mode() & 0o777, 0o700);
+    }
+    let env = &serde_json::from_str::<Value>(&report).expect("report")["env"];
+    assert_eq!(env["CLAUDECODE"], Value::Null);
+    assert!(env["SCRIPTED_AGENT"].is_string());
+
+    agent.end().await;
+    assert!(!folder.exists());
+}
+
+#[tokio::test]
+async fn puts_the_programs_own_folder_on_path() {
+    let script = Script::new();
+    let mut agent = script.start(json!([{ "report": ["PATH"] }])).await;
+
+    let report = next(&mut agent).await.expect("report");
+
+    let report: Value = serde_json::from_str(&report).expect("report");
+    let path = report["env"]["PATH"].as_str().expect("PATH");
+    let ours = std::env::var_os("PATH").expect("PATH");
+    let own = Path::new(scripted_agent::PROGRAM).parent().expect("folder");
+    let expected = std::iter::once(own.to_owned()).chain(std::env::split_paths(&ours));
+    assert!(std::env::split_paths(path).eq(expected), "{path}");
+}
+
+#[tokio::test]
+async fn an_exit_mid_reply_is_agent_stopped() {
+    let lifeline = Lifeline::new().await;
+    let script = Script::new();
+    // The child holds the agent's output open, so the output alone never shows the exit.
+    let child = script.save("child.json", &lifeline.stubborn());
+    let mut agent = script
+        .start(json!([
+            { "child": child },
+            { "expect": "go" },
+            { "print": ["first"] },
+            { "write": ["half a li"] },
+            { "exit": 3 },
+        ]))
+        .await;
+    let child = lifeline.connected().await;
+    agent.send(&json!("go")).expect("send");
+
+    assert_eq!(next(&mut agent).await.as_deref(), Ok("first"));
+    let error = next(&mut agent).await.expect_err("half a line");
+
+    assert_eq!(error.code(), "AGENT_STOPPED");
+    assert_ends(child).await;
+    timeout(DEADLINE, async {
+        while agent.send(&json!("more")).is_ok() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("sending fails once the agent is gone");
+}
+
+#[tokio::test]
+async fn starts_only_a_full_path_to_a_real_program() {
+    let script = Script::new();
+    let mut programs = vec![PathBuf::from("scripted-agent")];
+    if cfg!(windows) {
+        programs.push(script.save("agent.cmd", &json!("")));
+    }
+    for program in programs {
+        let launch = Launch {
+            program,
+            ..script.launch(&json!([]))
+        };
+        let error = AgentProcess::start(launch).await.err().expect("refused");
+        assert_eq!(error.code(), "INVALID_PARAMS");
+    }
+}

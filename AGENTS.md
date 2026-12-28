@@ -10,7 +10,7 @@ Cartridge is a single-binary Tauri v2 + pure-Rust desktop workbench with a React
   - `src-tauri/src/adapters/gen3_engine.rs` handles Pokémon Gen 3 via declarative `.toml` profiles (`profiles/*.toml`), never hardcoded title checks in core runtime or UI.
   - `src/` (React UI) and `src-tauri/src/mcp/` render and validate purely from `EntitySchema` and `CapabilityDescriptor`.
 - **Fail closed:** Never guess binary offsets on unverified or repointed ROMs; downgrade to Layer 1 generic mode.
-- **Zero sidecars:** Keep `libmgba` (behind `EmulatorCore`), `rusqlite`, BPS patching, and ROM adapters in-process in Rust.
+- **Zero sidecars:** Keep `libmgba` (behind `EmulatorCore`), `rusqlite`, BPS patching, and ROM adapters in-process in Rust. The one exception is `src-tauri/src/agent/cli/`, which may start the user's own agent programs (ADR-0022).
 - **Canonical design language (ADR-0006):** All WebView UI (`src/`) builds on `@kb.ui/*` `0.15` plus Cartridge's cast layer per `docs/design-language.md` ("you can see into it; colour means decided"). Never rebuild standard `kbui` controls or violate the six "Where to hold back" rules.
 - **ADR precedence:** Any consequential change to process topology, trust boundaries, SQLite/profile schemas, or major dependencies requires an ADR in `docs/adrs/` following `docs/adrs/README.md` and `docs/adrs/TEMPLATE.md`.
 - **No retail ROMs in git:** Never commit `.gba`, `.sav`, `.bps`, or copyrighted game assets. All automated tests use original clean-room homebrew fixtures.
@@ -58,7 +58,7 @@ Follow the full research-backed standard in `docs/review-guidelines.md` plus dir
   - **Flag:** Guessing binary offsets, silent clamping, or continuing in Layer 2 mode when a ROM header, fingerprint, pointer table, or TOML profile check fails; or passing raw unvalidated offsets/JSON deep into domain logic.
   - **Safe path:** Parse and validate at the boundary into typed domain structs, and downgrade cleanly to Layer 1 generic mode on any verification mismatch.
 - **Zero sidecars & ADR gate (P0):**
-  - **Flag:** Spawning external processes/sidecars, changing process topology, trust boundaries, SQLite/profile schemas, or adding major dependencies without a corresponding ADR in `docs/adrs/`.
+  - **Flag:** Spawning external processes/sidecars outside `src-tauri/src/agent/cli/` (ADR-0022), changing process topology, trust boundaries, SQLite/profile schemas, or adding major dependencies without a corresponding ADR in `docs/adrs/`.
   - **Safe path:** Keep emulation, patching, and storage in-process in Rust; record structural changes in a new or superseding ADR first.
 - **Clean-room assets & tests (P0/P1):**
   - **Flag:** Any `.gba`, `.sav`, `.bps`, or copyrighted game asset in the diff, or behavior changes/bug fixes without tests.

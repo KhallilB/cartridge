@@ -80,6 +80,7 @@ impl AgentPlaces {
             ".cargo/bin",
         ];
         bin_dirs.extend(in_home.map(|dir| home.join(dir)));
+        bin_dirs.extend(version_manager_dirs(&home, folder));
         Ok(Self {
             bin_dirs,
             claude_config: folder("CLAUDE_CONFIG_DIR")
@@ -100,6 +101,61 @@ impl AgentPlaces {
             .flat_map(|dir| names.iter().map(move |name| dir.join(name)));
         files.find(|file| is_program(file))
     }
+}
+
+/// Program folders of version managers, newest version first. Finder's PATH has none of them.
+fn version_manager_dirs(home: &Path, folder: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
+    let at = |name: &str, default: &str| folder(name).unwrap_or_else(|| home.join(default));
+    let node_versions = [
+        (at("NVM_DIR", ".nvm").join("versions/node"), "bin"),
+        (
+            at("FNM_DIR", ".local/share/fnm").join("node-versions"),
+            "installation/bin",
+        ),
+        (
+            home.join("Library/Application Support/fnm/node-versions"),
+            "installation/bin",
+        ),
+    ];
+    // These two keep every tool's versions, one folder per tool.
+    let tools = [
+        at("MISE_DATA_DIR", ".local/share/mise"),
+        at("ASDF_DATA_DIR", ".asdf"),
+    ];
+    let tools = tools.iter().flat_map(|dir| entries(&dir.join("installs")));
+
+    let mut found: Vec<(Vec<u64>, PathBuf)> = node_versions
+        .into_iter()
+        .chain(tools.map(|tool| (tool, "bin")))
+        .flat_map(|(dir, bin)| {
+            let versions = entries(&dir).into_iter();
+            versions.map(move |dir| (version_of(&dir), dir.join(bin)))
+        })
+        .collect();
+    found.sort_by(|a, b| b.cmp(a));
+
+    let pnpm = ["Library/pnpm", ".local/share/pnpm"].map(|dir| home.join(dir));
+    let pnpm = folder("PNPM_HOME").into_iter().chain(pnpm);
+    let one_folder = std::iter::once(at("VOLTA_HOME", ".volta").join("bin"))
+        .chain(pnpm.flat_map(|dir| [dir.join("bin"), dir]));
+    found
+        .into_iter()
+        .map(|(_, dir)| dir)
+        .chain(one_folder)
+        .collect()
+}
+
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .map(|found| found.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default()
+}
+
+/// Numbers compare as numbers, so 25.10 is newer than 25.8. A name such as `latest` comes last.
+fn version_of(dir: &Path) -> Vec<u64> {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let parts = name.trim_start_matches('v').split('.');
+    parts.map_while(|part| part.parse().ok()).collect()
 }
 
 /// Windows adds an ending only to a name that has none.

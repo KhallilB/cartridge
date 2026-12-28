@@ -24,17 +24,26 @@ use crate::runtime::events::{EventBus, StudioEvent, StudioEventKind};
 use crate::runtime::registry::{CommandMeta, CommandRegistry, RiskLevel};
 use crate::runtime::writer::ProjectWriter;
 
+/// A script of this name prints `unlimited`, and its program is refused while it starts.
+const REFUSES: &str = "refuses.json";
+
 /// A made-up agent. Its model is the path of the script it plays.
 pub struct Scripted(AgentProcess);
 
 pub async fn start(options: StartOptions) -> Result<Scripted, AgentError> {
     let script = PathBuf::from(options.model.expect("a script"));
+    let refuses = script.ends_with(REFUSES);
     let launch = Launch {
         program: options.program,
         args: Vec::new(),
         env: vec![("SCRIPTED_AGENT".into(), script.into())],
     };
-    AgentProcess::start(launch).await.map(Scripted)
+    let mut agent = AgentProcess::start(launch).await?;
+    if refuses {
+        assert_eq!(agent.next_line().await?, "unlimited");
+        return Err(AgentError::NotLimited(CliKind::Scripted));
+    }
+    Ok(Scripted(agent))
 }
 
 impl Scripted {
@@ -521,6 +530,27 @@ async fn a_reply_waits_for_its_open_tool_calls() {
     let ended = app.next(StudioEventKind::AgentToolCall).await;
     assert_eq!(ended["status"], "completed");
     assert_eq!(app.next(StudioEventKind::AgentMessage).await["done"], true);
+}
+
+#[tokio::test]
+async fn a_limit_that_fails_while_starting_ends_the_program_before_any_message() {
+    let (program, heard) = (Lifeline::new().await, Lifeline::new().await);
+    let app = App::new(json!([])).await;
+    let steps = json!([
+        { "connect": program.address }, { "print": ["unlimited"] },
+        { "expect": "say" }, { "connect": heard.address }, { "sleep_ms": LONG_MS },
+    ]);
+    app.choose_file(REFUSES, steps);
+
+    let first = app.send("first");
+    let running = program.connected().await;
+
+    let refused = AgentError::NotLimited(CliKind::Scripted);
+    assert_eq!(answer(first).await, Err(refused));
+    assert!(app.key_files().is_empty());
+    assert_ends(running).await;
+    let heard = timeout(Duration::from_millis(200), heard.connected()).await;
+    assert!(heard.is_err(), "it received a message");
 }
 
 /// More text at once than the event bus holds.

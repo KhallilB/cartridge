@@ -4,6 +4,7 @@ members = [
     "src-tauri",
     "crates/agent-eval",
     "crates/mcp-stdio-shim",
+    "crates/scripted-agent",
 ]
 
 [workspace.package]

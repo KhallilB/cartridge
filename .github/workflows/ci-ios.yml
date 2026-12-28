@@ -70,7 +70,7 @@ jobs:
     name: App Tests
     # The only runners with Xcode 27 and its iPhones. They queue often, so a full run on a Mac here also counts.
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       SIMULATOR: ${{ vars.CARTRIDGE_SIMULATOR || 'iPhone 18 Pro' }}
     steps:

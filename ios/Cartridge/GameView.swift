@@ -24,7 +24,11 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   }
 
   @concurrent private static func renderer(for device: any MTLDevice) async throws -> sending GameRenderer {
-    try GameRenderer(device: device)
+    #if DEBUG || METER
+      let start = CACurrentMediaTime()
+      defer { Meter.shared?.count { $0.compiled("game", CACurrentMediaTime() - start) } }
+    #endif
+    return try GameRenderer(device: device)
   }
 
   @MainActor private init(device: any MTLDevice, renderer: sending GameRenderer) {
@@ -124,7 +128,11 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   /// The link's own two times, since a refresh that was missed doesn't make the screen slower.
   @objc private func refreshed(_ clock: CADisplayLink) {
     let session = session.withLock { $0 }
-    session?.screenRefreshed(at: clock.targetTimestamp, interval: clock.targetTimestamp - clock.timestamp)
+    let interval = clock.targetTimestamp - clock.timestamp
+    session?.screenRefreshed(at: clock.targetTimestamp, interval: interval)
+    #if DEBUG || METER
+      Meter.shared?.count { $0.refreshed(at: CACurrentMediaTime(), interval: interval) }
+    #endif
   }
 
   func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
@@ -135,6 +143,9 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   private func draw(_ update: CAMetalDisplayLink.Update) {
     let session = session.withLock { $0 }
     let now = (frames: session?.framesPlayed ?? -1, width: update.drawable.texture.width)
+    #if DEBUG || METER
+      Meter.shared?.count { [isNew = now != drawn] in $0.asked(at: update.targetPresentationTimestamp, isNew: isNew) }
+    #endif
     guard let session, now != drawn else {
       let isOn = watch.withLock { watch in
         watch.refreshed(drew: false)
@@ -143,11 +154,28 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
       if !isOn { tellThreads() }
       return
     }
-    session.withNewestPicture { picture in
+    session.withNewestPicture { picture, frame in
       guard let commands = renderer.draw(picture, on: update.drawable.texture) else { return }
+      let shownFrame = Int(frame)
+      #if DEBUG || METER
+        if let meter = Meter.shared {
+          commands.addCompletedHandler { done in
+            if done.error == nil { meter.count { $0.game(done.gpuEndTime - done.gpuStartTime) } }
+          }
+          #if targetEnvironment(simulator)
+            // It can't say when a picture came on, so this is when it should.
+            meter.count { $0.shown(shownFrame, at: update.targetPresentationTimestamp) }
+          #else
+            update.drawable.addPresentedHandler { shown in
+              meter.count { $0.shown(shownFrame, at: shown.presentedTime) }
+            }
+          #endif
+          meter.count { $0.handed(shownFrame, at: CACurrentMediaTime()) }
+        }
+      #endif
       commands.present(update.drawable)
       commands.commit()
-      drawn = now
+      drawn = (frames: shownFrame, width: now.width)
       watch.withLock { $0.refreshed(drew: true) }
       #if DEBUG
         findDot(in: picture)

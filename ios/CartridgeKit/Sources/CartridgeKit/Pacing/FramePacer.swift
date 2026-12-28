@@ -11,6 +11,12 @@ public struct FramePacer {
 
   public init() {}
 
+  /// 1 on a screen that gives 60 Hz and 2 at 120. Nil at any other rate.
+  static func refreshesPerFrame(_ interval: Double) -> Double? {
+    let exact = 1 / (60 * interval)
+    return [1, 2].first { abs(exact - $0) < 0.02 * $0 }
+  }
+
   /// How many game frames to run for this refresh: usually 0 or 1, and never above 4 × `speed`.
   public mutating func framesDue(at time: Double, refreshInterval: Double, speed: Int) -> Int {
     guard refreshInterval > 0 else { return 0 }
@@ -19,10 +25,9 @@ public struct FramePacer {
     if refreshes == 0 { return 0 }
     lastTime = time
 
-    let perFrame = 1 / (60 * refreshInterval)
-    let isSteady = [1, 2].contains { abs(perFrame - $0) < 0.02 * $0 }
-    gameRate = isSteady ? 60 : Self.hardwareRate
-    let framesEach = isSteady ? 1 / perFrame.rounded() : refreshInterval * gameRate
+    let perFrame = Self.refreshesPerFrame(refreshInterval)
+    gameRate = perFrame == nil ? Self.hardwareRate : 60
+    let framesEach = perFrame.map { 1 / $0 } ?? refreshInterval * gameRate
 
     let limit = 4 * speed
     owed += refreshes * framesEach * Double(speed)

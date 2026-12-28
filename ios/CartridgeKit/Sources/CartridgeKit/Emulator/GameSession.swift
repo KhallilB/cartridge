@@ -31,7 +31,7 @@ public enum PauseReason: Equatable, Sendable {
   @ObservationIgnored public var input = InputMixer() {
     didSet {
       if input.actions.contains(.tray) { pause(.tray) }
-      send()
+      send(after: oldValue)
       onInput(input)
     }
   }
@@ -51,7 +51,7 @@ public enum PauseReason: Equatable, Sendable {
   public nonisolated let sound: SoundRing
   /// The game as it was when it was opened, for the cartridge's window. Nil when it starts from its beginning.
   public let window: WindowPicture?
-  private nonisolated let loop: GameLoop
+  nonisolated let loop: GameLoop
   private let keeper: SaveKeeper
   private let gameSHA256: Data
 
@@ -73,7 +73,7 @@ public enum PauseReason: Equatable, Sendable {
     sound = loop.sound
     // Nothing draws yet, so this may use the drawing thread's box.
     var pixels = Data()
-    if kept.moment != nil { loop.pictures.withNewest { pixels = Data($0) } }
+    if kept.moment != nil { loop.pictures.withNewest { picture, _ in pixels = Data(picture) } }
     window = WindowPicture(width: 240, height: 160, pixels: pixels)
     if kept.saveSetAside || undismissed.contains(.saveSetAside) { notices.append(.saveSetAside) }
     if kept.momentSetAside || undismissed.contains(.momentSetAside) { notices.append(.momentSetAside) }
@@ -175,9 +175,17 @@ public enum PauseReason: Equatable, Sendable {
     if keeper.isFailing { notices.insert(.notKept, at: 0) }
   }
 
-  private func send() {
+  private func send(after before: InputMixer? = nil) {
     let (input, speed) = (input, speed)
-    loop.change { ($0.input, $0.speed) = (input, speed) }
+    #if DEBUG || METER
+      let pressedAt = loop.meter?.press(from: before, to: input)
+    #endif
+    loop.change {
+      ($0.input, $0.speed) = (input, speed)
+      #if DEBUG || METER
+        if $0.isRunning { $0.pressedAt = $0.pressedAt ?? pressedAt }
+      #endif
+    }
   }
 
   /// How many frames the game has played since it opened.
@@ -190,6 +198,11 @@ public enum PauseReason: Equatable, Sendable {
 
   /// The newest finished picture: 240 × 160 pixels of red, green, blue and 255. Only from the drawing thread.
   public nonisolated func withNewestPicture(_ body: (UnsafeRawBufferPointer) -> Void) {
+    loop.pictures.withNewest { picture, _ in body(picture) }
+  }
+
+  /// The newest finished picture with the frame number it came from. Only from the drawing thread.
+  public nonisolated func withNewestPicture(_ body: (UnsafeRawBufferPointer, UInt64) -> Void) {
     loop.pictures.withNewest(body)
   }
 }

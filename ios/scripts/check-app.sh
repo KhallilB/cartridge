@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the app as it would be released, unsigned, and fails if any file in it holds a game.
+# Builds the app as it would be released, unsigned, and fails if any file in it holds a game, the meter or the moment check.
 # Given an app, it checks that one and builds nothing.
 set -euo pipefail
 
@@ -30,8 +30,11 @@ def holds_game(data):
     return False
 
 files = [file for file in app.rglob("*") if file.is_file()]
-games = [str(file.relative_to(app)) for file in files if holds_game(file.read_bytes())]
-if games:
-    sys.exit(f"check-app: a game is in {', '.join(games)}")
-print(f"check-app: no game in {len(files)} files")
+checks = {"a game": holds_game, "the meter": lambda data: b"how-playing-feels.txt" in data or b"MeterCounts" in data,
+          "the moment check": lambda data: b"MomentProbe" in data}
+found = [f"check-app: {what} is in {file.relative_to(app)}"
+         for what, is_in in checks.items() for file in files if is_in(file.read_bytes())]
+if found:
+    sys.exit("\n".join(found))
+print(f"check-app: no game, meter or moment check in {len(files)} files")
 PYTHON

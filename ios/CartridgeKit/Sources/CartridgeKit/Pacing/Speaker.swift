@@ -7,6 +7,10 @@ public final class Speaker: Sendable {
   private let isHeard = Atomic(false)
   private let dry = Atomic(0)
   private let full = Atomic(0)
+  #if DEBUG || METER
+    /// Another one only in tests, before the sound starts.
+    nonisolated(unsafe) var meter = Meter.shared
+  #endif
 
   public init(ring: SoundRing) {
     self.ring = ring
@@ -30,7 +34,11 @@ public final class Speaker: Sendable {
   }
 
   public func fill(_ samples: UnsafeMutableBufferPointer<Int16>) {
-    if isStale.exchange(false, ordering: .acquiring) { ring.empty() }
+    let isNew = isStale.exchange(false, ordering: .acquiring)
+    if isNew { ring.empty() }
+    #if DEBUG || METER
+      let waiting = ring.filled
+    #endif
     let filled = ring.read(into: samples) * 2
     let isFull = filled >= samples.count
     if isFull {
@@ -38,6 +46,10 @@ public final class Speaker: Sendable {
     } else {
       samples[filled...].update(repeating: 0)
     }
-    if isHeard.exchange(isFull, ordering: .relaxed), !isFull { dry.add(1, ordering: .relaxed) }
+    let wasHeard = isHeard.exchange(isFull, ordering: .relaxed)
+    if wasHeard, !isFull { dry.add(1, ordering: .relaxed) }
+    #if DEBUG || METER
+      if wasHeard, !isNew { meter?.heard(from: waiting, to: ring.filled, isDry: !isFull) }
+    #endif
   }
 }

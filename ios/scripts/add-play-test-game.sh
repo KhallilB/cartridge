@@ -1,8 +1,12 @@
 #!/bin/bash
-# Run by Xcode. Puts the made-up game in debug builds of the app, and nothing in release builds.
+# Run by Xcode. Puts the made-up game in debug and measuring builds of the app, and nothing in release builds.
 set -euo pipefail
 
-[ "$CONFIGURATION" = Debug ] || exit 0
+out="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/play-test"
+if [ "$CONFIGURATION" != Debug ] && [[ " ${SWIFT_ACTIVE_COMPILATION_CONDITIONS:-} " != *" METER "* ]]; then
+  rm -f "$out"
+  exit 0
+fi
 root=$(cd "$(dirname "$0")/../.." && pwd)
 made=$(mktemp -d)
 trap 'rm -rf "$made"' EXIT
@@ -13,4 +17,4 @@ mkdir -p dist
 env -i HOME="$HOME" PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   ${LIBCLANG_PATH:+LIBCLANG_PATH="$LIBCLANG_PATH"} \
   cargo run -q -p cartridge --example moment_probe --features made-up-games -- games "$made"
-cp "$made/play-test" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/play-test"
+cp "$made/play-test" "$out"

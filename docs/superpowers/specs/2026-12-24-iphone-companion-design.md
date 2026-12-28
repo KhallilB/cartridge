@@ -387,6 +387,8 @@ Measured on a real iPhone in a release build. The simulator proves behaviour, no
 | Carry, press to the game running on the other device | Under 1.5 seconds |
 | Reconnecting after unlocking the phone | Under 1 second |
 
+A measuring build counts these while the game plays, upright and sideways apart, and writes them as one line. A frame is 1/60 second. While iOS gives 60 or 120 Hz the game runs at exactly 60, so each picture is due for one or two refreshes: staying longer is a repeat, and a frame that never shows is a skip. At any other rate the game runs at 59.73 and has to repeat, so nothing is counted. An ordinary release has no meter.
+
 ## When things go wrong
 
 | What | What you get |

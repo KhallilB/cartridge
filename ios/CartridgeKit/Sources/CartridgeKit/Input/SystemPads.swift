@@ -46,7 +46,13 @@
       // Otherwise iOS takes a long press of these for itself.
       for element in [gamepad.buttonMenu, gamepad.buttonOptions] { element?.preferredSystemGestureState = .disabled }
       gamepad.valueChangedHandler = { [weak self] _, _ in
-        MainActor.assumeIsolated { self?.report(.changed(id, Self.state(of: gamepad))) }
+        let tell = { MainActor.assumeIsolated { self?.report(.changed(id, Self.state(of: gamepad))) } }
+        #if DEBUG || METER
+          let age = gamepad.controller?.input.lastEventLatency
+          let time = Meter.time(ofEventAged: age, at: ProcessInfo.processInfo.systemUptime)
+          if let meter = Meter.shared { return meter.timing(time) { tell() } }
+        #endif
+        tell()
       }
       let marks = buttons.compactMap { button, input in input.sfSymbolsName.map { (button, $0) } }
       let names = buttons.compactMap { button, input in input.localizedName.map { (button, $0) } }

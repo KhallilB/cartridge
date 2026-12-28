@@ -24,7 +24,7 @@
 		A00000000000000000000025 = {isa = PBXSourcesBuildPhase; files = (); };
 		A00000000000000000000026 = {isa = PBXFrameworksBuildPhase; files = (A0000000000000000000002A, ); };
 		A00000000000000000000027 = {isa = PBXResourcesBuildPhase; files = (); };
-		A00000000000000000000028 = {isa = PBXShellScriptBuildPhase; files = (); inputPaths = ("$(SRCROOT)/scripts/add-play-test-game.sh", "$(SRCROOT)/../fixtures/play_test/mod.rs", "$(SRCROOT)/../fixtures/homebrew/mod.rs", "$(SRCROOT)/../src-tauri/examples/moment_probe.rs", ); name = "Add the made-up game to debug builds"; outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/play-test", ); shellPath = /bin/bash; shellScript = "exec \"$SRCROOT/scripts/add-play-test-game.sh\"\n"; };
+		A00000000000000000000028 = {isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; files = (); inputPaths = ("$(SRCROOT)/scripts/add-play-test-game.sh", "$(SRCROOT)/../fixtures/play_test/mod.rs", "$(SRCROOT)/../fixtures/homebrew/mod.rs", "$(SRCROOT)/../src-tauri/examples/moment_probe.rs", ); name = "Add the made-up game to debug builds"; outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/play-test", ); shellPath = /bin/bash; shellScript = "exec \"$SRCROOT/scripts/add-play-test-game.sh\"\n"; };
 		A00000000000000000000029 = {isa = XCSwiftPackageProductDependency; productName = CartridgeKit; };
 		A0000000000000000000002A = {isa = PBXBuildFile; productRef = A00000000000000000000029; };
 

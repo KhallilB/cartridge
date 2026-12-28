@@ -52,6 +52,10 @@ final class TouchPadView: UIView {
   // MARK: Fingers
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    timing(event) { began(touches) }
+  }
+
+  private func began(_ touches: Set<UITouch>) {
     if isAttached, !player.cartridge.touch() { return }
     if cartridgeTouch == nil, let touch = touches.first(where: { cartridge.contains($0.location(in: self)) }) {
       cartridgeTouch = touch
@@ -73,10 +77,20 @@ final class TouchPadView: UIView {
     send()
   }
 
+  /// For the meter, which times a press from here.
+  private func timing(_ event: UIEvent?, _ act: () -> Void) {
+    #if DEBUG || METER
+      if let meter = Meter.shared { return meter.timing(event?.timestamp, act) }
+    #endif
+    act()
+  }
+
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-    if let touch = cartridgeTouch, touches.contains(touch) { player.cartridge.pull(to: touch.location(in: self).y) }
-    for touch in touches { tracker?.moved(touch.hash, to: touch.location(in: self)) }
-    send()
+    timing(event) {
+      if let touch = cartridgeTouch, touches.contains(touch) { player.cartridge.pull(to: touch.location(in: self).y) }
+      for touch in touches { tracker?.moved(touch.hash, to: touch.location(in: self)) }
+      send()
+    }
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {

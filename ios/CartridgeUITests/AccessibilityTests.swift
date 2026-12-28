@@ -236,8 +236,10 @@ extension PlayTests {
     XCTAssert(text("Your save was damaged").waitForExistence(timeout: 60))
     try look("message")
     app.buttons["Pause"].tap()
-    XCTAssert(app.buttons["Controls"].waitForExistence(timeout: 60))
+    XCTAssert(app.buttons["Play on"].waitForExistence(timeout: 60))
     try look("paused with message")
+    app.buttons["OK"].tap()
+    XCTAssert(app.buttons["Controls"].waitForExistence(timeout: 60))
     app.terminate()
     try FileManager.default.removeItem(at: folder)
   }

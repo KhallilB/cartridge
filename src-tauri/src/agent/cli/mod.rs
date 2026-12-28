@@ -16,9 +16,6 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::config::AgentError;
 use crate::mcp::outside_agents::AgentPlaces;
 
-/// What each agent must call Cartridge's MCP server. The person may have a `cartridge` of their own.
-pub const SERVER_NAME: &str = "cartridge_chat";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CliKind {

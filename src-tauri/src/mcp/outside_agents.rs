@@ -92,7 +92,7 @@ impl AgentPlaces {
         })
     }
 
-    /// Looks for the file only; running an outside program needs its own decision (ADR-0001).
+    /// Looks for the file only; only `agent/cli/` may start one (ADR-0022).
     pub(crate) fn find_program(&self, name: &str) -> Option<PathBuf> {
         let names = file_names(name, cfg!(windows));
         let mut files = self

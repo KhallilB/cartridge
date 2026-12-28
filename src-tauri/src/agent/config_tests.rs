@@ -5,8 +5,8 @@ use serde_json::{json, Value};
 
 use crate::agent::cli::CliKind;
 use crate::agent::config::{
-    redact_secrets, AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, ProviderKind,
-    SavedAgent, SecretStore,
+    redact_secrets, AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus,
+    ProviderKind, SavedAgent, SecretStore,
 };
 use crate::runtime::events::StudioEventKind;
 
@@ -164,6 +164,11 @@ fn a_cli_choice_survives_a_restart_and_holds_no_secret() {
         let restarted = AgentConfigStore::new(&dir, secrets.clone());
         // No key goes along, so nothing can pass one on to the program.
         assert_eq!(restarted.load_active(), Ok((choice, None)));
+        // Today's screens know only API setups. The key stays, for switching back.
+        assert_eq!(restarted.status(), Ok(AgentStatus::default()));
+        let account = ProviderKind::Anthropic.keychain_account(None);
+        let key = secrets.get_secret(&account).expect("keychain");
+        assert_eq!(key.as_deref(), Some("made-up-key"));
         let written = std::fs::read(store.config_path()).expect("read");
         let written: Value = serde_json::from_slice(&written).expect("JSON");
         assert_eq!(written, file);

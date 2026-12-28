@@ -145,13 +145,13 @@ pub async fn run(launch: Launch, limit: Duration) -> Result<Answer, AgentError> 
     agent.input = None;
     let mut text = Vec::new();
     let mut output = agent.output.take(MAX_LINE as u64);
-    let finished = async {
-        let read = output.read_to_end(&mut text).await;
-        while !agent.tree.has_exited() {
+    let ended = async {
+        // A child left behind would hold the output open.
+        while !agent.tree.has_exited() || agent.tree.kill() {
             sleep(POLL).await;
         }
-        read
     };
+    let finished = async { tokio::join!(output.read_to_end(&mut text), ended).0 };
     let read = timeout(limit, finished).await;
     let status = agent.tree.finish();
     if !matches!(read, Ok(Ok(length)) if length < MAX_LINE) {

@@ -147,7 +147,7 @@ pub async fn run(launch: Launch, limit: Duration) -> Result<Answer, AgentError> 
     let mut output = agent.output.take(MAX_LINE as u64);
     let ended = async {
         // A child left behind would hold the output open.
-        while !agent.tree.has_exited() || agent.tree.kill() {
+        while !agent.tree.has_exited() || agent.tree.kill() || agent.tree.kill() {
             sleep(POLL).await;
         }
     };

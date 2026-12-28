@@ -2055,8 +2055,7 @@ impl ChatStudio {
     /// The next tool activity shown in the chat.
     async fn next_tool_event(&mut self) -> StudioEvent {
         loop {
-            let next = tokio::time::timeout(Duration::from_secs(5), self.events.recv());
-            let event = next.await.expect("tool event").expect("open bus");
+            let event = within(self.events.recv()).await.expect("open bus");
             if event.kind == StudioEventKind::AgentToolCall {
                 return event;
             }
@@ -2074,6 +2073,14 @@ impl ChatStudio {
         }
         count
     }
+}
+
+/// Fails a test that would hang, and leaves room for a slow machine.
+async fn within<T>(wait: impl std::future::Future<Output = T>) -> T {
+    let deadline = Duration::from_secs(20);
+    tokio::time::timeout(deadline, wait)
+        .await
+        .expect("took too long")
 }
 
 fn tool_call(tool: &str, arguments: Value) -> Value {
@@ -2337,31 +2344,79 @@ async fn stop_drops_a_suggestion_that_waits_to_be_saved() {
 }
 
 #[tokio::test]
+async fn a_new_message_cancels_the_calls_of_the_one_before() {
+    let mut studio = ChatStudio::open("chat-replaced").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    let _first = chat.answer("turn-1");
+    let call = studio.start_call(&key, "slow_tool", json!({}));
+    within(studio.slow_began.recv())
+        .await
+        .expect("slow call began");
+
+    let _second = chat.answer("turn-2");
+    let (_, answer) = within(call).await.expect("join call");
+    assert_eq!(answer["error"]["data"]["code"], "CANCELLED", "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_waits_for_a_suggestion_that_is_being_saved() {
     let mut studio = ChatStudio::open("chat-saving").await;
     let chat = studio.open_chat();
     let key = key_in(chat.manifest_path());
-    let message = chat.answer("turn-1");
+    let (stop, told_to_stop) = sync_mpsc::channel::<()>();
+    let (answering, is_answering) = oneshot::channel();
+    let (stopped, has_stopped) = sync_mpsc::channel();
+    let person = std::thread::spawn(move || {
+        let message = chat.answer("turn-1");
+        answering.send(()).expect("answering");
+        told_to_stop.recv().expect("told to stop");
+        drop(message);
+        stopped.send(()).expect("stopped");
+    });
+    within(is_answering).await.expect("answering");
     studio.hold_next_save.store(true, Ordering::SeqCst);
     let call = studio.start_call(&key, "save_tool", json!({"project_id": "p1"}));
-    studio.save_held.recv().await.expect("save held");
+    within(studio.save_held.recv()).await.expect("save held");
 
-    let finish = studio.finish_save.clone();
-    let person = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        finish.send(()).expect("finish the save");
-    });
-    drop(message);
+    stop.send(()).expect("stop");
+    let (_, answer) = within(call).await.expect("join call");
+    let early = has_stopped.recv_timeout(Duration::from_millis(500));
+    studio.finish_save.send(()).expect("finish the save");
+    assert_eq!(answer["error"]["data"]["code"], "CANCELLED", "{answer}");
+    assert!(early.is_err(), "Stop returned while the save was running");
+
+    let deadline = Duration::from_secs(20);
+    has_stopped.recv_timeout(deadline).expect("Stop returns");
     let shown = studio.events_so_far();
     assert!(shown
         .iter()
         .any(|e| e.kind == StudioEventKind::CheckpointPinned));
     person.join().expect("join");
-    call.await.expect("join call");
-    assert!(
-        studio.events_so_far().is_empty(),
-        "nothing appears after Stop"
-    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chats_calls_do_not_wait_for_its_running_save() {
+    let mut studio = ChatStudio::open("chat-no-stall").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    let _message = chat.answer("turn-1");
+    studio.hold_next_save.store(true, Ordering::SeqCst);
+    studio.start_call(&key, "save_tool", json!({"project_id": "p1"}));
+    within(studio.save_held.recv()).await.expect("save held");
+
+    // A thread keeps this deadline, because a stall would stop the runtime's own timers.
+    let (began, has_begun) = sync_mpsc::channel();
+    let finish = studio.finish_save.clone();
+    let watch = std::thread::spawn(move || {
+        let in_time = has_begun.recv_timeout(Duration::from_secs(20)).is_ok();
+        finish.send(()).expect("finish the save");
+        in_time
+    });
+    studio.start_call(&key, "slow_tool", json!({}));
+    studio.slow_began.recv().await.expect("slow call began");
+    let _ = began.send(());
+    assert!(watch.join().expect("join"), "the call waited for the save");
 }
 
 #[tokio::test]

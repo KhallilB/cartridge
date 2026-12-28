@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -259,28 +259,24 @@ type WriteOp = Box<dyn FnOnce(&mut ProjectStore, &EventBus) + Send>;
 #[derive(Clone, Default)]
 pub struct WriteGate {
     closed: CancellationToken,
-    running: Arc<Mutex<()>>,
+    running: Arc<RwLock<()>>,
 }
 
 impl WriteGate {
-    /// Waits for the caller's running job, which may be saving already.
+    /// Waits for whoever is inside, such as a job that is saving.
     pub fn close(&self) {
         self.closed.cancel();
-        drop(self.hold());
+        drop(self.running.write());
     }
 
-    /// `None` once closed. `close` waits while the guard lives.
-    pub(crate) fn enter(&self) -> Option<MutexGuard<'_, ()>> {
-        let held = self.hold();
-        (!self.closed.is_cancelled()).then_some(held)
+    /// `None` once closed. `close` waits while the guard lives, and only `close` can lock this out.
+    pub(crate) fn enter(&self) -> Option<RwLockReadGuard<'_, ()>> {
+        let inside = self.running.try_read().ok()?;
+        (!self.closed.is_cancelled()).then_some(inside)
     }
 
     pub(crate) async fn closed(&self) {
         self.closed.cancelled().await;
-    }
-
-    fn hold(&self) -> MutexGuard<'_, ()> {
-        self.running.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 

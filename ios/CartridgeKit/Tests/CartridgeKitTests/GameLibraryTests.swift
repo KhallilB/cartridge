@@ -99,6 +99,21 @@ import Testing
     #expect(folder.names == namesBefore)
   }
 
+  @Test func stagingWithoutSelectingPreservesCurrentUntilSelected() throws {
+    let firstSource = try writeSource(Data(homebrew), name: "first.gba")
+    let secondSource = try writeSource(Data(tone), name: "second.gba")
+    defer {
+      try? FileManager.default.removeItem(at: firstSource.deletingLastPathComponent())
+      try? FileManager.default.removeItem(at: secondSource.deletingLastPathComponent())
+    }
+
+    let first = try library.importGame(from: firstSource)
+    let second = try library.importGame(from: secondSource, select: false)
+    #expect(library.current() == first)
+    try library.select(second)
+    #expect(library.current() == second)
+  }
+
   @Test func invalidOrMissingCurrentFailsClosed() throws {
     try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
     let current = folder.url.appending(path: "current")

@@ -35,8 +35,8 @@ public struct GameLibrary: Sendable {
     return Entry(id: id, gameURL: gameURL, saveFolder: entryFolder)
   }
 
-  /// Validates a game before writing anything, then stores it and switches `current()`.
-  public func importGame(from url: URL) throws -> Entry {
+  /// Validates a game before writing anything, then stores it and optionally switches `current()`.
+  public func importGame(from url: URL, select shouldSelect: Bool = true) throws -> Entry {
     let data = try Self.readGame(from: url)
     do {
       _ = try GameCore(game: data)
@@ -51,8 +51,15 @@ public struct GameLibrary: Sendable {
     try Self.makeExcludedFolder(entryFolder)
     let gameURL = entryFolder.appending(path: "game")
     try Self.writeAtomically(data, to: gameURL, in: entryFolder)
-    try Self.writeAtomically(Data(id.utf8), to: folder.appending(path: "current"), in: folder)
-    return Entry(id: id, gameURL: gameURL, saveFolder: entryFolder)
+    let entry = Entry(id: id, gameURL: gameURL, saveFolder: entryFolder)
+    if shouldSelect { try select(entry) }
+    return entry
+  }
+
+  /// Marks an already-imported game as `current()`.
+  public func select(_ entry: Entry) throws {
+    try Self.makeExcludedFolder(folder)
+    try Self.writeAtomically(Data(entry.id.utf8), to: folder.appending(path: "current"), in: folder)
   }
 
   private static func readGame(from url: URL) throws -> Data {

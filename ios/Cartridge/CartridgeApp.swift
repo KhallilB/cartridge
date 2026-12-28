@@ -147,26 +147,35 @@ import SwiftUI
     isPickingGame = true
   }
 
-  /// Imports a chosen game off the main thread, then switches only after it succeeds.
+  /// Imports a chosen game off the main thread, then switches only after the running game saves.
   func pick(url: URL) async {
+    guard !isOpening else { return }
+    isOpening = true
+    defer { isOpening = false }
     let accessed = url.startAccessingSecurityScopedResource()
     defer { if accessed { url.stopAccessingSecurityScopedResource() } }
     let library = library
+    let entry: GameLibrary.Entry
     do {
-      _ = try await Task.detached(priority: .userInitiated) { try library.importGame(from: url) }.value
+      entry = try await Task.detached(priority: .userInitiated) {
+        try library.importGame(from: url, select: false)
+      }.value
     } catch {
       importError = Self.importWords(for: error)
       return
     }
-    guard !isOpening else { return }
     if let session, !session.leaveForeground() {
       importError = "Your current game couldn't be saved, so it stayed open."
       return
     }
+    do {
+      try library.select(entry)
+    } catch {
+      importError = Self.importWords(for: error)
+      return
+    }
     (isAsking, startsAgain, undismissed, wasSaveWhole) = (false, false, [], true)
     sound?.play(false)
-    isOpening = true
-    defer { isOpening = false }
     if picture == nil { state = .opening }
     do {
       let picture = if let picture { picture } else { try await GamePicture.make() }
@@ -254,7 +263,7 @@ import SwiftUI
     switch error as? GameLibraryError {
     case .empty: return "That file is empty."
     case .tooLarge: return "That game is larger than 32 MB."
-    case .notAGame: return "That file isn't a Game Boy Advance game."
+    case .notAGame: return "That file isn't a game Cartridge can play."
     case .missing: return "That game couldn't be found."
     case .unreadable: return "That game couldn't be read."
     case .noMemory: return "This iPhone didn't have enough memory to open that game."

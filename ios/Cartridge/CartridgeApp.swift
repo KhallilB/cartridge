@@ -39,6 +39,9 @@ import SwiftUI
   let cartridge: CartridgeControl
   /// How this player wants the keys, haptics and a controller's buttons.
   let controls = ControlsKeeper(folder: testFolder ?? .applicationSupportDirectory)
+  let library = GameLibrary(folder: (testFolder ?? .applicationSupportDirectory).appending(path: "Games"))
+  var isPickingGame = false
+  var importError: String?
   let haptics: Haptics
   let menu: ControlsMenu
   /// The cartridge is back in, and the player is asked whether to start again.
@@ -128,7 +131,7 @@ import SwiftUI
     #if DEBUG || METER
       if let answer = await momentAnswer() { return state = .failed(answer) }
     #endif
-    guard Self.game != nil else { return state = .noGames }
+    guard currentGame() != nil else { return state = .noGames }
     state = .opening
     do {
       let picture = if let picture { picture } else { try await GamePicture.make() }
@@ -136,6 +139,44 @@ import SwiftUI
       try openSession(on: picture)
     } catch {
       state = .failed(Self.words(for: error))
+    }
+  }
+
+  func switchToGamePicker() {
+    menu.close()
+    isPickingGame = true
+  }
+
+  /// Imports a chosen game off the main thread, then switches only after it succeeds.
+  func pick(url: URL) async {
+    let accessed = url.startAccessingSecurityScopedResource()
+    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+    let library = library
+    do {
+      _ = try await Task.detached(priority: .userInitiated) { try library.importGame(from: url) }.value
+    } catch {
+      importError = Self.importWords(for: error)
+      return
+    }
+    guard !isOpening else { return }
+    if let session, !session.leaveForeground() {
+      importError = "Your current game couldn't be saved, so it stayed open."
+      return
+    }
+    (isAsking, startsAgain, undismissed, wasSaveWhole) = (false, false, [], true)
+    sound?.play(false)
+    isOpening = true
+    defer { isOpening = false }
+    if picture == nil { state = .opening }
+    do {
+      let picture = if let picture { picture } else { try await GamePicture.make() }
+      self.picture = picture
+      try openSession(on: picture)
+    } catch {
+      picture?.show(nil)
+      sound = nil
+      state = .failed(Self.words(for: error))
+      follow()
     }
   }
 
@@ -160,10 +201,17 @@ import SwiftUI
 
   private static let game = Bundle.main.url(forResource: "play-test", withExtension: nil)
 
+  private func currentGame() -> (url: URL, folder: URL)? {
+    if let entry = library.current() { return (entry.gameURL, entry.saveFolder) }
+    return Self.game.map { ($0, Self.folder) }
+  }
+
   private func openSession(on picture: GamePicture) throws {
-    guard let place = Self.game, let game = try? Data(contentsOf: place) else { throw GameCoreError.notAGame }
+    guard let current = currentGame(), let game = try? Data(contentsOf: current.url) else {
+      throw GameCoreError.notAGame
+    }
     let session = try GameSession(
-      game: game, files: SaveFiles(folder: Self.folder), startsAgain: startsAgain, undismissed: undismissed,
+      game: game, files: SaveFiles(folder: current.folder), startsAgain: startsAgain, undismissed: undismissed,
       wasSaveWhole: wasSaveWhole)
     session.onInput = { [haptics] in haptics.hold($0.fingers) }
     #if DEBUG
@@ -197,6 +245,21 @@ import SwiftUI
     // Only reading and rescuing the save throw these.
     let isSave = error is SaveFiles.Failure || error is CocoaError || error is POSIXError
     return isSave ? "Your save can't be read right now. The game won't start without it." : "The game couldn't start."
+  }
+
+  private static func importWords(for error: any Error) -> String {
+    let isFull =
+      (error as? SaveFiles.Failure) == .system(ENOSPC) || (error as? CocoaError)?.code == .fileWriteOutOfSpace
+    if isFull { return "This iPhone is full. Free some space, then try again." }
+    switch error as? GameLibraryError {
+    case .empty: return "That file is empty."
+    case .tooLarge: return "That game is larger than 32 MB."
+    case .notAGame: return "That file isn't a Game Boy Advance game."
+    case .missing: return "That game couldn't be found."
+    case .unreadable: return "That game couldn't be read."
+    case .noMemory: return "This iPhone didn't have enough memory to open that game."
+    case nil: return "That game couldn't be opened."
+    }
   }
 
   /// Asks whether to start again. The game waits for the answer.

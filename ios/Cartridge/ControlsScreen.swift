@@ -32,6 +32,7 @@ struct ControlsScreen: View {
   let isAttached: Bool
   /// The screen's unsafe edges, when this covers all of it.
   let margins: EdgeInsets
+  let onOpenGame: () -> Void
   @Environment(\.dynamicTypeSize) private var textSize
   @State private var hasMore = false
   @AccessibilityFocusState private var isAtTitle: Bool
@@ -53,6 +54,7 @@ struct ControlsScreen: View {
         ScrollView {
           VStack(alignment: .leading, spacing: 8) {
             if textSize.isAccessibilitySize { messages.padding(.horizontal, 6) }
+            Button("Open a game", action: onOpenGame).slab().padding(.horizontal, 6)
             ForEach(menu.rows.dropFirst(), id: \.self) { row($0) }
             if menu.controller == nil { Text("Connect a controller to change its buttons.").font(.footnote) }
           }

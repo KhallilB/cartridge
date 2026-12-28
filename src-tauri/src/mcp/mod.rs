@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::mcp::chat_key::{ChatKey, ChatKeys};
+use crate::mcp::chat_key::{clear_old_files, ChatKey, ChatKeys};
 use crate::mcp::gateway::McpGateway;
 use crate::mcp::manifest::{generate_session_token, ManifestGuard, SessionManifest};
 use crate::runtime::events::EventBus;
@@ -143,6 +143,7 @@ pub async fn start_mcp_server(
     events: EventBus,
     capabilities: Arc<RwLock<BTreeSet<String>>>,
 ) -> Result<McpServerHandle, McpError> {
+    clear_old_files(&config.manifest_dir);
     let (listener, addr) = http::bind_loopback().await?;
     let token = generate_session_token()?;
     let manifest_data = SessionManifest::new(addr.port(), token.clone());

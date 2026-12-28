@@ -2293,6 +2293,33 @@ async fn a_chat_key_stops_when_the_chat_ends() {
 }
 
 #[tokio::test]
+async fn starting_clears_key_files_left_by_a_crash() {
+    let (rt, registry) = build_test_runtime("chat-old-files");
+    let day = Duration::from_secs(24 * 60 * 60);
+    let file = |name: &str, age: Duration| {
+        let path = rt.dir.0.join(name);
+        let file = fs::File::create(&path).expect("create");
+        let modified = std::time::SystemTime::now() - age;
+        file.set_modified(modified).expect("set age");
+        path
+    };
+    let crashed = file("mcp-chat-aa.json", day * 8);
+    // Another running Cartridge may still use this one.
+    let recent = file("mcp-chat-bb.json", day * 6);
+    let unrelated = [
+        file("mcp-chat-aa.txt", day * 8),
+        file("notes.json", day * 8),
+    ];
+
+    let config = McpConfig::new(rt.dir.0.clone());
+    let _server = start_mcp_server(config, Arc::new(registry), rt.writer, rt.events, rt.caps)
+        .await
+        .expect("start mcp server");
+    assert!(!crashed.exists(), "a dead key's file must go");
+    assert!(recent.exists() && unrelated.iter().all(|path| path.exists()));
+}
+
+#[tokio::test]
 async fn stop_cancels_only_that_chats_calls() {
     let mut studio = ChatStudio::open("chat-stop").await;
     let (chat, other) = (studio.open_chat(), studio.open_chat());

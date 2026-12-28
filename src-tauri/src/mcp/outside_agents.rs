@@ -93,7 +93,7 @@ impl AgentPlaces {
     }
 
     /// Looks for the file only; running an outside program needs its own decision (ADR-0001).
-    fn find_program(&self, name: &str) -> Option<PathBuf> {
+    pub(crate) fn find_program(&self, name: &str) -> Option<PathBuf> {
         let names = file_names(name, cfg!(windows));
         let mut files = self
             .bin_dirs

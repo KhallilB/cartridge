@@ -8,7 +8,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 use tokio::time::{sleep, timeout};
 
-use super::process::{AgentProcess, Launch};
+use super::process::{run, AgentProcess, Launch};
 use crate::agent::config::AgentError;
 
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -346,4 +346,31 @@ async fn starts_only_a_full_path_to_a_real_program() {
         let error = AgentProcess::start(launch).await.err().expect("refused");
         assert_eq!(error.code(), "INVALID_PARAMS");
     }
+}
+
+#[tokio::test]
+async fn a_single_command_returns_what_it_printed_and_whether_it_worked() {
+    let script = Script::new();
+    for (code, success) in [(0, true), (3, false)] {
+        let steps = json!(["closed", { "write": ["signed in\nas someone"] }, { "exit": code }]);
+
+        let answer = run(script.launch(&steps), DEADLINE).await.expect("answer");
+
+        assert_eq!(answer.text, "signed in\nas someone");
+        assert_eq!(answer.success, success);
+    }
+}
+
+#[tokio::test]
+async fn a_single_command_that_never_finishes_is_ended() {
+    let lifeline = Lifeline::new().await;
+    let script = Script::new();
+    let launch = script.launch(&lifeline.stubborn());
+    let running = tokio::spawn(run(launch, Duration::from_secs(3)));
+    let program = lifeline.connected().await;
+
+    let error = running.await.expect("join").err().expect("no answer");
+
+    assert_eq!(error.code(), "AGENT_STOPPED");
+    assert_ends(program).await;
 }

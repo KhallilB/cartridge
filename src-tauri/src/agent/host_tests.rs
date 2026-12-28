@@ -12,6 +12,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
+use crate::agent::cli::CliKind;
 use crate::agent::config::{
     AgentConfigStore, AgentConfigureInput, AgentError, ProviderKind, SecretStore,
 };
@@ -575,3 +576,51 @@ async fn includes_project_id_in_provider_context_and_blocks_control_tools_before
 }
 
 use futures_util::StreamExt;
+
+#[tokio::test]
+async fn an_agent_program_that_cannot_be_limited_never_answers() {
+    let (dir, host, _writer, events) = setup_host("not-limited").await;
+    for cli in [CliKind::ClaudeCode, CliKind::Codex, CliKind::Agy] {
+        host.choose_cli(cli, None).expect("choose");
+        let mut rx = events.subscribe();
+
+        let sent = host.send_message(AgentSendInput {
+            project_id: "proj-1".into(),
+            prompt: "hello".into(),
+        });
+
+        let error = sent.await.expect_err("refused");
+        assert_eq!(error, AgentError::NotLimited(cli));
+        let shown = [rx.try_recv(), rx.try_recv()].map(|e| e.expect("event"));
+        assert_eq!(shown[0].kind, StudioEventKind::AgentPrompt);
+        assert_eq!(shown[1].kind, StudioEventKind::AgentError);
+        assert_eq!(shown[1].payload["code"], "AGENT_NOT_LIMITED");
+        assert_eq!(shown[1].payload["turn_id"], shown[0].payload["turn_id"]);
+        host.new_chat("proj-1");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn choosing_another_agent_or_model_starts_a_new_chat() {
+    let (dir, host, _writer, events) = setup_host("choice").await;
+    let chat_is_with = |model: Option<&str>| {
+        host.choose_cli(CliKind::Codex, model.map(str::to_owned))
+            .expect("choose");
+    };
+    chat_is_with(None);
+    let _ = host
+        .send_message(AgentSendInput {
+            project_id: "proj-1".into(),
+            prompt: "hello".into(),
+        })
+        .await;
+    let mut rx = events.subscribe();
+
+    chat_is_with(None);
+    assert!(rx.try_recv().is_err(), "the same choice keeps the chat");
+    chat_is_with(Some("made-up-model"));
+    let cleared = rx.try_recv().expect("event");
+    assert_eq!(cleared.kind, StudioEventKind::AgentChatCleared);
+    let _ = std::fs::remove_dir_all(&dir);
+}

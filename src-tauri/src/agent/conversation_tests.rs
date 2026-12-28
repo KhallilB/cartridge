@@ -9,7 +9,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use crate::agent::config::{
-    AgentConfig, AgentConfigureInput, AgentError, ProviderKind, SecretStore,
+    AgentConfig, AgentConfigureInput, AgentError, ProviderKind, SavedAgent, SecretStore,
 };
 use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::guidance::GUIDANCE;
@@ -343,16 +343,16 @@ async fn the_prompt_is_published_before_the_reply() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn config() -> AgentConfig {
-    AgentConfig {
+fn using(model: &str) -> SavedAgent {
+    SavedAgent::Api(AgentConfig {
         provider: LOCAL,
-        model: "m".into(),
+        model: model.into(),
         base_url: None,
-    }
+    })
 }
 
 fn start(chat: &Conversation, turn: u64) -> (ActiveTurn<'_>, Vec<ChatMessage>) {
-    chat.begin(chat.ticket(), turn, "p", &config())
+    chat.begin(chat.ticket(), turn, "p", &using("m"))
         .expect("begin")
 }
 
@@ -419,10 +419,7 @@ fn history_is_never_replayed_to_other_provider_settings() {
     let chat = Conversation::default();
     let (turn, _) = start(&chat, 1);
     turn.finish(user("one")).expect("finish");
-    let other = AgentConfig {
-        model: "other".into(),
-        ..config()
-    };
+    let other = using("other");
     let (_turn, replay) = chat.begin(chat.ticket(), 2, "p", &other).expect("begin");
     assert!(replay.is_empty());
 }

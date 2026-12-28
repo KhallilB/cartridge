@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::agent::cli::CliKind;
 use crate::runtime::registry::ErrorPayload;
 
 pub const AGENT_CONFIG_FILENAME: &str = "agent-config.json";
@@ -83,6 +84,9 @@ pub enum AgentError {
     Rejected(String),
     /// The agent program ended, or had to be ended. Its chat is over.
     Stopped(String),
+    SignedOut,
+    /// Cartridge could not confirm that this agent program is kept to Cartridge's tools.
+    NotLimited(CliKind),
     Keychain(String),
     Internal(String),
 }
@@ -95,6 +99,8 @@ impl AgentError {
             Self::Cancelled => "TURN_CANCELLED",
             Self::Provider(_) | Self::Rejected(_) => "PROVIDER_ERROR",
             Self::Stopped(_) => "AGENT_STOPPED",
+            Self::SignedOut => "AGENT_SIGNED_OUT",
+            Self::NotLimited(_) => "AGENT_NOT_LIMITED",
             Self::Keychain(_) => "KEYCHAIN_ERROR",
             Self::Internal(_) => "INTERNAL",
         }
@@ -113,6 +119,12 @@ impl fmt::Display for AgentError {
             Self::InvalidParams(m) | Self::Stopped(m) => f.write_str(m),
             Self::NotConfigured => f.write_str("agent provider is not configured"),
             Self::Cancelled => f.write_str("agent turn cancelled"),
+            Self::SignedOut => f.write_str("Your agent is signed out. Sign in again."),
+            Self::NotLimited(cli) => write!(
+                f,
+                "Cartridge can't limit this version of {} to its own tools.",
+                cli.name()
+            ),
             Self::Provider(m) | Self::Rejected(m) => write!(f, "provider error: {m}"),
             Self::Keychain(m) => write!(f, "keychain error: {m}"),
             Self::Internal(m) => write!(f, "internal error: {m}"),
@@ -175,6 +187,19 @@ impl AgentConfig {
             .or_else(|| self.provider.default_base_url())
             .ok_or_else(|| AgentError::InvalidParams("base_url is required for provider".into()))
     }
+}
+
+/// What `agent-config.json` holds. A file from before agent programs is an `Api` choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SavedAgent {
+    Cli {
+        cli: CliKind,
+        /// `None` means the agent's own default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    Api(AgentConfig),
 }
 
 #[derive(Clone, Deserialize)]
@@ -252,8 +277,12 @@ impl AgentConfigStore {
                 existing
             }
         };
-        write_json_atomic(&self.config_path, &cfg)?;
+        self.save(&SavedAgent::Api(cfg.clone()))?;
         Ok(status_from(cfg, has_key))
+    }
+
+    pub fn save(&self, agent: &SavedAgent) -> Result<(), AgentError> {
+        write_json_atomic(&self.config_path, agent)
     }
 
     /// Reads settings without saving them; a missing key falls back to the endpoint's saved one.
@@ -275,7 +304,8 @@ impl AgentConfigStore {
     }
 
     pub fn status(&self) -> Result<AgentStatus, AgentError> {
-        let Some(cfg) = self.read_config()? else {
+        // Nothing on screen knows agent programs yet, so one reads as not set up.
+        let Some(SavedAgent::Api(cfg)) = self.saved()? else {
             return Ok(AgentStatus::default());
         };
         let has_key = self
@@ -285,8 +315,12 @@ impl AgentConfigStore {
         Ok(status_from(cfg, has_key))
     }
 
-    pub fn load_active(&self) -> Result<(AgentConfig, Option<SecretString>), AgentError> {
-        let cfg = self.read_config()?.ok_or(AgentError::NotConfigured)?;
+    /// The saved choice, with its key if it uses one.
+    pub fn load_active(&self) -> Result<(SavedAgent, Option<SecretString>), AgentError> {
+        let agent = self.saved()?.ok_or(AgentError::NotConfigured)?;
+        let SavedAgent::Api(cfg) = &agent else {
+            return Ok((agent, None));
+        };
         let secret = self
             .secrets
             .get_secret(&cfg.provider.keychain_account(cfg.base_url.as_deref()))?
@@ -294,10 +328,10 @@ impl AgentConfigStore {
         if cfg.provider.requires_api_key() && secret.is_none() {
             return Err(AgentError::NotConfigured);
         }
-        Ok((cfg, secret))
+        Ok((agent, secret))
     }
 
-    fn read_config(&self) -> Result<Option<AgentConfig>, AgentError> {
+    pub fn saved(&self) -> Result<Option<SavedAgent>, AgentError> {
         match fs::read(&self.config_path) {
             Ok(b) => serde_json::from_slice(&b)
                 .map(Some)

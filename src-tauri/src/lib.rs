@@ -107,7 +107,8 @@ pub fn run() {
                 writer.clone(),
                 events.clone(),
             );
-            let agent_host = Arc::new(agent::host::AgentHost::new(
+            let handle = app.handle().clone();
+            let agent_host = agent::host::AgentHost::new(
                 agent::config::AgentConfigStore::new(
                     &data_dir,
                     Arc::new(agent::config::OsKeychainSecretStore),
@@ -116,7 +117,13 @@ pub fn run() {
                 writer.clone(),
                 events.clone(),
                 runtime_state.capabilities_handle(),
-            )?);
+            )?
+            .with_programs(move |project_id, agent| {
+                let server = handle.state::<mcp::McpServerHandle>();
+                let helper = mcp::connection::current_connection(&server).shim_path;
+                let key = server.open_chat_key(project_id, agent)?;
+                Ok((key, helper.unwrap_or_default().into()))
+            });
             let mcp_handle = tauri::async_runtime::block_on(mcp::start_mcp_server(
                 mcp::McpConfig::new(data_dir),
                 Arc::clone(runtime_state.registry()),
@@ -124,7 +131,7 @@ pub fn run() {
                 events,
                 runtime_state.capabilities_handle(),
             ))?;
-            app.manage(agent_host);
+            app.manage(Arc::new(agent_host));
             app.manage(runtime_state);
             app.manage(mcp_handle);
             Ok(())
@@ -166,7 +173,7 @@ fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunE
         }
     }
     if let Some(agent_host) = app.try_state::<Arc<agent::host::AgentHost>>() {
-        agent_host.cancel_turn();
+        tauri::async_runtime::block_on(agent_host.shut_down());
     }
     if let Some(mcp_handle) = app.try_state::<mcp::McpServerHandle>() {
         mcp_handle.shutdown_now();

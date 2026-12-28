@@ -1,18 +1,24 @@
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::time::timeout;
 
-use crate::agent::cli::CliKind;
+use crate::agent::cli::chat::{Question, Running};
+use crate::agent::cli::{self, CliKind, StartOptions};
 use crate::agent::config::{
     AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, SavedAgent,
     SecretString,
 };
 use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::providers::{self, ChatMessage};
+use crate::mcp::chat_key::ChatKey;
+use crate::mcp::McpError;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::{
     CallerKind, CommandContext, CommandMeta, CommandRegistry, ErrorPayload, RiskLevel, RuntimeError,
@@ -23,6 +29,8 @@ use crate::runtime::writer::ProjectWriter;
 pub(crate) const MAX_TOOL_ROUNDS: usize = 24;
 pub const TOO_MANY_ROUNDS: &str = "exceeded maximum tool call rounds";
 pub(crate) const OUT_OF_ROUNDS: &str = "You have no tool calls left for this request. Tell the person what you did, whether a change waits for their approval, and what is left to do. Don't say anything was done if a tool didn't confirm it.";
+/// Quitting must not hang on a program that can't be ended.
+const QUIT_LIMIT: Duration = Duration::from_secs(8);
 static TURN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// A chat in the app may only read or suggest.
@@ -85,6 +93,10 @@ pub struct AgentTurnReply {
     pub tool_calls: usize,
 }
 
+/// Opens a key for a chat in this project with this agent, and gives the path of
+/// `mcp-stdio-shim`.
+type OpenKey = dyn Fn(&str, &str) -> Result<(ChatKey, PathBuf), McpError> + Send + Sync;
+
 pub struct AgentHost {
     config: AgentConfigStore,
     registry: Arc<CommandRegistry>,
@@ -93,6 +105,9 @@ pub struct AgentHost {
     capabilities: Arc<RwLock<BTreeSet<String>>>,
     client: Client,
     conversation: Conversation,
+    open_key: Option<Box<OpenKey>>,
+    /// Each running program holds this open until it has ended.
+    programs: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl AgentHost {
@@ -112,7 +127,18 @@ impl AgentHost {
             capabilities,
             client,
             conversation: Conversation::default(),
+            open_key: None,
+            programs: Arc::default(),
         })
+    }
+
+    /// Without this, no agent program can be limited to Cartridge's tools, so none starts.
+    pub fn with_programs(
+        mut self,
+        open_key: impl Fn(&str, &str) -> Result<(ChatKey, PathBuf), McpError> + Send + Sync + 'static,
+    ) -> Self {
+        self.open_key = Some(Box::new(open_key));
+        self
     }
 
     pub fn configure(&self, input: AgentConfigureInput) -> Result<AgentStatus, AgentError> {
@@ -157,6 +183,12 @@ impl AgentHost {
         }
     }
 
+    /// For quitting. Ends the chat's program and waits until every program has ended.
+    pub async fn shut_down(&self) {
+        self.conversation.close();
+        let _ = timeout(QUIT_LIMIT, self.programs.write()).await;
+    }
+
     pub async fn send_message(&self, input: AgentSendInput) -> Result<AgentTurnReply, AgentError> {
         let (project_id, prompt) = (
             input.project_id.trim().to_owned(),
@@ -179,9 +211,8 @@ impl AgentHost {
             StudioEventKind::AgentPrompt,
             json!({ "turn_id": turn_id, "text": prompt }),
         );
-        messages.push(ChatMessage::User(format!(
-            "Active Cartridge project_id: {project_id}\n\n{prompt}"
-        )));
+        let prompt = format!("Active Cartridge project_id: {project_id}\n\n{prompt}");
+        messages.push(ChatMessage::User(prompt.clone()));
         let res = match &agent {
             SavedAgent::Api(cfg) => {
                 self.run_loop(
@@ -194,8 +225,22 @@ impl AgentHost {
                 )
                 .await
             }
-            // No agent program can be limited yet, so none is started.
-            SavedAgent::Cli { cli, .. } => Err(AgentError::NotLimited(*cli)),
+            SavedAgent::Cli { cli, model } => {
+                let question = Question {
+                    turn_id: &turn_id,
+                    prompt: &prompt,
+                    events: &self.events,
+                    cancel: &turn.cancel,
+                };
+                let start = self.start_program(*cli, model.clone(), &project_id);
+                let on_text = |text: &str| self.emit_text(&project_id, &turn_id, text);
+                let answer = turn.program.ask(start, question, on_text).await;
+                answer.map(|(content, tool_calls)| AgentTurnReply {
+                    turn_id: turn_id.clone(),
+                    content,
+                    tool_calls,
+                })
+            }
         };
         let res = res.and_then(|reply| {
             let new = messages.split_off(turn.replayed_len());
@@ -218,6 +263,35 @@ impl AgentHost {
 
     fn emit(&self, project_id: &str, kind: StudioEventKind, payload: Value) {
         self.events.publish(project_id, kind, payload);
+    }
+
+    fn emit_text(&self, project_id: &str, turn_id: &str, text: &str) {
+        self.emit(
+            project_id,
+            StudioEventKind::AgentMessage,
+            json!({ "turn_id": turn_id, "delta": text, "done": false }),
+        );
+    }
+
+    async fn start_program(
+        &self,
+        cli: CliKind,
+        model: Option<String>,
+        project_id: &str,
+    ) -> Result<Running, AgentError> {
+        let open_key = self.open_key.as_ref().ok_or(AgentError::NotLimited(cli))?;
+        let hold = Arc::clone(&self.programs).try_read_owned();
+        let hold = hold.map_err(|_| AgentError::Cancelled)?;
+        let (key, helper) =
+            open_key(project_id, cli.program()).map_err(|e| AgentError::Internal(e.to_string()))?;
+        let options = StartOptions {
+            program: cli::program(cli, &helper)?,
+            helper,
+            manifest: key.manifest_path().to_owned(),
+            model,
+        };
+        let chat = cli::start(cli, options).await?;
+        Ok(Running { chat, key, hold })
     }
 
     async fn run_loop(
@@ -257,13 +331,7 @@ impl AgentHost {
                 messages.push(ChatMessage::User(OUT_OF_ROUNDS.into()));
             }
             let (text, calls) = loop {
-                let on_delta = |d: &str| {
-                    self.emit(
-                        project_id,
-                        StudioEventKind::AgentMessage,
-                        json!({ "turn_id": turn_id, "delta": d, "done": false }),
-                    )
-                };
+                let on_delta = |text: &str| self.emit_text(project_id, turn_id, text);
                 let (client, tools) = (&self.client, &tools);
                 let res = if words_only {
                     providers::stream_words_only(

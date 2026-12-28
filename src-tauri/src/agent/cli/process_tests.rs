@@ -11,9 +11,9 @@ use tokio::time::{sleep, timeout};
 use super::process::{run, AgentProcess, Launch};
 use crate::agent::config::AgentError;
 
-const DEADLINE: Duration = Duration::from_secs(30);
+pub(super) const DEADLINE: Duration = Duration::from_secs(30);
 /// Longer than `DEADLINE`, so a program that sleeps this long didn't end by itself.
-const LONG_MS: u32 = 120_000;
+pub(super) const LONG_MS: u32 = 120_000;
 
 /// Also for the tests of each agent's own file.
 pub(super) struct Script(TempDir);
@@ -61,20 +61,20 @@ async fn next(agent: &mut AgentProcess) -> Result<String, AgentError> {
 }
 
 /// Notices when a program ends, because the system then closes its connection.
-struct Lifeline {
+pub(super) struct Lifeline {
     listener: TcpListener,
-    address: String,
+    pub(super) address: String,
 }
 
 impl Lifeline {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
         let address = listener.local_addr().expect("address").to_string();
         Self { listener, address }
     }
 
     /// Steps for a program that ignores closed input and its parent's exit.
-    fn stubborn(&self) -> Value {
+    pub(super) fn stubborn(&self) -> Value {
         json!([{ "connect": self.address }, { "sleep_ms": LONG_MS }])
     }
 
@@ -83,13 +83,13 @@ impl Lifeline {
         json!([leave, { "connect": self.address }, { "sleep_ms": LONG_MS }])
     }
 
-    async fn connected(&self) -> TcpStream {
+    pub(super) async fn connected(&self) -> TcpStream {
         let accepted = timeout(DEADLINE, self.listener.accept()).await;
         accepted.expect("started in time").expect("accept").0
     }
 }
 
-async fn assert_ends(mut program: TcpStream) {
+pub(super) async fn assert_ends(mut program: TcpStream) {
     let read = timeout(DEADLINE, program.read(&mut [0])).await;
     assert!(
         matches!(read.expect("still running"), Ok(0) | Err(_)),

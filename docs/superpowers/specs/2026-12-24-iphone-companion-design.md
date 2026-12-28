@@ -39,7 +39,7 @@ You are on the sofa with a controller clipped to your phone. The game is running
 - Editing records, maps or bytes by hand on the phone. **(call)**
 - Streaming the picture between the two devices. **(call)**
 - An agent pressing buttons in the phone's game. **(call)**
-- Adding games on the phone. The desktop is the library. **(call)**
+- Adding games to the synced desktop library from the phone. Local `.gba` import is supported for standalone play and testing; the desktop remains the synced library. **(call)**
 - Alerts while the app is closed. Those need an Apple push server. **(call)**
 - The App Store, Android, and an iPad layout. **(call)**
 

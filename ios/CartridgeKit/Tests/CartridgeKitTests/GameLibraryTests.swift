@@ -122,4 +122,41 @@ import Testing
       #expect(library.current() == nil)
     }
   }
+
+  @MainActor @Test func switchingGamesSavesCurrentSessionAndPersistsSelection() throws {
+    let firstSource = try writeSource(Data(homebrew), name: "first.gba")
+    let secondSource = try writeSource(Data(tone), name: "second.gba")
+    defer {
+      try? FileManager.default.removeItem(at: firstSource.deletingLastPathComponent())
+      try? FileManager.default.removeItem(at: secondSource.deletingLastPathComponent())
+    }
+
+    let first = try library.importGame(from: firstSource)
+    let session = try GameSession(game: Data(contentsOf: first.gameURL), files: SaveFiles(folder: first.saveFolder))
+    session.resume()
+    let staged = try library.importGame(from: secondSource, select: false)
+    #expect(try library.switchTo(staged, savingCurrent: { session.leaveForeground() }))
+    #expect(GameLibrary(folder: folder.url).current() == staged)
+    #expect(FileManager.default.fileExists(atPath: first.saveFolder.appending(path: "moment").path))
+  }
+
+  @MainActor @Test func switchingGamesPreservesCurrentSelectionWhenSaveFails() throws {
+    let firstSource = try writeSource(Data(homebrew), name: "first.gba")
+    let secondSource = try writeSource(Data(tone), name: "second.gba")
+    defer {
+      try? FileManager.default.removeItem(at: firstSource.deletingLastPathComponent())
+      try? FileManager.default.removeItem(at: secondSource.deletingLastPathComponent())
+    }
+
+    let first = try library.importGame(from: firstSource)
+    let session = try GameSession(game: Data(contentsOf: first.gameURL), files: SaveFiles(folder: first.saveFolder))
+    session.resume()
+    // Obstruct moment.new so leaveForeground() fails to persist the running game.
+    try FileManager.default.createDirectory(
+      at: first.saveFolder.appending(path: "moment.new"), withIntermediateDirectories: true)
+    let staged = try library.importGame(from: secondSource, select: false)
+    #expect(try !library.switchTo(staged, savingCurrent: { session.leaveForeground() }))
+    #expect(GameLibrary(folder: folder.url).current() == first)
+    #expect(session.notices.contains(.notKept))
+  }
 }

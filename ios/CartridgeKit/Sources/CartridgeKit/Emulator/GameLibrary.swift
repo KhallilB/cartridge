@@ -62,6 +62,13 @@ public struct GameLibrary: Sendable {
     try Self.writeAtomically(Data(entry.id.utf8), to: folder.appending(path: "current"), in: folder)
   }
 
+  /// Switches `current()` to a staged entry only after the running game saves cleanly.
+  public func switchTo(_ entry: Entry, savingCurrent: () -> Bool) throws -> Bool {
+    guard savingCurrent() else { return false }
+    try select(entry)
+    return true
+  }
+
   private static func readGame(from url: URL) throws -> Data {
     let fd = open(url.path, O_RDONLY | O_NONBLOCK)
     guard fd >= 0 else { throw errno == ENOENT ? GameLibraryError.missing : GameLibraryError.unreadable }

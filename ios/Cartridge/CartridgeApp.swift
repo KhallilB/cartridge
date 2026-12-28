@@ -164,12 +164,11 @@ import SwiftUI
       importError = Self.importWords(for: error)
       return
     }
-    if let session, !session.leaveForeground() {
-      importError = "Your current game couldn't be saved, so it stayed open."
-      return
-    }
     do {
-      try library.select(entry)
+      guard try library.switchTo(entry, savingCurrent: { session?.leaveForeground() ?? true }) else {
+        importError = "Your current game couldn't be saved, so it stayed open."
+        return
+      }
     } catch {
       importError = Self.importWords(for: error)
       return

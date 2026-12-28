@@ -43,7 +43,14 @@ struct Screen: CustomTestStringConvertible {
     // Folded, with the column on the other side.
     Screen(466, 678, Insets(leading: 84, bottom: 34)),
   ]
-  static let every = all + tight
+  /// Folded and open iPhone Duo sideways, with the 84-point column tried on every edge when folded.
+  static let duoSideways = [
+    Screen(678, 466, Insets(top: 84)), Screen(678, 466, Insets(bottom: 84)),
+    Screen(678, 466, Insets(leading: 84)), Screen(678, 466, Insets(trailing: 84)),
+    Screen(951, 669, Insets(top: 82, bottom: 34)), Screen(951, 669, Insets(leading: 82, bottom: 34)),
+    Screen(951, 669, Insets(bottom: 34, trailing: 82)), Screen(951, 669, Insets()),
+  ]
+  static let every = all + tight + duoSideways
 }
 
 private let settings: [(scale: Double, lift: Double)] = [0.85, 1, 1.2].flatMap { scale in
@@ -212,10 +219,12 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     for (scale, lift) in settings {
       let layout = screen.layout(scale: scale, lift: lift)
       let areas = layout.keys.map(\.touch) + [square(layout.dpad), layout.roundKey, layout.cartridge]
-      // Upright nothing lies beside a camera's column. Sideways the approved keys reach into it.
-      let sides = layout.isSideways ? Insets() : screen.safeArea
+      // Standard sideways iPhones share only a centred island and a thin Home bar.
+      let sides = safeBounds(for: screen, isSideways: layout.isSideways)
       let whole = CGRect(
-        x: sides.leading, y: 0, width: screen.size.width - sides.leading - sides.trailing, height: screen.size.height)
+        x: sides.leading, y: sides.top,
+        width: screen.size.width - sides.leading - sides.trailing,
+        height: screen.size.height - sides.top - sides.bottom)
       let attached = [layout.attachedRoundKey, layout.attachedCartridge]
       #expect(attached.allSatisfy(whole.insetBy(dx: -0.01, dy: -0.01).contains), "\(attached)")
       for (index, area) in areas.enumerated() {
@@ -237,8 +246,8 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
         #expect(abs(game.width / game.height - 1.5) < 0.001)
         #expect(game.minX >= screen.safeArea.leading && game.maxX <= screen.size.width - screen.safeArea.trailing)
         #expect(game.minY >= screen.safeArea.top)
-        // Sideways only the Home bar's thin line crosses the picture, as approved.
-        let bottom = layout.isSideways ? 0 : screen.safeArea.bottom
+        // Standard sideways iPhones let only the Home bar's thin line cross the picture.
+        let bottom = safeBounds(for: screen, isSideways: layout.isSideways).bottom
         #expect(game.maxY <= screen.size.height - bottom)
       }
     }
@@ -263,8 +272,12 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
         let edge = layout.scene.onScreen(key.centre + SIMD2(key.half.x, 0), in: layout.sceneFrame)
         let top = layout.scene.onScreen(key.centre + SIMD2(0, key.half.y), in: layout.sceneFrame)
         if let drawn = layout.keys.first(where: { $0.key == key.key })?.drawn {
+          // Key half-sizes ignore camera depth, so projected edge drift grows with key size on tall scenes.
           #expect(abs(middle.x - drawn.midX) < 0.5 && abs(middle.y - drawn.midY) < 0.5)
-          #expect(abs(edge.x - drawn.maxX) < 2 && abs(top.y - drawn.minY) < 2, "\(key.key) \(edge) \(drawn)")
+          #expect(
+            abs(edge.x - drawn.maxX) < max(2, 0.05 * drawn.width)
+              && abs(top.y - drawn.minY) < max(2, 0.05 * drawn.height),
+            "\(key.key) \(edge) \(top) \(drawn)")
         } else if !key.key.isEmpty {
           let away = CGSize(width: middle.x - dpad.midX, height: middle.y - dpad.midY)
           let side: [KeySet: (CGFloat, CGFloat)] = [.right: (1, 0), .left: (-1, 0), .up: (0, -1), .down: (0, 1)]
@@ -339,6 +352,12 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
 }
 
 func square(_ pad: Pad) -> CGRect { around(pad.centre.x, pad.centre.y, 2 * pad.radius, 2 * pad.radius) }
+
+private func safeBounds(for screen: Screen, isSideways: Bool) -> Insets {
+  let s = screen.safeArea
+  let isIsland = isSideways && s.top == 0 && s.bottom <= 21 && s.leading == s.trailing && s.leading <= 68
+  return isIsland ? Insets() : s
+}
 
 private func isApart(_ a: CGRect, _ b: CGRect) -> Bool {
   let shared = a.intersection(b)

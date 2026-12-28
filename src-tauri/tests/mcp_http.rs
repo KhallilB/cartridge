@@ -2486,6 +2486,24 @@ async fn the_server_reports_a_chats_tool_calls() {
 }
 
 #[tokio::test]
+async fn a_call_whose_connection_closes_does_not_stay_running_in_the_chat() {
+    let mut studio = ChatStudio::open("chat-disconnect").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    let _message = chat.answer("turn-1");
+    let call = studio.start_call(&key, "slow_tool", json!({}));
+    let started = studio.next_tool_event().await.payload;
+
+    call.abort();
+    let ended = studio.next_tool_event().await.payload;
+    assert_eq!(ended["call_id"], started["call_id"]);
+    assert_eq!(
+        (&ended["status"], &ended["code"]),
+        (&json!("error"), &json!("CANCELLED"))
+    );
+}
+
+#[tokio::test]
 async fn a_chats_call_that_runs_out_of_time_is_reported() {
     let mut studio = ChatStudio::with_timeout("chat-timeout", Duration::from_millis(50)).await;
     let chat = studio.open_chat();

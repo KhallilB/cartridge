@@ -180,10 +180,7 @@ impl McpGateway {
             provider: caller.chat.agent.clone(),
         };
         let ctx = self.context(kind, self.writer.gated(&message.gate))?;
-        let show = |payload: Value| {
-            let kind = StudioEventKind::AgentToolCall;
-            ctx.publish(&caller.chat.project_id, kind, payload)
-        };
+        let project_id = &caller.chat.project_id;
         let tools = self.registry.list_commands(&ctx.active_capabilities);
         let Some(call_id) = message.next_call() else {
             return to_value(CallToolResult::err(&ErrorPayload {
@@ -192,7 +189,15 @@ impl McpGateway {
             })?);
         };
         let turn_id = &message.turn_id;
-        show(tool_started(turn_id, &call_id, tool)).ok_or_else(JsonRpcError::cancelled)?;
+        let started = tool_started(turn_id, &call_id, tool);
+        ctx.publish(project_id, StudioEventKind::AgentToolCall, started)
+            .ok_or_else(JsonRpcError::cancelled)?;
+        let cut_off = Err(JsonRpcError::cancelled().to_payload());
+        let mut end = EndEvent {
+            ctx: &ctx,
+            project_id,
+            payload: tool_ended(turn_id, &call_id, tool, cut_off),
+        };
         let outcome = match caller.check(&tools, tool, &args) {
             Ok(()) => self.run_tool(&ctx, tool, args).await,
             Err(refused) => Ok(Err(refused)),
@@ -202,7 +207,7 @@ impl McpGateway {
             Ok(Err(err)) => Err(err.to_payload()),
             Err(err) => Err(err.to_payload()),
         };
-        show(tool_ended(turn_id, &call_id, tool, ended));
+        end.payload = tool_ended(turn_id, &call_id, tool, ended);
         tool_answer(outcome?)
     }
 
@@ -242,6 +247,20 @@ impl McpGateway {
             res = self.registry.dispatch(name, args, ctx) => Ok(res),
             _ = tokio::time::sleep(self.call_timeout) => Err(JsonRpcError::timeout()),
         }
+    }
+}
+
+/// Shows that a call ended when dropped, so one whose connection closed doesn't stay running.
+struct EndEvent<'a> {
+    ctx: &'a CommandContext,
+    project_id: &'a str,
+    payload: Value,
+}
+
+impl Drop for EndEvent<'_> {
+    fn drop(&mut self) {
+        let kind = StudioEventKind::AgentToolCall;
+        self.ctx.publish(self.project_id, kind, self.payload.take());
     }
 }
 

@@ -75,7 +75,7 @@ import Testing
     let tooLarge = dir.appending(path: "big.gba")
     FileManager.default.createFile(atPath: tooLarge.path, contents: nil)
     let handle = try FileHandle(forWritingTo: tooLarge)
-    try handle.truncate(atOffset: UInt64(GameLibrary.maxGameBytes + 1))
+    try handle.truncate(atOffset: 33_554_433)
     try handle.close()
     let missing = dir.appending(path: "missing.gba")
 

@@ -80,7 +80,7 @@ import Testing
     let missing = dir.appending(path: "missing.gba")
 
     let cases: [(URL, GameLibraryError)] = [
-      (empty, .empty), (notAGame, .notAGame), (tooLarge, .tooLarge), (missing, .missing),
+      (empty, .empty), (notAGame, .notAGame), (tooLarge, .tooLarge), (missing, .missing), (dir, .unreadable),
     ]
     for (url, expected) in cases {
       #expect(throws: expected) { try library.importGame(from: url) }

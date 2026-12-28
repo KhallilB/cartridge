@@ -81,6 +81,8 @@ pub enum AgentError {
     Provider(String),
     /// HTTP 400 or 413: the provider refused this request, often for its size.
     Rejected(String),
+    /// The agent program ended, or had to be ended. Its chat is over.
+    Stopped(String),
     Keychain(String),
     Internal(String),
 }
@@ -92,6 +94,7 @@ impl AgentError {
             Self::NotConfigured => "AGENT_NOT_CONFIGURED",
             Self::Cancelled => "TURN_CANCELLED",
             Self::Provider(_) | Self::Rejected(_) => "PROVIDER_ERROR",
+            Self::Stopped(_) => "AGENT_STOPPED",
             Self::Keychain(_) => "KEYCHAIN_ERROR",
             Self::Internal(_) => "INTERNAL",
         }
@@ -107,7 +110,7 @@ impl AgentError {
 impl fmt::Display for AgentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidParams(m) => f.write_str(m),
+            Self::InvalidParams(m) | Self::Stopped(m) => f.write_str(m),
             Self::NotConfigured => f.write_str("agent provider is not configured"),
             Self::Cancelled => f.write_str("agent turn cancelled"),
             Self::Provider(m) | Self::Rejected(m) => write!(f, "provider error: {m}"),

@@ -423,10 +423,12 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "keyring",
+ "libc",
  "reqwest",
  "rtrb",
  "rusqlite",
  "rusqlite_migration",
+ "scripted-agent",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -434,11 +436,13 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tempfile",
  "tokio",
  "tokio-util",
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

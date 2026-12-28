@@ -10,8 +10,11 @@ final class PlayTests: XCTestCase {
 
   override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
 
-  @MainActor func open(_ arguments: String...) {
-    app.launchArguments = arguments
+  @MainActor func open(_ arguments: String...) { open(arguments) }
+
+  /// Nothing in Controls ends by itself. The five seconds it waits for a button are tested in the package.
+  @MainActor func open(_ arguments: [String]) {
+    app.launchArguments = arguments + ["-long-wait"]
     app.launchEnvironment["CARTRIDGE_SAVES"] = folder.path
     app.launch()
   }
@@ -91,6 +94,11 @@ final class PlayTests: XCTestCase {
 
   @MainActor func text(_ words: String) -> XCUIElement {
     app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+  }
+
+  /// By its upper edge, as the pretend controller's own buttons can lie over the rest of it.
+  @MainActor func dismissTheMessage() {
+    app.buttons["OK"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
   }
 
   // MARK: Playing
@@ -682,7 +690,7 @@ final class PlayTests: XCTestCase {
     app.buttons["Start again"].tap()
     wait("the game starts from its beginning") { self.report("x") == middle }
     XCTAssert(text("Your save was damaged").exists)
-    app.buttons["OK"].tap()
+    dismissTheMessage()
     XCTAssert(text("Your save was damaged").waitForNonExistence(timeout: 60))
     waitUntilPlaying()
   }

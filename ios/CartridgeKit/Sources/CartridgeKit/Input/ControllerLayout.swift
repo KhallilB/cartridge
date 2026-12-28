@@ -88,15 +88,15 @@ public struct ControllerLayout: Equatable, Sendable {
       attachedRoundKey = roundKey
     } else {
       let middle = (safeArea.top + size.height - safeArea.bottom) / 2
+      // Without keys there is always room for the whole width.
+      let width = size.width - safeArea.leading - safeArea.trailing
       attachedGameFrame = CGRect(
-        x: places.game.minX, y: middle - places.game.height / 2, width: places.game.width,
-        height: places.game.height)
-      let below = attachedGameFrame.maxY
-      let unit = places.unit
+        x: safeArea.leading, y: middle - width / 1.5 / 2, width: width, height: width / 1.5)
+      let (centre, below, unit) = (attachedGameFrame.midX, attachedGameFrame.maxY, width / 393)
       attachedDockFrame = Self.stage(
-        at: CGPoint(x: size.width / 2 - 34 * unit, y: below + 91.2 * unit), scale: 0.6 * unit)
+        at: CGPoint(x: centre - 34 * unit, y: below + 91.2 * unit), scale: 0.6 * unit)
       attachedRoundKey = CGRect(
-        centre: CGPoint(x: size.width / 2 + 96 * unit, y: below + 70.8 * unit), size: roundKey.size)
+        centre: CGPoint(x: centre + 96 * unit, y: below + 70.8 * unit), size: roundKey.size)
     }
     attachedCartridge = Self.cartridge(in: attachedDockFrame)
   }
@@ -155,37 +155,52 @@ private struct Places {
   var heights: ClosedRange<Double>?
 
   init(upright size: CGSize, safeArea: Insets, scale: Double, lift: Double) {
-    unit = size.width / 393
-    traceRuns = (39.75, 4)
-    level = 56 * unit
-    game = CGRect(x: 0, y: safeArea.top, width: size.width, height: size.width / 1.5)
-    let edge = 14 * unit
-    let lowTouch = CGSize(width: 60 * unit, height: max(44, 44 * unit))
-    let lowKeys = size.height - safeArea.bottom - 2 * unit - lowTouch.height / 2
-    let lowTop = lowKeys - lowTouch.height / 2
-
-    /// `squeeze` goes from 0 to 1 on a short screen: first the dock gives way, and with it the top row.
-    func rows(_ squeeze: CGFloat) -> (dockScale: CGFloat, top: CGFloat, row: CGFloat, thumbs: CGFloat) {
+    /// For a layout this wide. `squeeze` goes from 0 to 1 on a short screen: first the dock gives way, and with it the
+    /// top row. `room` is what is left for the D-pad.
+    func rows(_ width: CGFloat, _ squeeze: CGFloat) -> (
+      dockScale: CGFloat, top: CGFloat, row: CGFloat, thumbs: CGFloat, room: CGFloat
+    ) {
+      let unit = width / 393
       let dockScale = unit * (0.65 - 0.25 * squeeze)
       let row = unit * (1 - squeeze / 4)
-      let top = game.maxY + 199.25 * dockScale
-      return (dockScale, top, row, top + 70.2 * row + max(44, 52 * row) / 2)
+      let top = safeArea.top + width / 1.5 + 199.25 * dockScale
+      let thumbs = top + 70.2 * row + max(44, 52 * row) / 2
+      return (dockScale, top, row, thumbs, size.height - safeArea.bottom - 2 * unit - max(44, 44 * unit) - thumbs)
     }
-    var squeeze: CGFloat = 0
-    // Room for a D-pad at no less than 65% of its approved size.
-    while squeeze < 1 && lowTop - rows(squeeze).thumbs < 164 * unit * (1 - 0.35 * squeeze) { squeeze += 0.05 }
-    let (dockScale, top, row, thumbs) = rows(squeeze)
-    let widest = min((size.width - 2 * edge) / 312, (lowTop - thumbs) / 164)
-    sizes = Self.sizes(half: 82 * unit, largest: widest / unit)
+    // Room for a D-pad at no less than 65% of its approved size and, on a screen of 375 points or more, for three
+    // times the 44 of a direction.
+    let least: CGFloat = size.width < 375 ? 0 : 132
+    let across = size.width - safeArea.leading - safeArea.trailing
+    var (width, squeeze) = (across, CGFloat(0))
+    while squeeze < 1 && rows(width, squeeze).room < max(least, 164 * width / 393 * (1 - 0.35 * squeeze)) {
+      squeeze += 0.05
+    }
+    // Then all of it gets narrower. Under 288 points Select's area would be narrower than 44.
+    while width > 288 && rows(width, squeeze).room < least { width -= 0.25 }
+    let (dockScale, top, row, thumbs, room) = rows(width, squeeze)
+
+    unit = width / 393
+    traceRuns = (39.75, 4)
+    level = 56 * unit
+    let left = safeArea.leading + (across - width) / 2
+    let (middle, right) = (left + width / 2, left + width)
+    game = CGRect(x: left, y: safeArea.top, width: width, height: width / 1.5)
+    let edge = 14 * unit
+    let lowTouch = CGSize(width: 60 * unit, height: max(44, 44 * unit))
+    let lowTop = thumbs + room
+    let lowKeys = lowTop + lowTouch.height / 2
+    let widest = min((width - 2 * edge) / 312, room / 164)
+    sizes = Self.sizes(smallest: 66 / (82 * unit), largest: widest / unit)
     let thumb = min(unit * scale.clamped(to: sizes), widest)
 
     self.dockScale = dockScale
-    dock = CGPoint(x: size.width / 2, y: game.maxY + 132 * dockScale)
+    dock = CGPoint(x: middle, y: game.maxY + 132 * dockScale)
     body = CGRect(
-      x: 6 * unit, y: top, width: size.width - 12 * unit, height: size.height - 8 * unit - top)
+      x: left + 6 * unit, y: top, width: width - 12 * unit, height: size.height - 8 * unit - top)
     let shoulder = top + 38.7 * row
     let shoulderSize = CGSize(width: 104 * unit, height: 34 * row)
-    let shoulderTouch = CGSize(width: 120 * unit, height: max(44, 52 * row))
+    // Their slope doesn't shrink with the row.
+    let shoulderTouch = CGSize(width: 120 * unit, height: max(44, 52 * row, 44 * unit))
     let low = CGSize(width: 46 * unit, height: 29 * unit)
 
     let half = 82 * thumb
@@ -193,19 +208,18 @@ private struct Places {
     let lowest = lowTop - half
     let approved = min(max(size.height - 193.4 * unit, highest), lowest)
     let y = place(lift, lowest: lowest, approved: approved, highest: highest)
-    dpad = Pad(centre: CGPoint(x: edge + half, y: y), radius: half)
+    dpad = Pad(centre: CGPoint(x: left + edge + half, y: y), radius: half)
     arrow = (53 * thumb, 51.9 * thumb)
-    let a = CGPoint(x: size.width - edge - 37 * thumb, y: y - 21 * thumb)
+    let a = CGPoint(x: right - edge - 37 * thumb, y: y - 21 * thumb)
     let b = CGPoint(x: a.x - 74 * thumb, y: y + 15 * thumb)
     let face = CGSize(width: 64 * thumb, height: 58.9 * thumb)
     let faceTouch = CGSize(width: 74 * thumb, height: 74 * thumb)
-    let middle = size.width / 2
     keys = [
       Self.area(.a, a, face, faceTouch), Self.area(.b, b, face, faceTouch),
       Self.area(.select, CGPoint(x: middle - 31 * unit, y: lowKeys), low, lowTouch),
       Self.area(.start, CGPoint(x: middle + 31 * unit, y: lowKeys), low, lowTouch),
-      Self.area(.r, CGPoint(x: size.width - 74 * unit, y: shoulder), shoulderSize, shoulderTouch),
-      Self.area(.l, CGPoint(x: 74 * unit, y: shoulder), shoulderSize, shoulderTouch),
+      Self.area(.r, CGPoint(x: right - 74 * unit, y: shoulder), shoulderSize, shoulderTouch),
+      Self.area(.l, CGPoint(x: left + 74 * unit, y: shoulder), shoulderSize, shoulderTouch),
     ]
     let (pad, out) = (dpad.centre.x, half * 0.67)
     traceStarts = [
@@ -216,7 +230,7 @@ private struct Places {
     roundKey = Self.area(
       [], CGPoint(x: middle, y: top + 70.2 * row), CGSize(width: 42 * row, height: 38.7 * row),
       CGSize(width: round, height: round))
-    sceneFrame = CGRect(x: 0, y: game.maxY, width: size.width, height: size.height - game.maxY)
+    sceneFrame = CGRect(x: left, y: game.maxY, width: width, height: size.height - game.maxY)
   }
 
   /// Half of the longest island, which is 125 points on an iPhone 16, and air. The iPhone Air's reaches in the
@@ -234,7 +248,8 @@ private struct Places {
     let bottom = size.height - 10 * unit
     let cameraEnd = hasCamera ? size.height / 2 + Self.camera : 0
     // The camera stops the keys from growing. It never makes them smaller than approved.
-    sizes = Self.sizes(half: 66.5 * unit, largest: max(1, (bottom - cameraEnd) / ((66.5 + Self.topOfA) * unit)))
+    sizes = Self.sizes(
+      smallest: min(1, 66 / (66.5 * unit)), largest: max(1, (bottom - cameraEnd) / ((66.5 + Self.topOfA) * unit)))
     let thumb = unit * scale.clamped(to: sizes)
     let side = 138 * max(thumb, unit)
     let width = min((size.height - 9 * unit) * 1.5, size.width - 2 * side)
@@ -284,10 +299,9 @@ private struct Places {
   }
 
   /// From where a direction, a third of the D-pad, gets narrower than 44 points to where the keys no longer fit.
-  /// `half` is the D-pad's at size 1. Where that is too small already, nothing is smaller.
-  private static func sizes(half: CGFloat, largest: CGFloat) -> ClosedRange<Double> {
+  private static func sizes(smallest: CGFloat, largest: CGFloat) -> ClosedRange<Double> {
     let all = ControllerLayout.allSizes
-    let smallest = max(all.lowerBound, min(1, largest, 66 / half))
+    let smallest = max(all.lowerBound, min(smallest, largest))
     return smallest...max(smallest, min(largest, all.upperBound))
   }
 

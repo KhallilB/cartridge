@@ -5,7 +5,7 @@ public enum CartridgeMove: Equatable, Sendable {
   case drop
   /// A call, or leaving the app: it goes back where it was.
   case cancel
-  case tap, pressIn
+  case tap, pressIn, pullOut
 }
 
 /// Where the cartridge stands. The drawn one is played, and the app decides with another that isn't.
@@ -41,6 +41,7 @@ public struct CartridgeSeat: Equatable, Sendable {
     case .cancel: if isInHand { letGo(to: restsAt) }
     case .tap: if isOut { letGo(to: 2) }
     case .pressIn: letGo(to: 2)
+    case .pullOut: letGo(to: 1)
     }
   }
 

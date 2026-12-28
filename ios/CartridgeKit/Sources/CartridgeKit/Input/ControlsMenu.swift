@@ -9,10 +9,11 @@ import Observation
   }
 
   public struct Swap: Equatable, Sendable {
-    public let button: PadButton
+    /// Nil when the controller has none for this job, and it borrows a free one.
+    public let button: PadButton?
     public let had: ControllerMap.Job
     public let nowOn: PadButton?
-    public init(button: PadButton, had: ControllerMap.Job, nowOn: PadButton?) {
+    public init(button: PadButton?, had: ControllerMap.Job, nowOn: PadButton?) {
       (self.button, self.had, self.nowOn) = (button, had, nowOn)
     }
   }
@@ -40,7 +41,11 @@ import Observation
   /// The job whose row waits for a press.
   public private(set) var waiting: ControllerMap.Job?
   /// The jobs that lost their buttons in the last change, to say so.
-  public private(set) var swaps: [Swap] = []
+  public private(set) var swaps: [Swap] = [] { didSet { isNewsInView = !swaps.isEmpty } }
+  /// The news has not been followed by a push yet, so it is shown instead of the marked row.
+  public private(set) var isNewsInView = false
+  /// How the last wait ended.
+  private var ending: String?
   private var chosen = Row.haptics
   /// Called as it opens, closes or changes a button: what is held then must press nothing in the game.
   @ObservationIgnored public var letGo: () -> Void = {}
@@ -55,6 +60,10 @@ import Observation
   @ObservationIgnored private var buttons: Set<PadButton> = []
   /// The controller a wait or its news is about.
   @ObservationIgnored private var changedPad: Int?
+  /// The controller whose borrowed buttons were told.
+  @ObservationIgnored private var toldPad: Int?
+  /// What A and B borrowed before the last change, to stay there if they can.
+  @ObservationIgnored private var borrowed: [ControllerMap.Job: PadButton] = [:]
   @ObservationIgnored private var expiry: Task<Void, Never>?
   @ObservationIgnored private var stickPush: PadButton?
   @ObservationIgnored private var repeating: (push: PadButton, task: Task<Void, Never>)?
@@ -85,12 +94,13 @@ import Observation
 
   public var focus: Row {
     get { rows.contains(chosen) ? chosen : .haptics }
-    set { chosen = newValue }
+    set { (chosen, isNewsInView) = (newValue, false) }
   }
 
   public func open() {
     guard !isOpen else { return }
-    (isOpen, chosen) = (true, .haptics)
+    (isOpen, chosen, changedPad) = (true, .haptics, controller?.id)
+    tellBorrowed()
     letGo()
   }
 
@@ -125,8 +135,9 @@ import Observation
   public func reset() {
     guard controllers.active != nil else { return keys = ControlSettings.Keys() }
     cancel()
-    swaps = []
-    map = .outOfTheBox(for: kind)
+    (swaps, borrowed, toldPad) = ([], [:], nil)
+    saved = .outOfTheBox(for: kind)
+    tellBorrowed()
     letGo()
   }
 
@@ -151,9 +162,30 @@ import Observation
 
   public var controller: AttachedPad? { controllers.active }
   private var kind: String { controller?.kind ?? "" }
-  private var map: ControllerMap {
+  /// What the player chose for controllers of this kind.
+  private var saved: ControllerMap {
     get { controls.settings[kind] }
     set { controls.settings[kind] = newValue }
+  }
+
+  /// What the buttons of the one in use do. When it lacks A's or B's, that one borrows a free button.
+  /// That is never saved, so another controller keeps what was chosen on it.
+  public var map: ControllerMap {
+    guard controller != nil else { return saved }
+    var map = saved
+    for job in Self.needed where present(map.button(for: job)) == nil {
+      let free = PadButton.allCases.filter { present($0) != nil && map.job(of: $0) == nil }
+      let button = free.first { $0 == borrowed[job] } ?? free.first { !borrowed.values.contains($0) } ?? free.first
+      if let button { map.give(button, to: job) }
+    }
+    return map
+  }
+
+  /// Without these a controller can't work this screen.
+  private static let needed: [ControllerMap.Job] = [.key(.a), .key(.b)]
+  private var borrowing: [ControllerMap.Job] {
+    let (saved, map) = (saved, map)
+    return Self.needed.filter { saved.button(for: $0) != map.button(for: $0) }
   }
 
   /// Nil also when this controller lacks the job's button.
@@ -172,13 +204,19 @@ import Observation
     let end = now() + 5
     expiry = Task { [weak self, sleep] in
       await sleep(end)
-      if !Task.isCancelled { self?.cancel() }
+      if !Task.isCancelled { self?.giveUp(job) }
     }
+  }
+
+  private func giveUp(_ job: ControllerMap.Job) {
+    cancel()
+    let now = button(for: job).map { "is still on \(name($0))" } ?? "still has no button"
+    ending = "No button was pressed. \(Self.title(job)) \(now)."
   }
 
   public func cancel() {
     expiry?.cancel()
-    (expiry, waiting) = (nil, nil)
+    (expiry, waiting, ending) = (nil, nil, nil)
   }
 
   /// The right and bottom buttons are A and B the other way round.
@@ -187,31 +225,41 @@ import Observation
     set {
       guard newValue != isXboxOrder else { return }
       cancel()
-      var next = map
       let (a, b): (PadButton, PadButton) = newValue ? (.south, .east) : (.east, .south)
-      _ = give(a, to: .key(.a), in: &next)
-      _ = give(b, to: .key(.b), in: &next)
       // That A and B changed places is what the switch says.
-      let moved = Self.jobs.filter { $0 != .key(.a) && $0 != .key(.b) }.compactMap { job -> Swap? in
-        let (had, has) = (present(map.button(for: job)), present(next.button(for: job)))
-        return had == has ? nil : had.map { Swap(button: $0, had: job, nowOn: has) }
-      }
-      (map, swaps, changedPad) = (next, moved, controller?.id)
+      change([(a, .key(.a)), (b, .key(.b))], tellsOf: Self.jobs.filter { !Self.needed.contains($0) })
+      changedPad = controller?.id
       letGo()
     }
   }
 
-  /// A button in use swaps: what it did moves to the button this job had, if this controller has one.
-  private func give(_ button: PadButton, to job: ControllerMap.Job, in map: inout ControllerMap) -> Swap? {
-    let old = present(map.button(for: job))
-    guard let had = map.give(button, to: job) else { return nil }
-    var spare = old
-    // Without A or B a controller can't work this screen, so that one gets a free button.
-    if spare == nil, had == .key(.a) || had == .key(.b) {
-      spare = PadButton.allCases.first { present($0) != nil && map.job(of: $0) == nil }
+  /// Saves what the player gives, and tells which of `jobs` moved.
+  /// A button in use swaps: what it did moves to the button the job had, borrowed or not.
+  private func change(_ gifts: [(PadButton, ControllerMap.Job)], tellsOf jobs: [ControllerMap.Job]) {
+    let old = map
+    var next = saved
+    borrowed = borrowing.reduce(into: [:]) { $0[$1] = old.button(for: $1) }
+    for (button, job) in gifts {
+      // Whoever borrowed it moves to the button this job leaves.
+      for (key, lent) in borrowed where lent == button && key != job { borrowed[key] = old.button(for: job) }
+      // A borrowed button isn't saved, and with two gifts it may be the other job's now.
+      let had = [next.button(for: job)] + gifts.map { old.button(for: $0.1) }
+      guard let loser = next.give(button, to: job) else { continue }
+      if let spare = had.compactMap(present).first(where: { next.job(of: $0) == nil }) { next.give(spare, to: loser) }
     }
-    if let spare { map.give(spare, to: had) }
-    return Swap(button: button, had: had, nowOn: spare)
+    saved = next
+    swaps = jobs.compactMap { job in
+      let has = self.button(for: job)
+      return present(old.button(for: job)).flatMap { $0 == has ? nil : Swap(button: $0, had: job, nowOn: has) }
+    }
+  }
+
+  /// Once for each controller: what A or B borrows on it.
+  private func tellBorrowed() {
+    guard let id = controller?.id, id != toldPad else { return }
+    toldPad = id
+    let news = borrowing.map { Swap(button: nil, had: $0, nowOn: button(for: $0)) }
+    if !news.isEmpty { swaps = news }
   }
 
   public static func title(_ job: ControllerMap.Job) -> String {
@@ -229,7 +277,14 @@ import Observation
   public func words(for swap: Swap) -> String {
     let had = Self.title(swap.had)
     let now = swap.nowOn.map { "is now on \(name($0))" } ?? "has no button now"
-    return "\(name(swap.button)) was \(had). \(had) \(now)."
+    guard let button = swap.button else { return "\(had) had no button on this controller, so \(had) \(now)." }
+    return "\(name(button)) was \(had). \(had) \(now)."
+  }
+
+  /// What VoiceOver says of the wait, how it ended and which jobs moved.
+  public var sayings: [String] {
+    if let waiting { return ["Press a button for \(Self.title(waiting))."] }
+    return (ending.map { [$0] } ?? []) + swaps.map(words)
   }
 
   // MARK: By controller
@@ -237,20 +292,22 @@ import Observation
   /// Every state of the controller, also while closed, so a button held since before is no new press.
   /// `canOpen` says the game was paused before this one.
   public func read(_ pad: PadState?, canOpen: Bool) {
-    let map = map
     let pressed = pad?.pressed ?? []
     let newButtons = pressed.subtracting(buttons)
     buttons = pressed
     if changedPad != controller?.id {
       cancel()
-      swaps = []
+      (swaps, changedPad) = ([], controller?.id)
+      if isOpen { tellBorrowed() }
     }
+    let map = map
     stickPush = pad.flatMap { push(of: $0.stick, zone: map.deadZone) }
     // The stick only moves. A job goes by a button.
     var ways = pressed.intersection(Self.ways)
     if let stickPush { ways.insert(stickPush) }
     let newWays = ways.subtracting(held)
     held = ways
+    if !newWays.isEmpty || !newButtons.isEmpty { isNewsInView = false }
     if let repeating, !held.contains(repeating.push) { stopRepeating() }
 
     func isNew(_ job: ControllerMap.Job) -> Bool { map.button(for: job).map(newButtons.contains) ?? false }
@@ -273,9 +330,8 @@ import Observation
 
   private func take(_ button: PadButton, for job: ControllerMap.Job) {
     cancel()
-    var next = map
-    let news = give(button, to: job, in: &next)
-    (map, swaps) = (next, news.map { [$0] } ?? [])
+    change([(button, job)], tellsOf: Self.jobs.filter { $0 != job })
+    ending = "\(Self.title(job)) is now on \(name(button))."
     letGo()
   }
 

@@ -2,6 +2,16 @@ import CartridgeKit
 import SwiftUI
 import Synchronization
 
+extension EnvironmentValues {
+  /// Reduce Motion is on: everything goes straight to its end.
+  var isCalm: Bool {
+    #if DEBUG
+      if CommandLine.arguments.contains("-less-motion") { return true }
+    #endif
+    return accessibilityReduceMotion
+  }
+}
+
 /// Puts the finished controller on the screen from a thread of its own, so the game never waits for it.
 /// Its thread keeps it alive until `stop`.
 nonisolated final class ControllerPicture: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
@@ -25,6 +35,9 @@ nonisolated final class ControllerPicture: NSObject, CAMetalDisplayLinkDelegate,
 
   /// Compiling the shader takes a while, so that part leaves the main thread. The layer must be made on it.
   @MainActor static func make(_ stage: ControllerFrames.Stage) async throws -> ControllerPicture {
+    #if DEBUG
+      if CommandLine.arguments.contains("-cannot-draw") { throw GameCoreError.noMemory }
+    #endif
     guard let device = MTLCreateSystemDefaultDevice() else { throw GameCoreError.noMemory }
     return ControllerPicture(device: device, renderer: try await renderer(for: device), stage: stage)
   }
@@ -181,7 +194,7 @@ struct ControllerView: UIViewRepresentable {
   private func stage(_ context: Context) -> ControllerFrames.Stage {
     var stage = ControllerFrames.Stage(
       layout: layout, size: size, ratio: context.environment.displayScale, scheme: Scheme.all[0], isAttached: isAttached,
-      isCalm: context.environment.accessibilityReduceMotion, window: window)
+      isCalm: context.environment.isCalm, window: window)
     stage.isDockShown = isDockShown
     return stage
   }
@@ -210,6 +223,13 @@ final class ControllerBackdrop: UIView {
     centre.addObserver(self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
     centre.addObserver(self, selector: #selector(cameBack), name: UIApplication.willEnterForegroundNotification, object: nil)
     centre.addObserver(self, selector: #selector(isActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+    #if DEBUG
+      player.controllerReport = { [weak self] in
+        guard let self else { return "" }
+        let drawn = picture?.drawn.load(ordering: .relaxed) ?? 0
+        return "drawn=\(drawn) calm=\(stage.isCalm ? 1 : 0) flat=\(flat.isHidden ? 0 : 1)"
+      }
+    #endif
     Task { await finish() }
   }
 
@@ -226,9 +246,6 @@ final class ControllerBackdrop: UIView {
     picture.change { [seat = player.cartridge.seat] in $0.cartridge = seat }
     picture.start()
     show(stage, isPlain: isPlain)
-    #if DEBUG
-      player.controllerPicture = picture
-    #endif
   }
 
   func show(_ stage: ControllerFrames.Stage, isPlain: Bool) {

@@ -13,7 +13,7 @@ struct GameScreen: View {
       case .failed(let words):
         VStack(spacing: 20) {
           Text(words).multilineTextAlignment(.center)
-          Button("Try again") { Task { await player.open() } }.buttonStyle(.borderedProminent)
+          Button("Try again") { Task { await player.open() } }.slab()
           #if DEBUG
             RunningLinks(player: player)
           #endif
@@ -34,6 +34,8 @@ private struct OpenGame: View {
   let picture: GamePicture
   @State private var areKeysDown = false
   @Environment(\.dynamicTypeSize) private var textSize
+  @Environment(\.isCalm) private var isCalm
+  @AccessibilityFocusState private var isAtControls: Bool
   private var isAttached: Bool { player.controllers.active != nil }
 
   var body: some View {
@@ -57,7 +59,7 @@ private struct OpenGame: View {
           isDockShown: isAttached && player.cartridge.isPeeking, areKeysDown: $areKeysDown)
         TouchPad(
           player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing,
-          isCartridgeOut: player.cartridge.isOut, isMenuOpen: player.menu.isOpen, isCovered: isCovered)
+          isMenuOpen: player.menu.isOpen, isCovered: isCovered)
         GameView(picture: picture, frame: frame, report: report)
         Group {
           // As it comes out, the game's screen goes dark.
@@ -82,7 +84,10 @@ private struct OpenGame: View {
         player.menu.room = ControlsMenu.Room(layout)
       }
     }
-    .animation(.easeOut(duration: 0.2), value: player.cartridge.isUp)
+    #if DEBUG
+      .transaction { if $0.animation != nil { player.fades += 1 } }
+    #endif
+    .animation(isCalm ? nil : .easeOut(duration: 0.2), value: player.cartridge.isUp)
     .onChange(of: isAttached) { player.cartridge.controllerChanged() }
     .onChange(of: player.controls.settings.haptics) { player.haptics.isOn = $1 }
     .alert(
@@ -98,15 +103,12 @@ private struct OpenGame: View {
         Text("The game may still be saving, and that save could be lost. Keep playing for a few seconds first.")
       }
     }
-    .onChange(of: session.state, initial: true) {
-      player.follow()
-      if case .paused(let reason) = session.state, reason != .leftApp {
-        let words = reason == .out ? "\(words(reason)). \(hint(reason))" : words(reason)
-        AccessibilityNotification.Announcement(words).post()
-      }
-    }
+    .onChange(of: session.state, initial: true) { player.follow() }
+    .onChange(of: player.sayings, initial: true) { player.tell() }
+    .onChange(of: player.menu.isOpen) { isAtControls = !$1 }
     #if DEBUG
       .overlay { PretendController(player: player) }
+      .overlay { PretendVoiceOver() }
     #endif
   }
 
@@ -127,12 +129,14 @@ private struct OpenGame: View {
       }
       .multilineTextAlignment(.center)
       .minimumScaleFactor(0.4)
-      .padding(.horizontal, 8)
+      .padding(8)
+      .background(.black, in: .rect(cornerRadius: 12))
       .accessibilityElement(children: .combine)
       .allowsHitTesting(false)
       if player.canOpenControls {
-        Button("Controls") { player.menu.open() }.buttonStyle(.bordered).controlSize(.large).tint(.lead)
+        Button("Controls") { player.menu.open() }.slab()
           .layoutPriority(1)
+          .accessibilityFocused($isAtControls)
       }
     }
     .padding(8)
@@ -150,18 +154,24 @@ private struct OpenGame: View {
     reason == .controllerLeft ? "Paused. Your controller disconnected." : "Paused"
   }
 
+  /// Large words take the game's whole area, and scroll there.
   private func news(_ notice: GameSession.Notice) -> some View {
-    HStack {
-      Text(words(notice)).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-      Button("OK") { session.dismiss(notice) }.buttonStyle(.borderedProminent)
+    let isLarge = textSize.isAccessibilitySize
+    let place = isLarge ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+    let message = Text(notice.words).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+    return place {
+      if isLarge { ScrollView { message } } else { message }
+      Button("OK") { session.dismiss(notice) }.slab()
     }
     .padding(12)
-    .background(.black.opacity(0.9), in: .rect(cornerRadius: 12))
+    .background(.black, in: .rect(cornerRadius: 12))
     .padding(8)
   }
+}
 
-  private func words(_ notice: GameSession.Notice) -> String {
-    switch notice {
+extension GameSession.Notice {
+  var words: String {
+    switch self {
     case .saveSetAside: "Your save was damaged, so you may have lost some progress. The damaged file was kept."
     case .momentSetAside: "The game couldn't go on from where you stopped, so it started from your last save."
     case .notKept: "Your progress isn't being saved. This iPhone may be full."

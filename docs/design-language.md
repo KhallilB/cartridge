@@ -127,7 +127,7 @@ The iPhone draws the same cartridge, dock and controller, at the size of your ha
 | Round key | Shows the tray's mark and opens the tray. Upright it is centred under the dock, midway between the minus and plus traces. Sideways it is centred under R |
 | Minus and plus | Upright they sit side by side at the bottom. Sideways they split, one each side of the game |
 | Words | Beside the dock when upright. Sideways has no room, so there are none |
-| Controls | System controls on a dark panel over the game, quiet beside the controller. A controller's place is an outline in the lead, never colour alone |
+| Controls | System controls on a black panel over the game, quiet beside the controller. Buttons over the game are white words on the body's solid teal, so they can be read over any picture. A controller's place is an outline in the lead, never colour alone |
 | A real controller attached | The keys sink into the stone, and only then does the game move. When it is unplugged, the game moves clear before the keys rise |
 | The cartridge | A thumb can pull it out or press a waiting version in. It resists: a finger travels 2.2 times as far as it does. Past 60% of the way it seats, and before that it springs back |
 

@@ -61,7 +61,7 @@ private let device = MTLCreateSystemDefaultDevice()
     }
   }
 
-  @Test(arguments: Screen.all, [2, 3] as [CGFloat])
+  @Test(arguments: Screen.every, [2, 3] as [CGFloat])
   func thePictureIsSharpAndThreeByTwoOnEveryPhone(screen: Screen, scale: CGFloat) throws {
     let layout = screen.layout()
     for frame in [layout.gameFrame, layout.attachedGameFrame] {

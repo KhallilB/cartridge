@@ -8,7 +8,6 @@ struct TouchPad: UIViewRepresentable {
   /// With a real controller attached, only the round key is left.
   let isAttached: Bool
   let isPlaying: Bool
-  let isCartridgeOut: Bool
   let isMenuOpen: Bool
   /// Controls covers the screen, so VoiceOver reaches nothing here.
   let isCovered: Bool
@@ -17,7 +16,7 @@ struct TouchPad: UIViewRepresentable {
 
   func updateUIView(_ view: TouchPadView, context: Context) {
     view.playOn.cover(isMenuOpen)
-    view.show(layout, isAttached: isAttached, isPlaying: isPlaying, isCartridgeOut: isCartridgeOut)
+    view.show(layout, isAttached: isAttached, isPlaying: isPlaying)
     if isCovered { view.accessibilityElements = [] }
   }
 }
@@ -41,13 +40,13 @@ final class TouchPadView: UIView {
 
   required init?(coder: NSCoder) { nil }
 
-  func show(_ layout: ControllerLayout, isAttached: Bool, isPlaying: Bool, isCartridgeOut: Bool) {
+  func show(_ layout: ControllerLayout, isAttached: Bool, isPlaying: Bool) {
     if layout != self.layout || isAttached != self.isAttached {
       (self.layout, self.isAttached, tracker) = (layout, isAttached, TouchTracker(layout: layout))
       player.haptics.take(roundKey: roundKeyTouch != nil)
       send()
     }
-    accessibilityElements = buttons(layout, isPlaying: isPlaying, isCartridgeOut: isCartridgeOut)
+    accessibilityElements = elements(layout, isPlaying: isPlaying)
   }
 
   // MARK: Fingers
@@ -121,41 +120,102 @@ final class TouchPadView: UIView {
 
   // MARK: Accessibility
 
-  private func buttons(_ layout: ControllerLayout, isPlaying: Bool, isCartridgeOut: Bool) -> [TouchPadButton] {
-    let round = button(isPlaying ? "Pause" : "Play on", roundKey)
-    // VoiceOver can always reach these two, also while nobody sees them.
-    round.activate = { [player] in player.isPlaying ? player.pause(.person) : player.playOn() }
-    let cartridge = button("Cartridge", cartridge)
-    cartridge.accessibilityValue = isCartridgeOut ? "Out" : "In its dock"
-    cartridge.activate = { [player] in player.cartridge.activate() }
-    if isAttached { return [cartridge, round] }
-    let third = layout.dpad.radius * 2 / 3
-    let arrows = zip(4..<8, [(1, 0), (-1, 0), (0, -1), (0, 1)] as [(CGFloat, CGFloat)]).map { index, out in
-      let centre = CGPoint(x: layout.dpad.centre.x + out.0 * third, y: layout.dpad.centre.y + out.1 * third)
-      return button(
-        Self.names[index], CGRect(x: centre.x - third / 2, y: centre.y - third / 2, width: third, height: third))
+  // Made once, or VoiceOver would lose its place at every change.
+  private lazy var round = TouchPadButton("Pause", in: self)
+  private lazy var cartridgeButton: TouchPadButton = {
+    let (button, cartridge) = (TouchPadButton("Cartridge", in: self), player.cartridge)
+    button.activate = cartridge.activate
+    button.value = { cartridge.isOut ? "Out" : "In its dock" }
+    button.action = { cartridge.isOut ? ("Press in", cartridge.pressIn) : ("Pull out", cartridge.pullOut) }
+    return button
+  }()
+  private lazy var keys = zip(Self.names, KeySet.names).map { button($0, for: $1.key) }
+  /// Where a thumb slides as it does without VoiceOver. The four directions lie on it, for all who go by name.
+  private lazy var dpad: UIAccessibilityElement = {
+    let pad = UIAccessibilityElement(accessibilityContainer: self)
+    pad.accessibilityLabel = "D-pad"
+    pad.accessibilityTraits = .allowsDirectInteraction
+    pad.accessibilityDirectTouchOptions = .silentOnTouch
+    pad.accessibilityRespondsToUserInteraction = false
+    return pad
+  }()
+
+  private func button(_ name: String, for key: KeySet) -> TouchPadButton {
+    let button = TouchPadButton(name, in: self)
+    let isHeld = { [player] in player.heldKeys.contains(key) }
+    button.activate = { [player] in player.tap(key) }
+    button.value = { isHeld() ? "Held" : nil }
+    button.action = { [player] in
+      let held = isHeld()
+      return (held ? "Let go" : "Hold", { player.keep(key, !held) })
     }
-    let others = layout.keys.map { area in
-      button(Self.names[KeySet.names.firstIndex { $0.key == area.key }!], area.touch)
-    }
-    return arrows + others + [cartridge, round]
+    return button
   }
 
-  private func button(_ name: String, _ frame: CGRect) -> TouchPadButton {
-    let button = TouchPadButton(accessibilityContainer: self)
-    button.accessibilityLabel = name
-    button.accessibilityTraits = .button
-    button.accessibilityFrameInContainerSpace = frame
-    return button
+  private func elements(_ layout: ControllerLayout, isPlaying: Bool) -> [UIAccessibilityElement] {
+    // VoiceOver can always reach these two, also while nobody sees them.
+    round.accessibilityLabel = isPlaying ? "Pause" : "Play on"
+    round.activate = { [player] in player.isPlaying ? player.pause(.person) : player.playOn() }
+    round.accessibilityFrameInContainerSpace = roundKey
+    cartridgeButton.accessibilityFrameInContainerSpace = cartridge
+    if isAttached { return [cartridgeButton, round] }
+
+    let (centre, radius) = (layout.dpad.centre, layout.dpad.radius), third = radius * 2 / 3
+    dpad.accessibilityFrameInContainerSpace = CGRect(
+      x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2)
+    let arrows = zip(4..<8, [(1, 0), (-1, 0), (0, -1), (0, 1)] as [(CGFloat, CGFloat)]).map { index, out in
+      keys[index].accessibilityFrameInContainerSpace = CGRect(
+        x: centre.x + (out.0 - 0.5) * third, y: centre.y + (out.1 - 0.5) * third, width: third, height: third)
+      return keys[index]
+    }
+    let others = layout.keys.map { area in
+      let key = keys[KeySet.names.firstIndex { $0.key == area.key }!]
+      key.accessibilityFrameInContainerSpace = area.touch
+      return key
+    }
+    return [dpad] + arrows + others + [cartridgeButton, round]
+  }
+
+  /// Under a finger the whole D-pad comes before its four directions.
+  override func accessibilityHitTest(_ point: CGPoint, event: UIEvent?) -> Any? {
+    let isOnPad = accessibilityElements?.contains { $0 as? UIAccessibilityElement === dpad } == true
+    if isOnPad, dpad.accessibilityFrameInContainerSpace.contains(point) { return dpad }
+    return super.accessibilityHitTest(point, event: event)
   }
 }
 
+/// A button that VoiceOver, Switch Control, Voice Control and Full Keyboard Access know by the same name.
 private final class TouchPadButton: UIAccessibilityElement {
-  /// Without this, VoiceOver taps it as a finger would.
-  var activate: (() -> Void)?
+  var activate: @MainActor () -> Void = {}
+  // Asked each time, as keys go down and up without a word to iOS.
+  var value: () -> String? = { nil }
+  var action: () -> (name: String, run: @MainActor () -> Void)? = { nil }
+
+  init(_ name: String, in view: UIView) {
+    super.init(accessibilityContainer: view)
+    accessibilityLabel = name
+    accessibilityTraits = .button
+  }
+
+  override var accessibilityValue: String? {
+    get { value() }
+    set {}
+  }
+
+  override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+    get {
+      action().map { action in
+        [UIAccessibilityCustomAction(name: action.name) { _ in
+          action.run()
+          return true
+        }]
+      }
+    }
+    set {}
+  }
 
   override func accessibilityActivate() -> Bool {
-    activate?()
-    return activate != nil
+    activate()
+    return true
   }
 }

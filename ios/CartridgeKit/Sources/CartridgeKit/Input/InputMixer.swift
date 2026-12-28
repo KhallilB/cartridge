@@ -1,4 +1,4 @@
-/// Joins the screen's keys, a controller and a keyboard into the keys the game sees.
+/// Joins the screen's keys, VoiceOver, a controller and a keyboard into the keys the game sees.
 public struct InputMixer: Sendable {
   /// The game reads its keys once a frame and can miss a shorter tap.
   private static let shortestTap = 0.080
@@ -6,6 +6,9 @@ public struct InputMixer: Sendable {
   private var touched: KeySet = []
   /// When each key pressed on the screen may be let go.
   private var earliestRelease: [KeySet: Double] = [:]
+  /// Held through VoiceOver, with no finger to lift. Whatever lets go of the rest drops these.
+  private var kept: KeySet = []
+  private var hasPad = false
   private var padState = PadState()
   private var map = ControllerMap.nintendo
   private var typed: KeySet = []
@@ -16,25 +19,49 @@ public struct InputMixer: Sendable {
 
   public init() {}
 
-  /// The keys fingers hold now.
+  /// The keys fingers hold now. One that VoiceOver holds is the finger's from then on, so lifting it lets go.
   public mutating func touch(_ keys: KeySet, at time: Double) {
+    kept.subtract(keys)
     if !waiting.contains(.screen) {
       for (_, key) in KeySet.names where keys.contains(key) && !touched.contains(key) {
-        earliestRelease[key] = time + Self.shortestTap
-        // No thumb presses both ways at once.
-        if let other = Self.opposites[key] { earliestRelease[other] = nil }
+        press(key, at: time)
       }
     }
     touched = keys
     if keys.isEmpty { waiting.remove(.screen) }
   }
 
+  /// VoiceOver's double tap: one press, or for a key it holds, letting go.
+  public mutating func tap(_ key: KeySet, at time: Double) {
+    if kept.contains(key) { keep(key, false) } else { press(key, at: time) }
+  }
+
+  /// VoiceOver's "Hold" and "Let go": keys down without a finger.
+  public mutating func keep(_ keys: KeySet, _ isHeld: Bool) {
+    kept.subtract(isHeld ? Self.opposites(of: keys) : keys)
+    if isHeld { kept.formUnion(keys) }
+  }
+
+  private mutating func press(_ key: KeySet, at time: Double) {
+    earliestRelease[key] = time + Self.shortestTap
+    // No thumb presses both ways at once.
+    if let other = Self.opposites[key] { earliestRelease[other] = nil }
+  }
+
   private static let opposites: [KeySet: KeySet] = [.left: .right, .right: .left, .up: .down, .down: .up]
+  private static func opposites(of keys: KeySet) -> KeySet {
+    opposites.reduce(into: []) { if keys.contains($1.key) { $0.formUnion($1.value) } }
+  }
 
   /// The controller's buttons now, or nil once it has gone.
   public mutating func pad(_ state: PadState?, map: ControllerMap) {
+    if (state != nil) != hasPad { (hasPad, kept) = (state != nil, []) }
     padState = state ?? PadState()
     self.map = map
+    countPadAgain()
+  }
+
+  private mutating func countPadAgain() {
     if padState.pressed.isEmpty { waiting.remove(.pad) }
     if stickKeys.isEmpty { waiting.remove(.stick) }
   }
@@ -48,10 +75,10 @@ public struct InputMixer: Sendable {
   /// What is held now presses nothing until it is let go. Used when the game stops or something opens over it.
   /// Each source waits for itself, so a worn stick can't silence the rest.
   public mutating func holdUntilReleased() {
-    earliestRelease = [:]
+    (earliestRelease, kept) = ([:], [])
     waiting = [.screen, .pad, .stick, .keyboard]
     touch(touched, at: 0)
-    pad(padState, map: map)
+    countPadAgain()
     keyboard(typed)
   }
 
@@ -62,6 +89,7 @@ public struct InputMixer: Sendable {
     if !waiting.contains(.pad) { keys.formUnion(padKeys) }
     if !waiting.contains(.stick) { keys.formUnion(stickKeys) }
     if !waiting.contains(.keyboard) { keys.formUnion(typed) }
+    if !kept.isEmpty { keys.formUnion(kept.subtracting(Self.opposites(of: keys))) }
     return keys
   }
 

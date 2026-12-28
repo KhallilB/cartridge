@@ -51,7 +51,9 @@ import SwiftUI
   }
   @ObservationIgnored private let taps = HapticPlayer()
   @ObservationIgnored private var sound: SoundOutput?
-  @ObservationIgnored private var isInFront = false
+  private var isInFront = false
+  /// What VoiceOver has been told.
+  @ObservationIgnored private var said = Sayings()
   @ObservationIgnored private var isOpening = false
   @ObservationIgnored private var isWatching = false
   /// Kept while games come and go, so its threads and textures are made once.
@@ -73,11 +75,18 @@ import SwiftUI
   }
 
   init() {
+    // Its words follow the text size only as it opens.
+    UILabel.appearance(whenContainedInInstancesOf: [UIAlertController.self]).adjustsFontForContentSizeCategory = true
     // Fingers that iOS reports together are seen in one turn of the main queue.
     haptics = Haptics(isOn: controls.settings.haptics) { work in DispatchQueue.main.async { work() } }
     let sleep: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0 - CACurrentMediaTime())) }
     cartridge = CartridgeControl(now: CACurrentMediaTime, sleep: sleep)
-    menu = ControlsMenu(controls: controls, controllers: controllers, now: CACurrentMediaTime, sleep: sleep)
+    var menuSleep = sleep
+    #if DEBUG
+      // Nothing in Controls ends by itself, so a busy Mac has the time to look at it.
+      if CommandLine.arguments.contains("-long-wait") { menuSleep = { await sleep($0 + 3600) } }
+    #endif
+    menu = ControlsMenu(controls: controls, controllers: controllers, now: CACurrentMediaTime, sleep: menuSleep)
     menu.letGo = { [weak self] in
       self?.session?.input.holdUntilReleased()
       self?.onKeys()
@@ -88,6 +97,21 @@ import SwiftUI
     cartridge.onKnock = { [haptics] in haptics.knock() }
     haptics.isAttached = { [controllers] in controllers.active != nil }
     haptics.onTap = { [weak self] in self?.feel($0) }
+    let helpers = [
+      UIAccessibility.voiceOverStatusDidChangeNotification, UIAccessibility.switchControlStatusDidChangeNotification,
+    ]
+    for change in helpers {
+      NotificationCenter.default.addObserver(forName: change, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.letGoWithoutAHelper() }
+      }
+    }
+  }
+
+  /// Once VoiceOver and Switch Control are both off, nobody can reach "Let go".
+  private func letGoWithoutAHelper() {
+    guard !UIAccessibility.isVoiceOverRunning, !UIAccessibility.isSwitchControlRunning else { return }
+    session?.input.keep(KeySet(rawValue: .max), false)
+    onKeys()
   }
 
   func open() async {
@@ -189,7 +213,7 @@ import SwiftUI
   private func watchControllers() {
     controllers.onState = { [weak self] pad in
       guard let self else { return }
-      let map = controls.settings[controllers.active?.kind ?? ""]
+      let map = menu.map
       // The press that pauses the game doesn't open the screen as well.
       let canOpen = canOpenControls
       press { $0.pad(pad, map: map) }
@@ -217,7 +241,15 @@ import SwiftUI
     onKeys()
   }
 
-  /// Fingers, a controller and a keyboard together.
+  /// VoiceOver's double tap. Like a finger's, it plays on after a pause.
+  func tap(_ key: KeySet) { press { $0.tap(key, at: CACurrentMediaTime()) } }
+
+  /// VoiceOver's "Hold" and "Let go". Only a game being played has keys to hold.
+  func keep(_ key: KeySet, _ isHeld: Bool) {
+    if isPlaying { press { $0.keep(key, isHeld) } } else { playOn() }
+  }
+
+  /// Fingers, VoiceOver, a controller and a keyboard together.
   var input: InputMixer { session?.input ?? InputMixer() }
 
   var heldKeys: KeySet {
@@ -260,6 +292,34 @@ import SwiftUI
     follow()
   }
 
+  /// What VoiceOver could say now. While the app is away it says nothing.
+  var sayings: Sayings? {
+    guard isInFront, let session else { return nil }
+    var now = Sayings()
+    if case .paused(let reason) = session.state { now.pause = reason }
+    now.isAttached = controllers.active != nil
+    now.messages = session.notices.prefix(1).map(\.words)
+    now.hidden = session.notices.dropFirst().map(\.words)
+    if menu.isOpen { now.messages += controls.messages + menu.sayings } else { now.hidden += controls.messages }
+    return now
+  }
+
+  /// Says once what is new.
+  func tell() {
+    guard var now = sayings else { return }
+    let news = now.news(since: said)
+    said = now
+    guard let news else { return }
+    var words = AttributedString(news)
+    // Or VoiceOver would drop it for the name of what it turns to.
+    words.accessibilitySpeechAnnouncementPriority = .high
+    AccessibilityNotification.Announcement(words).post()
+    #if DEBUG
+      spoken += news + "\n"
+      if let folder = Self.testFolder { try? Data(spoken.utf8).write(to: folder.appending(path: "spoken")) }
+    #endif
+  }
+
   /// Sound, drawing and the screen's own sleep go with the game, whatever stopped or started it.
   func follow() {
     let isPlaying = isPlaying
@@ -272,8 +332,11 @@ import SwiftUI
   }
 
   #if DEBUG
-    @ObservationIgnored weak var controllerPicture: ControllerPicture?
+    @ObservationIgnored var controllerReport: () -> String = { "" }
+    /// How often the screens over the game were told to animate.
+    @ObservationIgnored var fades = 0
 
+    @ObservationIgnored private var spoken = ""
     @ObservationIgnored private var felt: [Haptics.Tap: Int] = [:]
 
     /// How many threads still follow the screen, for the tests.
@@ -285,9 +348,8 @@ import SwiftUI
     /// What the tests read.
     var report: String {
       guard case .open(let session, let picture) = state else { return "" }
-      let drawn = controllerPicture?.drawn.load(ordering: .relaxed) ?? 0
       return "\(picture.dot) a=\(picture.picturesWithA) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
-        + " blocks=\(picture.blocks) drawn=\(drawn) peeks=\(cartridge.timesShown)"
+        + " blocks=\(picture.blocks) \(controllerReport()) fades=\(fades) peeks=\(cartridge.timesShown)"
         + " presses=\(felt[.press] ?? 0) releases=\(felt[.release] ?? 0) knocks=\(felt[.knock] ?? 0)"
         + " speakers=\(SoundOutput.alive.load(ordering: .relaxed))"
         + " threads=\(threadCount(named: ["Game", "Clock", "Picture", "Controller"]))"

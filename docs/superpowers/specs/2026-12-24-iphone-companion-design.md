@@ -285,7 +285,8 @@ Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top a
 - The round key's touch area ends where the D-pad's begins, so it sits above the D-pad and never beside it.
 - A and B split halfway between them. Within 9 points of the split, one thumb presses both.
 - The camera is the desktop's, 20 units back and tilted 0.4, so a key and its touch area line up.
-- Other screens follow the same rules at their own size. All 19 sizes checked, from 375 × 553 to 956 × 440, keep every touch area at 44 points or more with none overlapping.
+- Other screens follow the same rules at their own size. On an upright screen that is short for its width, the dock and the top row get smaller first. If that isn't enough, everything gets narrower, the game too, in the middle between the side edges. Beside a real controller the game keeps the whole width between them.
+- All 16 sizes checked, from 320 × 568 to 956 × 440, keep every touch area at 44 points or more with none overlapping. From 375 × 553 up, each direction of an upright D-pad has 44 as well. Among them are an iPhone Duo folded, 466 × 678, and open, 669 × 951. Folded, its camera and clock take 84 points on the right. Its edges when open aren't measured yet, so those were tried with three sets.
 - Turning the phone releases every key.
 
 ## Controls
@@ -304,7 +305,7 @@ Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top a
 - The two controls offer only what differs on this screen. A D-pad direction, a third of the pad, never gets under 44 points, or under its approved size where that is smaller. So sideways most phones can only grow. The height row stays while the size changes. When the size chosen leaves no room to move the keys, it is disabled and says "Smaller keys leave room to move them." Where no size leaves room, there is no height row.
 - Sideways, keys that are made larger or moved up stay clear of the Dynamic Island, whichever way round the phone is held. A notch is longer, and A is beside it even as approved.
 - They are set on the Controls screen, opened from the paused screen or by pressing the controller's tray button again there. It lies over the game's picture, so the keys stay in view, and takes the whole screen at accessibility text sizes. The game waits while it is open, and Done goes back to the paused screen. By controller: up and down move an outline, left and right change a value, A presses and B goes back. Beside a controller it fills the screen and lists what each button does, and there is no size or height to set.
-- **Changing a button:** choose its row and press the one you want within five seconds. A button already in use swaps with it, and the screen says what moved. Xbox order is a switch for which of the right and bottom buttons are A and B. A job can end with no button when the controller lacks one to swap back, but A and B never do. Reset gives this kind of controller its own buttons back.
+- **Changing a button:** choose its row and press the one you want within five seconds. A button already in use swaps with it, and the screen says what moved. Xbox order is a switch for which of the right and bottom buttons are A and B. A job can end with no button when the controller lacks one to swap back, but A and B never do. When the controller in use lacks the button chosen for A or B, that one borrows a free button for as long as the controller is attached, and Controls says so. What is borrowed is never saved, so no choice is lost. A change by hand saves only that change. Reset gives this kind of controller its own buttons back.
 - A settings file that gave nothing is said on the screen until a change is kept.
 - These choices, haptics and what each kind of controller's buttons do are kept in `controls.json`, apart from every game's files. A file this version can't fully read, or couldn't read when the app opened, is set aside under another name before the first change, never deleted.
 
@@ -360,6 +361,17 @@ This is a requirement, not left to the builder. Two clocks that run freely drift
 ## Accessibility
 
 VoiceOver names every control and reads suggestions as "Moves, was 2, now 4". Text outside the drawn keys follows the system text size. State is never shown by colour alone. Every drag has a button that does the same.
+
+- **Keys:** each is a button that says when it is held. A double tap presses it once, for 80 ms, so the game can't miss it. A double tap that stays holds it for as long. Its action, "Hold", keeps it down without a finger, and "Let go" or another double tap ends that.
+- Of two opposite directions only the newest is held. A thumb on the other one goes first while it is there.
+- A held key never sticks. A pause, leaving the app, Controls, the cartridge coming out, starting again, and a controller coming or going all let go of it. So does a finger that presses the key and lifts. Turning VoiceOver off lets go of every key held through it, unless Switch Control is still on, which has "Let go" too.
+- **D-pad:** it takes direct touch, so a thumb slides on it as it does without VoiceOver. Its four directions are still found by name, for Voice Control, Switch Control and a keyboard too.
+- **Cartridge:** a double tap asks whether to start again, or presses in one that is out. Its action pulls it out or presses it in, so nobody has to drag.
+- Words over the game have at least 4.5 to 1 contrast, whatever the game shows. Buttons there are white on the body's solid teal.
+- **What happens is said once:** a pause, a controller coming or going, a message, and in Controls which key waits for a button and how that ended. A message that comes back into view is not said again unless its words changed. When two happen together, they are said as one.
+- VoiceOver goes to the title as Controls opens, and back to the Controls button as it closes.
+- At accessibility text sizes beside a controller, news about moved buttons comes into view, and the next push goes back to the chosen row.
+- Increase Contrast shows the flat controller, and so does a phone that can't draw the finished one.
 
 ## How good it has to be
 

@@ -23,7 +23,7 @@ import Testing
   }
 
   /// Each direction is a third of the D-pad.
-  @Test(arguments: Screen.all) func aDirectionNeverGetsTooSmallForAThumb(screen: Screen) {
+  @Test(arguments: Screen.every) func aDirectionNeverGetsTooSmallForAThumb(screen: Screen) {
     let (approved, smallest) = (screen.layout().dpad.radius, screen.layout(scale: 0).dpad.radius)
     #expect(smallest * 2 / 3 >= min(44, approved * 2 / 3) - 0.001, "\(smallest)")
   }
@@ -34,7 +34,7 @@ import Testing
     #expect(abs(found.lowerBound - sizes.lowerBound) < 0.001 && abs(found.upperBound - sizes.upperBound) < 0.001, "\(found)")
   }
 
-  @Test(arguments: Screen.all, [0.85, 1, 1.2]) func everyPartOfTheHeightControlMovesTheKeys(screen: Screen, scale: Double) {
+  @Test(arguments: Screen.every, [0.85, 1, 1.2]) func everyPartOfTheHeightControlMovesTheKeys(screen: Screen, scale: Double) {
     let layout = screen.layout(scale: scale)
     let places = { (lift: Double) in screen.layout(scale: scale, lift: lift).dpad.centre.y }
     guard let heights = layout.heights else {

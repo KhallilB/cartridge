@@ -13,15 +13,61 @@ use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::providers::{self, ChatMessage};
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::{
-    CallerKind, CommandContext, CommandRegistry, RiskLevel, RuntimeError,
+    CallerKind, CommandContext, CommandMeta, CommandRegistry, ErrorPayload, RiskLevel, RuntimeError,
 };
 use crate::runtime::writer::ProjectWriter;
 
 /// Leaves room above the 19 tool calls that Claude Code and Codex needed at most on a test task.
-pub(super) const MAX_TOOL_ROUNDS: usize = 24;
+pub(crate) const MAX_TOOL_ROUNDS: usize = 24;
 pub const TOO_MANY_ROUNDS: &str = "exceeded maximum tool call rounds";
-const OUT_OF_ROUNDS: &str = "You have no tool calls left for this request. Tell the person what you did, whether a change waits for their approval, and what is left to do. Don't say anything was done if a tool didn't confirm it.";
+pub(crate) const OUT_OF_ROUNDS: &str = "You have no tool calls left for this request. Tell the person what you did, whether a change waits for their approval, and what is left to do. Don't say anything was done if a tool didn't confirm it.";
 static TURN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// A chat in the app may only read or suggest.
+pub(crate) fn open_to_chat(tool: &CommandMeta) -> bool {
+    matches!(tool.risk, RiskLevel::ReadOnly | RiskLevel::StageProposal)
+}
+
+/// The tool a chat asked for, or why it can't have it.
+pub(crate) fn chat_tool<'a>(
+    tools: &'a [CommandMeta],
+    name: &str,
+) -> Result<&'a CommandMeta, RuntimeError> {
+    match tools.iter().find(|m| m.name == name) {
+        Some(tool) if open_to_chat(tool) => Ok(tool),
+        Some(tool) if tool.risk == RiskLevel::CommitMutation => {
+            Err(RuntimeError::LocalApprovalRequired {
+                command: name.into(),
+            })
+        }
+        _ => Err(RuntimeError::CapabilityDenied {
+            command: name.into(),
+            missing: "embedded_agent_allowlist".into(),
+        }),
+    }
+}
+
+/// What the chat pane reads from `agent.tool_call` when a call begins.
+pub(crate) fn tool_started(turn_id: &str, call_id: &str, tool: &str) -> Value {
+    json!({ "turn_id": turn_id, "call_id": call_id, "tool": tool, "status": "started" })
+}
+
+/// What the chat pane reads from `agent.tool_call` when a call ends.
+pub(crate) fn tool_ended(
+    turn_id: &str,
+    call_id: &str,
+    tool: &str,
+    result: Result<&Value, ErrorPayload>,
+) -> Value {
+    match result {
+        Ok(v) => {
+            json!({ "turn_id": turn_id, "call_id": call_id, "tool": tool, "status": "completed", "result": v })
+        }
+        Err(p) => {
+            json!({ "turn_id": turn_id, "call_id": call_id, "tool": tool, "status": "error", "code": p.code, "message": p.message })
+        }
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,14 +218,8 @@ impl AgentHost {
         let all_cmds = self.registry.list_commands(&caps);
         let tools: Vec<_> = all_cmds
             .iter()
-            .filter(|m| matches!(m.risk, RiskLevel::ReadOnly | RiskLevel::StageProposal))
+            .filter(|m| open_to_chat(m))
             .cloned()
-            .collect();
-        let allowed_tools: BTreeSet<&str> = tools.iter().map(|m| m.name.as_str()).collect();
-        let commit_tools: BTreeSet<&str> = all_cmds
-            .iter()
-            .filter(|m| m.risk == RiskLevel::CommitMutation)
-            .map(|m| m.name.as_str())
             .collect();
         let ctx = CommandContext {
             caller: CallerKind::EmbeddedAgent {
@@ -253,38 +293,24 @@ impl AgentHost {
                     return Err(AgentError::Cancelled);
                 }
                 tool_calls += 1;
-                self.emit(project_id, StudioEventKind::AgentToolCall, json!({ "turn_id": turn_id, "call_id": call.id, "tool": call.name, "status": "started" }));
-                let res = if !allowed_tools.contains(call.name.as_str()) {
-                    if commit_tools.contains(call.name.as_str()) {
-                        Err(RuntimeError::LocalApprovalRequired {
-                            command: call.name.clone(),
-                        })
-                    } else {
-                        Err(RuntimeError::CapabilityDenied {
-                            command: call.name.clone(),
-                            missing: "embedded_agent_allowlist".into(),
-                        })
-                    }
-                } else {
-                    tokio::select! {
+                self.emit(
+                    project_id,
+                    StudioEventKind::AgentToolCall,
+                    tool_started(turn_id, &call.id, &call.name),
+                );
+                let res = match chat_tool(&all_cmds, &call.name) {
+                    Err(refused) => Err(refused),
+                    Ok(_) => tokio::select! {
                         _ = cancel.cancelled() => return Err(AgentError::Cancelled),
                         r = self.registry.dispatch(&call.name, call.arguments, &ctx) => r,
-                    }
+                    },
                 };
-                let (ev, content, is_error) = match res {
-                    Ok(v) => (
-                        json!({ "turn_id": turn_id, "call_id": call.id, "tool": call.name, "status": "completed", "result": v }),
-                        v.to_string(),
-                        false,
-                    ),
-                    Err(e) => {
-                        let p = e.to_payload();
-                        (
-                            json!({ "turn_id": turn_id, "call_id": call.id, "tool": call.name, "status": "error", "code": p.code, "message": p.message }),
-                            json!({ "error": e.to_agent_payload() }).to_string(),
-                            true,
-                        )
-                    }
+                let ended = res.as_ref().map_err(RuntimeError::to_payload);
+                let ev = tool_ended(turn_id, &call.id, &call.name, ended);
+                let is_error = res.is_err();
+                let content = match res {
+                    Ok(v) => v.to_string(),
+                    Err(e) => json!({ "error": e.to_agent_payload() }).to_string(),
                 };
                 self.emit(project_id, StudioEventKind::AgentToolCall, ev);
                 messages.push(ChatMessage::ToolResult {

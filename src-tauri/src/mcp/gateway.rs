@@ -16,6 +16,20 @@ use crate::runtime::registry::{
 };
 use crate::runtime::writer::ProjectWriter;
 
+/// Who sent a request, as its key shows.
+#[derive(Clone)]
+pub enum Caller {
+    Outside { client_id: String },
+}
+
+impl From<&str> for Caller {
+    fn from(client_id: &str) -> Self {
+        Self::Outside {
+            client_id: client_id.into(),
+        }
+    }
+}
+
 /// Thin adapter exposing `CommandRegistry` over transport-agnostic MCP JSON-RPC.
 #[derive(Clone)]
 pub struct McpGateway {
@@ -53,7 +67,7 @@ impl McpGateway {
     pub async fn handle_request(
         &self,
         req: JsonRpcRequest,
-        client_id: String,
+        caller: Caller,
     ) -> Option<JsonRpcResponse> {
         if req.jsonrpc != "2.0" {
             let id = req.id.filter(is_valid_request_id).unwrap_or(Value::Null);
@@ -78,7 +92,7 @@ impl McpGateway {
                 .and_then(|_| self.list_tools())
                 .map(|tools| json!({ "tools": tools })),
             "tools/call" => {
-                self.dispatch_tool_call(client_id, req.params.unwrap_or(Value::Null))
+                self.dispatch_tool_call(&caller, req.params.unwrap_or(Value::Null))
                     .await
             }
             method => Err(JsonRpcError::new(
@@ -94,13 +108,9 @@ impl McpGateway {
     }
 
     pub fn list_tools(&self) -> Result<Vec<McpToolDescriptor>, JsonRpcError> {
-        let caps = self
-            .capabilities
-            .read()
-            .map_err(|_| JsonRpcError::new(ERR_INTERNAL, "capability lock poisoned", None))?;
         Ok(self
             .registry
-            .list_commands(&caps)
+            .list_commands(&self.active_capabilities()?)
             .into_iter()
             // Defense in depth: never advertise CommitMutation tools to external MCP agents.
             .filter(|m| m.risk != RiskLevel::CommitMutation)
@@ -112,11 +122,7 @@ impl McpGateway {
             .collect())
     }
 
-    async fn dispatch_tool_call(
-        &self,
-        client_id: String,
-        raw: Value,
-    ) -> Result<Value, JsonRpcError> {
+    async fn dispatch_tool_call(&self, caller: &Caller, raw: Value) -> Result<Value, JsonRpcError> {
         let params: ToolsCallParams = serde_json::from_value(raw)
             .map_err(|e| JsonRpcError::new(ERR_INVALID_PARAMS, e.to_string(), None))?;
         if params.name.trim().is_empty() {
@@ -134,41 +140,60 @@ impl McpGateway {
                 None,
             ));
         }
-        let active_capabilities = self
-            .capabilities
+        let Caller::Outside { client_id } = caller;
+        let kind = CallerKind::McpAgent {
+            client_id: client_id.clone(),
+        };
+        tool_answer(self.run_tool(kind, &params.name, args).await?)
+    }
+
+    fn active_capabilities(&self) -> Result<BTreeSet<String>, JsonRpcError> {
+        self.capabilities
             .read()
             .map(|g| g.clone())
-            .map_err(|_| JsonRpcError::new(ERR_INTERNAL, "capability lock poisoned", None))?;
+            .map_err(|_| JsonRpcError::new(ERR_INTERNAL, "capability lock poisoned", None))
+    }
+
+    /// The outer error means the call was cancelled or ran out of time.
+    async fn run_tool(
+        &self,
+        caller: CallerKind,
+        name: &str,
+        args: Value,
+    ) -> Result<Result<Value, RuntimeError>, JsonRpcError> {
         let ctx = CommandContext {
-            caller: CallerKind::McpAgent { client_id },
-            active_capabilities,
+            caller,
+            active_capabilities: self.active_capabilities()?,
             writer: self.writer.clone(),
             events: self.events.clone(),
         };
         let mut cancel_rx = self.cancel_tx.subscribe();
         cancel_rx.borrow_and_update();
-        let outcome = tokio::select! {
-            res = self.registry.dispatch(&params.name, args, &ctx) => res,
-            _ = cancel_rx.changed() => return Err(JsonRpcError::cancelled()),
-            _ = tokio::time::sleep(self.call_timeout) => return Err(JsonRpcError::timeout()),
-        };
-        let tool_result = match outcome {
-            Ok(val) => CallToolResult::ok(&val)?,
-            // Agents show the model only tool results, so a refusal it should read has to be one.
-            Err(
-                err @ (RuntimeError::EditRefused(_)
-                | RuntimeError::GameLacks(_)
-                | RuntimeError::ReadOnlyRecords(_)
-                | RuntimeError::RecordsLost(_)
-                | RuntimeError::InvalidParams(_)
-                | RuntimeError::Persistence(_)
-                | RuntimeError::Emulator(_)),
-            ) => CallToolResult::err(&err.to_agent_payload())?,
-            Err(err) => return Err(JsonRpcError::from_runtime(&err)),
-        };
-        serde_json::to_value(tool_result)
-            .map_err(|e| JsonRpcError::new(ERR_INTERNAL, e.to_string(), None))
+        tokio::select! {
+            res = self.registry.dispatch(name, args, &ctx) => Ok(res),
+            _ = cancel_rx.changed() => Err(JsonRpcError::cancelled()),
+            _ = tokio::time::sleep(self.call_timeout) => Err(JsonRpcError::timeout()),
+        }
     }
+}
+
+fn tool_answer(outcome: Result<Value, RuntimeError>) -> Result<Value, JsonRpcError> {
+    let tool_result = match outcome {
+        Ok(val) => CallToolResult::ok(&val)?,
+        // Agents show the model only tool results, so a refusal it should read has to be one.
+        Err(
+            err @ (RuntimeError::EditRefused(_)
+            | RuntimeError::GameLacks(_)
+            | RuntimeError::ReadOnlyRecords(_)
+            | RuntimeError::RecordsLost(_)
+            | RuntimeError::InvalidParams(_)
+            | RuntimeError::Persistence(_)
+            | RuntimeError::Emulator(_)),
+        ) => CallToolResult::err(&err.to_agent_payload())?,
+        Err(err) => return Err(JsonRpcError::from_runtime(&err)),
+    };
+    serde_json::to_value(tool_result)
+        .map_err(|e| JsonRpcError::new(ERR_INTERNAL, e.to_string(), None))
 }
 
 fn parse_optional<T: serde::de::DeserializeOwned>(

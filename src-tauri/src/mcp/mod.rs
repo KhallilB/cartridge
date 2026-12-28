@@ -18,7 +18,6 @@ use tokio::task::JoinHandle;
 
 use crate::mcp::gateway::McpGateway;
 use crate::mcp::manifest::{generate_session_token, ManifestGuard, SessionManifest};
-use crate::mcp::protocol::MCP_PROTOCOL_VERSION;
 use crate::runtime::events::EventBus;
 use crate::runtime::registry::CommandRegistry;
 use crate::runtime::writer::ProjectWriter;
@@ -136,12 +135,7 @@ pub async fn start_mcp_server(
 ) -> Result<McpServerHandle, McpError> {
     let (listener, addr) = http::bind_loopback().await?;
     let token = generate_session_token()?;
-    let manifest_data = SessionManifest {
-        port: addr.port(),
-        token: token.clone(),
-        pid: std::process::id(),
-        protocol_version: MCP_PROTOCOL_VERSION.into(),
-    };
+    let manifest_data = SessionManifest::new(addr.port(), token.clone());
     let manifest =
         ManifestGuard::write_atomic(&config.manifest_dir, MANIFEST_FILENAME, &manifest_data)?;
     let manifest_path = manifest.path().to_path_buf();

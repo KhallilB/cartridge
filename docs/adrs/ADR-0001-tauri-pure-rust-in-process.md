@@ -44,4 +44,5 @@ M0 spikes complete (`CRT-016`, `CRT-002`, `CRT-003`, `CRT-001`); M1 SDK traits (
   - `CRT-001` (PR #7): `libmgba` 0.10.5 static CMake + `bindgen` 0.72 FFI passed `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on macOS arm64 (27.2s local cold build; 1m51s CI), Ubuntu (2m32s CI), and Windows x64 (4m51s CI).
 
 ## Links
+- Narrowed by [ADR-0022](ADR-0022-run-the-users-own-agent-programs-in-chat.md): the chat may start agent programs the user installed. Nothing is bundled.
 - [ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md)

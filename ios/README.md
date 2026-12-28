@@ -117,6 +117,8 @@ xcrun devicectl device process launch --device "$PHONE" --terminate-existing "$A
 
 This is the **measuring build**: as fast as a release, with the made-up game and the meter. Without the `SWIFT_ACTIVE_COMPILATION_CONDITIONS` part you get an ordinary release, which has neither.
 
+To play your own `.gba` game from the iPhone Files app, tap **Open a game** on the empty screen or inside **Controls**. Imported games stay in the app with their own save folders.
+
 The first start is refused until you trust yourself. On the iPhone, open **Settings > General > VPN & Device Management**, choose your account under **Developer App** and tap **Trust**. Then start it again.
 
 ### What a free account limits

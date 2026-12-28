@@ -69,6 +69,58 @@ fn finds_programs_on_disk_without_running_them() {
     assert!(!ran.exists());
 }
 
+/// Puts a program that can run in `dir` and returns its path.
+fn install(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(format!("{name}{}", env::consts::EXE_SUFFIX));
+    fs::create_dir_all(dir).expect("program folder");
+    fs::write(&path, "").expect("program");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    path
+}
+
+#[test]
+fn finds_a_program_that_a_version_manager_installed() {
+    for dir in [
+        ".local/share/mise/installs/node/25.8.1/bin",
+        ".local/share/mise/installs/npm-openai-codex/0.179.0/bin",
+        ".nvm/versions/node/v22.1.0/bin",
+        ".local/share/fnm/node-versions/v22.1.0/installation/bin",
+        "Library/Application Support/fnm/node-versions/v22.1.0/installation/bin",
+        ".asdf/installs/nodejs/22.1.0/bin",
+        ".volta/bin",
+        "Library/pnpm",
+        ".local/share/pnpm/bin",
+    ] {
+        let home = Home::new("managed");
+        let codex = install(&home.0.join(dir), "codex");
+        let places = AgentPlaces {
+            bin_dirs: version_manager_dirs(&home.0, |_| None),
+            ..home.places()
+        };
+        assert_eq!(places.find_program("codex"), Some(codex), "{dir}");
+    }
+}
+
+#[test]
+fn prefers_the_newest_version_wherever_the_manager_keeps_it() {
+    let home = Home::new("newest");
+    let moved = home.0.join("elsewhere");
+    install(&moved.join("installs/node/9.11.2/bin"), "codex");
+    install(&moved.join("installs/node/25.8.1/bin"), "codex");
+    let newest = install(&moved.join("installs/node/25.10.0/bin"), "codex");
+    let places = AgentPlaces {
+        bin_dirs: version_manager_dirs(&home.0, |name| {
+            (name == "MISE_DATA_DIR").then(|| moved.clone())
+        }),
+        ..home.places()
+    };
+    assert_eq!(places.find_program("codex"), Some(newest));
+}
+
 #[test]
 fn looks_for_the_files_a_program_name_can_mean() {
     assert_eq!(file_names("codex", true), ["codex.exe", "codex.cmd"]);

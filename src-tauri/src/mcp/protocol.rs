@@ -91,6 +91,14 @@ impl JsonRpcError {
         )
     }
 
+    pub fn to_payload(&self) -> ErrorPayload {
+        let code = self.data.as_ref().and_then(|data| data["code"].as_str());
+        ErrorPayload {
+            code: code.unwrap_or("INTERNAL").into(),
+            message: self.message.clone(),
+        }
+    }
+
     pub fn cancelled() -> Self {
         Self::new(
             ERR_CANCELLED,

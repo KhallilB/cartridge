@@ -5,14 +5,16 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
+use crate::agent::host::{open_to_chat, tool_ended, tool_started, OUT_OF_ROUNDS};
+use crate::mcp::chat_key::ChatCaller;
 use crate::mcp::protocol::{
     initialize_result, is_valid_request_id, CallToolResult, InitializeParams, JsonRpcError,
     JsonRpcRequest, JsonRpcResponse, McpToolDescriptor, ToolsCallParams, ToolsListParams,
     ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
 };
-use crate::runtime::events::EventBus;
+use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::{
-    CallerKind, CommandContext, CommandRegistry, RiskLevel, RuntimeError,
+    CallerKind, CommandContext, CommandMeta, CommandRegistry, ErrorPayload, RiskLevel, RuntimeError,
 };
 use crate::runtime::writer::ProjectWriter;
 
@@ -20,6 +22,7 @@ use crate::runtime::writer::ProjectWriter;
 #[derive(Clone)]
 pub enum Caller {
     Outside { client_id: String },
+    Chat(ChatCaller),
 }
 
 impl From<&str> for Caller {
@@ -89,7 +92,10 @@ impl McpGateway {
             }
             "ping" => Ok(json!({})),
             "tools/list" => parse_optional::<ToolsListParams>(req.params)
-                .and_then(|_| self.list_tools())
+                .and_then(|_| match &caller {
+                    Caller::Outside { .. } => self.list_tools(),
+                    Caller::Chat(_) => self.list_tools_if(open_to_chat),
+                })
                 .map(|tools| json!({ "tools": tools })),
             "tools/call" => {
                 self.dispatch_tool_call(&caller, req.params.unwrap_or(Value::Null))
@@ -108,12 +114,19 @@ impl McpGateway {
     }
 
     pub fn list_tools(&self) -> Result<Vec<McpToolDescriptor>, JsonRpcError> {
+        // Defense in depth: never advertise CommitMutation tools to external MCP agents.
+        self.list_tools_if(|m| m.risk != RiskLevel::CommitMutation)
+    }
+
+    fn list_tools_if(
+        &self,
+        shown: fn(&CommandMeta) -> bool,
+    ) -> Result<Vec<McpToolDescriptor>, JsonRpcError> {
         Ok(self
             .registry
             .list_commands(&self.active_capabilities()?)
             .into_iter()
-            // Defense in depth: never advertise CommitMutation tools to external MCP agents.
-            .filter(|m| m.risk != RiskLevel::CommitMutation)
+            .filter(shown)
             .map(|m| McpToolDescriptor {
                 name: m.name,
                 description: m.description,
@@ -140,11 +153,62 @@ impl McpGateway {
                 None,
             ));
         }
-        let Caller::Outside { client_id } = caller;
-        let kind = CallerKind::McpAgent {
-            client_id: client_id.clone(),
+        match caller {
+            Caller::Outside { client_id } => {
+                let kind = CallerKind::McpAgent {
+                    client_id: client_id.clone(),
+                };
+                let ctx = self.context(kind, self.writer.clone())?;
+                tool_answer(self.run_tool(&ctx, &params.name, args).await?)
+            }
+            Caller::Chat(caller) => self.chat_call(caller, &params.name, args).await,
+        }
+    }
+
+    /// Runs a chat's call and shows it in the chat.
+    async fn chat_call(
+        &self,
+        caller: &ChatCaller,
+        tool: &str,
+        args: Value,
+    ) -> Result<Value, JsonRpcError> {
+        let message = caller
+            .message
+            .as_deref()
+            .ok_or_else(JsonRpcError::cancelled)?;
+        let kind = CallerKind::EmbeddedAgent {
+            provider: caller.chat.agent.clone(),
         };
-        tool_answer(self.run_tool(kind, &params.name, args).await?)
+        let ctx = self.context(kind, self.writer.gated(&message.gate))?;
+        let project_id = &caller.chat.project_id;
+        let tools = self.registry.list_commands(&ctx.active_capabilities);
+        let Some(call_id) = message.next_call() else {
+            return to_value(CallToolResult::err(&ErrorPayload {
+                code: "OUT_OF_CALLS".into(),
+                message: OUT_OF_ROUNDS.into(),
+            })?);
+        };
+        let turn_id = &message.turn_id;
+        let started = tool_started(turn_id, &call_id, tool);
+        ctx.publish(project_id, StudioEventKind::AgentToolCall, started)
+            .ok_or_else(JsonRpcError::cancelled)?;
+        let cut_off = Err(JsonRpcError::cancelled().to_payload());
+        let mut end = EndEvent {
+            ctx: &ctx,
+            project_id,
+            payload: tool_ended(turn_id, &call_id, tool, cut_off),
+        };
+        let outcome = match caller.check(&tools, tool, &args) {
+            Ok(()) => self.run_tool(&ctx, tool, args).await,
+            Err(refused) => Ok(Err(refused)),
+        };
+        let ended = match &outcome {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(err)) => Err(err.to_payload()),
+            Err(err) => Err(err.to_payload()),
+        };
+        end.payload = tool_ended(turn_id, &call_id, tool, ended);
+        tool_answer(outcome?)
     }
 
     fn active_capabilities(&self) -> Result<BTreeSet<String>, JsonRpcError> {
@@ -154,26 +218,49 @@ impl McpGateway {
             .map_err(|_| JsonRpcError::new(ERR_INTERNAL, "capability lock poisoned", None))
     }
 
+    fn context(
+        &self,
+        caller: CallerKind,
+        writer: ProjectWriter,
+    ) -> Result<CommandContext, JsonRpcError> {
+        Ok(CommandContext {
+            caller,
+            active_capabilities: self.active_capabilities()?,
+            writer,
+            events: self.events.clone(),
+        })
+    }
+
     /// The outer error means the call was cancelled or ran out of time.
     async fn run_tool(
         &self,
-        caller: CallerKind,
+        ctx: &CommandContext,
         name: &str,
         args: Value,
     ) -> Result<Result<Value, RuntimeError>, JsonRpcError> {
-        let ctx = CommandContext {
-            caller,
-            active_capabilities: self.active_capabilities()?,
-            writer: self.writer.clone(),
-            events: self.events.clone(),
-        };
         let mut cancel_rx = self.cancel_tx.subscribe();
         cancel_rx.borrow_and_update();
         tokio::select! {
-            res = self.registry.dispatch(name, args, &ctx) => Ok(res),
+            biased;
+            _ = ctx.writer.gate.closed() => Err(JsonRpcError::cancelled()),
             _ = cancel_rx.changed() => Err(JsonRpcError::cancelled()),
+            res = self.registry.dispatch(name, args, ctx) => Ok(res),
             _ = tokio::time::sleep(self.call_timeout) => Err(JsonRpcError::timeout()),
         }
+    }
+}
+
+/// Shows that a call ended when dropped, so one whose connection closed doesn't stay running.
+struct EndEvent<'a> {
+    ctx: &'a CommandContext,
+    project_id: &'a str,
+    payload: Value,
+}
+
+impl Drop for EndEvent<'_> {
+    fn drop(&mut self) {
+        let kind = StudioEventKind::AgentToolCall;
+        self.ctx.publish(self.project_id, kind, self.payload.take());
     }
 }
 
@@ -192,8 +279,11 @@ fn tool_answer(outcome: Result<Value, RuntimeError>) -> Result<Value, JsonRpcErr
         ) => CallToolResult::err(&err.to_agent_payload())?,
         Err(err) => return Err(JsonRpcError::from_runtime(&err)),
     };
-    serde_json::to_value(tool_result)
-        .map_err(|e| JsonRpcError::new(ERR_INTERNAL, e.to_string(), None))
+    to_value(tool_result)
+}
+
+fn to_value(result: CallToolResult) -> Result<Value, JsonRpcError> {
+    serde_json::to_value(result).map_err(|e| JsonRpcError::new(ERR_INTERNAL, e.to_string(), None))
 }
 
 fn parse_optional<T: serde::de::DeserializeOwned>(

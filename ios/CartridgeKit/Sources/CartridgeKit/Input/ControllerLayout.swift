@@ -59,7 +59,7 @@ public struct ControllerLayout: Equatable, Sendable {
   public init(size: CGSize, safeArea: Insets, scale: Double = 1, lift: Double = 0.5) {
     func arranged(at scale: Double) -> Places {
       size.width > size.height
-        ? Places(sideways: size, hasCamera: safeArea.leading > 0, scale: scale, lift: lift)
+        ? Places(sideways: size, safeArea: safeArea, scale: scale, lift: lift)
         : Places(upright: size, safeArea: safeArea, scale: scale, lift: lift)
     }
     let places = arranged(at: scale)
@@ -79,11 +79,11 @@ public struct ControllerLayout: Equatable, Sendable {
     scene = places.scene()
 
     if isSideways {
-      let corner = max(cartridge.maxX, size.width - roundKey.minX)
-      let width = min(
-        size.height * 1.5, size.width - safeArea.leading - safeArea.trailing, size.width - 2 * corner)
+      let usable = places.sceneFrame
+      let corner = max(cartridge.maxX - usable.minX, usable.maxX - roundKey.minX)
+      let width = min(usable.height * 1.5, usable.width - 2 * corner)
       attachedGameFrame = CGRect(
-        x: (size.width - width) / 2, y: (size.height - width / 1.5) / 2, width: width, height: width / 1.5)
+        x: usable.midX - width / 2, y: usable.midY - width / 1.5 / 2, width: width, height: width / 1.5)
       attachedDockFrame = dockFrame
       attachedRoundKey = roundKey
     } else {
@@ -239,35 +239,43 @@ private struct Places {
   /// How far A's drawn top is above the D-pad's middle, sideways on the approved screen.
   private static let topOfA: CGFloat = 44.45
 
-  /// With `hasCamera`, no key is under it whichever way round the phone is held. A notch is longer than an island,
-  /// and reaches A even at the approved size and place.
-  init(sideways size: CGSize, hasCamera: Bool, scale: Double, lift: Double) {
-    unit = size.height / 393
+  /// Standard candy-bar safe areas hold only a centred island and thin Home bar; wider or top/bottom insets shift everything in.
+  init(sideways size: CGSize, safeArea: Insets, scale: Double, lift: Double) {
+    let isIsland = safeArea.top == 0 && safeArea.bottom <= 21
+      && safeArea.leading == safeArea.trailing && safeArea.leading <= 68
+    let area = isIsland
+      ? CGRect(origin: .zero, size: size)
+      : CGRect(
+        x: safeArea.leading, y: safeArea.top,
+        width: size.width - safeArea.leading - safeArea.trailing,
+        height: size.height - safeArea.top - safeArea.bottom)
+    let hasCamera = isIsland && safeArea.leading > 0
+    unit = area.height / 393
     isUpright = false
     traceRuns = (42.43, 5.486)
-    let bottom = size.height - 10 * unit
-    let cameraEnd = hasCamera ? size.height / 2 + Self.camera : 0
+    let bottom = area.height - 10 * unit
+    let cameraEnd = hasCamera ? area.height / 2 + Self.camera : 0
     // The camera stops the keys from growing. It never makes them smaller than approved.
     sizes = Self.sizes(
       smallest: min(1, 66 / (66.5 * unit)), largest: max(1, (bottom - cameraEnd) / ((66.5 + Self.topOfA) * unit)))
     let thumb = unit * scale.clamped(to: sizes)
     let side = 138 * max(thumb, unit)
-    let width = min((size.height - 9 * unit) * 1.5, size.width - 2 * side)
-    game = CGRect(centre: CGPoint(x: size.width / 2, y: size.height / 2), size: CGSize(width: width, height: width / 1.5))
+    let width = min((area.height - 9 * unit) * 1.5, area.width - 2 * side)
+    game = CGRect(centre: area.centre, size: CGSize(width: width, height: width / 1.5))
     // The game hides where it starts to fall.
     level = width / 2 + 10 * unit
-    dock = CGPoint(x: 80 * unit, y: 126 * unit)
+    dock = CGPoint(x: area.minX + 80 * unit, y: area.minY + 126 * unit)
     dockScale = 0.4375 * unit
-    body = CGRect(origin: .zero, size: size).insetBy(dx: 6 * unit, dy: 6 * unit)
+    body = area.insetBy(dx: 6 * unit, dy: 6 * unit)
 
     let lowBottom = 191.6 * unit + max(44, 44 * unit) / 2
     let half = 66.5 * thumb
     let lowest = bottom - half
     let highest = min(lowest, max(lowBottom + half, cameraEnd + Self.topOfA * thumb))
-    let y = place(lift, lowest: lowest, approved: lowest, highest: highest)
-    dpad = Pad(centre: CGPoint(x: 5 * unit + half, y: y), radius: half)
+    let y = area.minY + place(lift, lowest: lowest, approved: lowest, highest: highest)
+    dpad = Pad(centre: CGPoint(x: area.minX + 5 * unit + half, y: y), radius: half)
     arrow = (42.6 * thumb, 41.7 * thumb)
-    let a = CGPoint(x: size.width - 5 * unit - 32.65 * thumb, y: y - 19 * thumb)
+    let a = CGPoint(x: area.maxX - 5 * unit - 32.65 * thumb, y: y - 19 * thumb)
     let b = CGPoint(x: a.x - 65.3 * thumb, y: y + 17 * thumb)
     let face = CGSize(width: 55.3 * thumb, height: 50.9 * thumb)
     let faceTouch = CGSize(width: 65.3 * thumb, height: 65.3 * thumb)
@@ -275,23 +283,24 @@ private struct Places {
     let lowTouch = CGSize(width: 60 * unit, height: max(44, 44 * unit))
     let shoulder = CGSize(width: 102 * unit, height: 27 * unit)
     let shoulderTouch = CGSize(width: 120 * unit, height: max(44, 50 * unit))
+    let (lowY, shoulderY) = (area.minY + 191.6 * unit, area.minY + 44.6 * unit)
     keys = [
       Self.area(.a, a, face, faceTouch), Self.area(.b, b, face, faceTouch),
-      Self.area(.select, CGPoint(x: 102 * unit, y: 191.6 * unit), low, lowTouch),
-      Self.area(.start, CGPoint(x: size.width - 102 * unit, y: 191.6 * unit), low, lowTouch),
-      Self.area(.r, CGPoint(x: size.width - 68 * unit, y: 44.6 * unit), shoulder, shoulderTouch),
-      Self.area(.l, CGPoint(x: 68 * unit, y: 44.6 * unit), shoulder, shoulderTouch),
+      Self.area(.select, CGPoint(x: area.minX + 102 * unit, y: lowY), low, lowTouch),
+      Self.area(.start, CGPoint(x: area.maxX - 102 * unit, y: lowY), low, lowTouch),
+      Self.area(.r, CGPoint(x: area.maxX - 68 * unit, y: shoulderY), shoulder, shoulderTouch),
+      Self.area(.l, CGPoint(x: area.minX + 68 * unit, y: shoulderY), shoulder, shoulderTouch),
     ]
     let pad = dpad.centre.x
     traceStarts = [
-      a.x, b.x, 102 * unit, size.width - 97 * unit, pad + half * 0.67 + 5 * unit, 30 * unit, pad - 5 * unit,
-      pad + 9 * unit, size.width - 19 * unit, 19 * unit,
+      a.x, b.x, area.minX + 102 * unit, area.maxX - 97 * unit, pad + half * 0.67 + 5 * unit,
+      area.minX + 30 * unit, pad - 5 * unit, pad + 9 * unit, area.maxX - 19 * unit, area.minX + 19 * unit,
     ]
     let round = max(44, 54 * unit)
     roundKey = Self.area(
-      [], CGPoint(x: size.width - 68 * unit, y: 116.7 * unit), CGSize(width: 40 * unit, height: 36.8 * unit),
-      CGSize(width: round, height: round))
-    sceneFrame = CGRect(origin: .zero, size: size)
+      [], CGPoint(x: area.maxX - 68 * unit, y: area.minY + 116.7 * unit),
+      CGSize(width: 40 * unit, height: 36.8 * unit), CGSize(width: round, height: round))
+    sceneFrame = area
   }
 
   private static func area(_ key: KeySet, _ centre: CGPoint, _ drawn: CGSize, _ touch: CGSize) -> KeyArea {

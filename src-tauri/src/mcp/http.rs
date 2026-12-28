@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::mcp::chat_key::ChatKeys;
 use crate::mcp::gateway::{Caller, McpGateway};
 use crate::mcp::protocol::{
     JsonRpcError, JsonRpcRequest, JsonRpcResponse, ERR_INVALID_REQUEST, ERR_PARSE,
@@ -25,6 +26,7 @@ const MAX_BATCH_SIZE: usize = 64;
 struct HttpState {
     port: u16,
     token: String,
+    chat_keys: ChatKeys,
     gateway: McpGateway,
 }
 
@@ -48,6 +50,7 @@ pub(crate) fn spawn_server(
     listener: TcpListener,
     port: u16,
     token: String,
+    chat_keys: ChatKeys,
     max_body_bytes: usize,
     gateway: McpGateway,
 ) -> (oneshot::Sender<()>, JoinHandle<()>) {
@@ -57,6 +60,7 @@ pub(crate) fn spawn_server(
         .with_state(Arc::new(HttpState {
             port,
             token,
+            chat_keys,
             gateway,
         }));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -76,6 +80,7 @@ fn refuse(status: StatusCode, error: &str) -> Refusal {
     (status, Json(json!({ "error": error })))
 }
 
+/// Runs before the body is read, so a slow request can't join a chat's next message.
 impl FromRequestParts<Arc<HttpState>> for Caller {
     type Rejection = Refusal;
 
@@ -104,7 +109,8 @@ fn identify(headers: &HeaderMap, state: &HttpState) -> Result<Caller, Refusal> {
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(unauthorized)?;
     if !constant_time_eq(state.token.as_bytes(), key.as_bytes()) {
-        return Err(unauthorized());
+        let chat = state.chat_keys.find(key).ok_or_else(unauthorized)?;
+        return Ok(Caller::Chat(chat));
     }
     let client_id = headers
         .get("x-cartridge-client")

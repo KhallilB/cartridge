@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use crate::persistence::blobs::BlobStore;
 use crate::persistence::patch::apply_to_source;
@@ -254,12 +255,42 @@ pub(super) struct History {
 
 type WriteOp = Box<dyn FnOnce(&mut ProjectStore, &EventBus) + Send>;
 
+/// Ends one caller's use of the writer. Once `close` returns, nothing it queued can be saved.
+#[derive(Clone, Default)]
+pub struct WriteGate {
+    closed: CancellationToken,
+    running: Arc<Mutex<()>>,
+}
+
+impl WriteGate {
+    /// Waits for the caller's running job, which may be saving already.
+    pub fn close(&self) {
+        self.closed.cancel();
+        drop(self.hold());
+    }
+
+    /// `None` once closed. `close` waits while the guard lives.
+    pub(crate) fn enter(&self) -> Option<MutexGuard<'_, ()>> {
+        let held = self.hold();
+        (!self.closed.is_cancelled()).then_some(held)
+    }
+
+    pub(crate) async fn closed(&self) {
+        self.closed.cancelled().await;
+    }
+
+    fn hold(&self) -> MutexGuard<'_, ()> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// Async handle to the dedicated single-writer `ProjectStore` worker thread.
 #[derive(Clone)]
 pub struct ProjectWriter {
     tx: mpsc::Sender<WriteOp>,
     clock: Clock,
     proposal_ttl_secs: i64,
+    gate: Option<WriteGate>,
 }
 
 impl ProjectWriter {
@@ -284,7 +315,16 @@ impl ProjectWriter {
             tx,
             clock,
             proposal_ttl_secs: DEFAULT_PROPOSAL_TTL_SECS,
+            gate: None,
         })
+    }
+
+    /// The same writer, for work that must end when `gate` closes.
+    pub(crate) fn gated(&self, gate: &WriteGate) -> Self {
+        Self {
+            gate: Some(gate.clone()),
+            ..self.clone()
+        }
     }
 
     async fn exec<T: Send + 'static>(
@@ -292,7 +332,12 @@ impl ProjectWriter {
         op: impl FnOnce(&mut ProjectStore, &EventBus) -> StoreResult<T> + Send + 'static,
     ) -> Result<T, RuntimeError> {
         let (tx, rx) = oneshot::channel();
+        let gate = self.gate.clone();
         let job: WriteOp = Box::new(move |store, events| {
+            let running = gate.as_ref().map(WriteGate::enter);
+            if matches!(running, Some(None)) {
+                return;
+            }
             let _ = tx.send(op(store, events));
         });
         self.tx

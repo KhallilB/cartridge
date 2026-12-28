@@ -2,32 +2,33 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc as sync_mpsc, Arc, RwLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex, Semaphore};
 
 use cartridge_lib::adapters::gba_platform::GbaPlatformAdapter;
 use cartridge_lib::adapters::gen3_engine::Gen3Adapter;
 use cartridge_lib::agent::guidance::GUIDANCE;
 use cartridge_lib::homebrew_fixture::build_homebrew_rom;
+use cartridge_lib::mcp::chat_key::ChatKey;
 use cartridge_lib::mcp::manifest::SessionManifest;
 use cartridge_lib::mcp::protocol::MCP_PROTOCOL_VERSION;
 use cartridge_lib::mcp::{start_mcp_server, McpConfig, McpServerHandle};
 use cartridge_lib::persistence::store::ProjectStore;
 use cartridge_lib::runtime::entities::{register_entity_commands, AdapterCatalog};
-use cartridge_lib::runtime::events::{EventBus, StudioEventKind};
+use cartridge_lib::runtime::events::{EventBus, StudioEvent, StudioEventKind};
 use cartridge_lib::runtime::patch::register_patch_commands;
 use cartridge_lib::runtime::project::register_project_commands_with_adapters;
 use cartridge_lib::runtime::registry::{
-    register_core_commands_with_adapters, CallerKind, CommandContext, CommandMeta, CommandRegistry,
-    RiskLevel,
+    register_core_commands_with_adapters, CallerKind, CommandContext, CommandHandler, CommandMeta,
+    CommandRegistry, RiskLevel,
 };
-use cartridge_lib::runtime::writer::ProjectWriter;
+use cartridge_lib::runtime::writer::{Clock, ProjectWriter};
 use cartridge_lib::sdk::{
     AdapterError, BytePatch, CapabilityKind, EntityId, EntityRecord, EntitySchema, EntitySummary,
     GameAdapter, PlatformAdapter, ProfileMatch, RomHeader, StagedEdit,
@@ -1902,4 +1903,544 @@ async fn an_agent_is_not_told_to_get_around_records_that_are_read_only() {
     });
     let suggestion = studio.read("changes_propose", change).await;
     assert_eq!(suggestion["status"], "pending");
+}
+
+/// Projects p1 and p2 open in Cartridge, with tools and a clock that a test can hold.
+struct ChatStudio {
+    handle: McpServerHandle,
+    outside_token: String,
+    registry: Arc<CommandRegistry>,
+    writer: ProjectWriter,
+    events: broadcast::Receiver<StudioEvent>,
+    /// One message for each `slow_tool` call that began.
+    slow_began: mpsc::UnboundedReceiver<()>,
+    finish_slow: Arc<Semaphore>,
+    hold_next_save: Arc<AtomicBool>,
+    save_held: mpsc::UnboundedReceiver<()>,
+    finish_save: sync_mpsc::Sender<()>,
+    _dir: TempDir,
+}
+
+fn test_tool(name: &str, risk: RiskLevel) -> CommandMeta {
+    CommandMeta {
+        name: name.into(),
+        description: "A tool for tests".into(),
+        risk,
+        required_capabilities: vec![],
+        input_schema: json!({"type": "object"}),
+    }
+}
+
+impl ChatStudio {
+    async fn open(tag: &str) -> Self {
+        Self::with_timeout(tag, Duration::from_secs(30)).await
+    }
+
+    async fn with_timeout(tag: &str, call_timeout: Duration) -> Self {
+        let (rt, mut registry) = build_runtime_for(tag, Arc::new(LampAdapter::new()));
+        let store = ProjectStore::open_unchecked(&rt.dir.0).expect("open store");
+        let hold_next_save = Arc::new(AtomicBool::new(false));
+        let (held_tx, save_held) = mpsc::unbounded_channel();
+        let (finish_save, finish_rx) = sync_mpsc::channel();
+        let (hold, finish_rx) = (
+            Arc::clone(&hold_next_save),
+            std::sync::Mutex::new(finish_rx),
+        );
+        // Checkpoints read the clock while they are saved, so holding it holds the save.
+        let clock: Clock = Arc::new(move || {
+            if hold.swap(false, Ordering::SeqCst) {
+                held_tx.send(()).expect("report the held save");
+                finish_rx.lock().expect("lock").recv().expect("finish");
+            }
+            1_000
+        });
+        let writer =
+            ProjectWriter::spawn_with_clock(store, rt.events.clone(), clock).expect("spawn writer");
+        for id in ["p1", "p2"] {
+            writer
+                .create_project(id, "Lamps", &lamp_rom())
+                .await
+                .expect("create project");
+        }
+
+        let (began, slow_began) = mpsc::unbounded_channel();
+        let finish_slow = Arc::new(Semaphore::new(0));
+        let finish = Arc::clone(&finish_slow);
+        let slow: CommandHandler = Arc::new(move |_, _| {
+            let (began, finish) = (began.clone(), Arc::clone(&finish));
+            Box::pin(async move {
+                began.send(()).expect("report the slow call");
+                finish.acquire().await.expect("finish").forget();
+                Ok(json!({"slow": "done"}))
+            })
+        });
+        let save: CommandHandler = Arc::new(|_, c| {
+            Box::pin(async move {
+                c.writer.pin_checkpoint("p1", 0, "Slow save").await?;
+                Ok(json!({}))
+            })
+        });
+        for (name, risk, handler) in [
+            ("slow_tool", RiskLevel::ReadOnly, slow),
+            ("save_tool", RiskLevel::StageProposal, save),
+        ] {
+            registry
+                .register(test_tool(name, risk), handler)
+                .expect("register test tool");
+        }
+
+        let registry = Arc::new(registry);
+        let events = rt.events.subscribe();
+        let mut config = McpConfig::new(rt.dir.0.clone());
+        config.call_timeout = call_timeout;
+        let handle = start_mcp_server(
+            config,
+            Arc::clone(&registry),
+            writer.clone(),
+            rt.events,
+            rt.caps,
+        )
+        .await
+        .expect("start mcp server");
+        Self {
+            outside_token: key_in(handle.manifest_path()),
+            handle,
+            registry,
+            writer,
+            events,
+            slow_began,
+            finish_slow,
+            hold_next_save,
+            save_held,
+            finish_save,
+            _dir: rt.dir,
+        }
+    }
+
+    fn open_chat(&self) -> ChatKey {
+        self.handle
+            .open_chat_key("p1", "scripted")
+            .expect("open chat key")
+    }
+
+    /// Sends a tool call in the background, so a test can act while it runs.
+    fn start_call(
+        &self,
+        token: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> tokio::task::JoinHandle<(u16, Value)> {
+        let (addr, token, body) = (
+            self.handle.addr(),
+            token.to_owned(),
+            tool_call(tool, arguments),
+        );
+        tokio::spawn(async move { post_mcp(addr, &token, &body).await })
+    }
+
+    async fn call(&self, token: &str, tool: &str, arguments: Value) -> Value {
+        let (status, answer) = self
+            .start_call(token, tool, arguments)
+            .await
+            .expect("join call");
+        assert_eq!(status, 200, "{answer}");
+        answer
+    }
+
+    async fn ask(&self, token: &str, method: &str) -> (u16, Value) {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method});
+        post_mcp(self.handle.addr(), token, &body).await
+    }
+
+    /// The next tool activity shown in the chat.
+    async fn next_tool_event(&mut self) -> StudioEvent {
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(5), self.events.recv());
+            let event = next.await.expect("tool event").expect("open bus");
+            if event.kind == StudioEventKind::AgentToolCall {
+                return event;
+            }
+        }
+    }
+
+    fn events_so_far(&mut self) -> Vec<StudioEvent> {
+        std::iter::from_fn(|| self.events.try_recv().ok()).collect()
+    }
+
+    async fn suggestions(&self) -> usize {
+        let mut count = 0;
+        for id in ["p1", "p2"] {
+            count += self.writer.list_proposals(id).await.expect("list").len();
+        }
+        count
+    }
+}
+
+fn tool_call(tool: &str, arguments: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments}
+    })
+}
+
+fn key_in(path: &std::path::Path) -> String {
+    let manifest = fs::read_to_string(path).expect("read manifest");
+    let manifest: SessionManifest = serde_json::from_str(&manifest).expect("parse manifest");
+    manifest.token
+}
+
+/// What the model reads from a tool result that reports a failure.
+fn readable_failure(answer: &Value) -> Value {
+    assert_eq!(answer["result"]["isError"], true, "{answer}");
+    let text = answer["result"]["content"][0]["text"].as_str();
+    serde_json::from_str(text.expect("text")).expect("JSON text")
+}
+
+fn pin_suggestion(project_id: Value, request_id: &str) -> Value {
+    json!({
+        "project_id": project_id, "request_id": request_id, "expected_revision": 0,
+        "rev": 0, "label": "Before lamps"
+    })
+}
+
+#[tokio::test]
+async fn a_chat_key_lists_only_tools_that_read_or_suggest() {
+    let studio = ChatStudio::open("chat-list").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+
+    // An agent program connects and lists tools before the first message.
+    for method in ["initialize", "ping"] {
+        let (status, answer) = studio.ask(&key, method).await;
+        assert_eq!((status, &answer["error"]), (200, &Value::Null), "{method}");
+    }
+    let (_, answer) = studio.ask(&key, "tools/list").await;
+    let listed: BTreeSet<_> = answer["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|t| t["name"].as_str().expect("name").to_owned())
+        .collect();
+    assert!(listed.contains("entity_get") && listed.contains("entity_propose"));
+    for tool in studio.registry.list_commands(&BTreeSet::new()) {
+        let open = matches!(tool.risk, RiskLevel::ReadOnly | RiskLevel::StageProposal);
+        assert_eq!(listed.contains(&tool.name), open, "{}", tool.name);
+    }
+}
+
+#[tokio::test]
+async fn a_chat_key_cannot_approve() {
+    let studio = ChatStudio::open("chat-approve").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    let _message = chat.answer("turn-1");
+
+    let suggested = studio
+        .call(
+            &key,
+            "checkpoint_pin_propose",
+            pin_suggestion(json!("p1"), "r1"),
+        )
+        .await;
+    assert_eq!(suggested["result"]["isError"], false, "{suggested}");
+    let suggestion = &studio.writer.list_proposals("p1").await.expect("list")[0];
+    for (tool, code) in [
+        ("changes_commit", "LOCAL_APPROVAL_REQUIRED"),
+        ("project_delete", "LOCAL_APPROVAL_REQUIRED"),
+        ("patch_export", "CAPABILITY_DENIED"),
+    ] {
+        let target = json!({"project_id": "p1", "proposal_id": suggestion.id});
+        let answer = studio.call(&key, tool, target).await;
+        assert_eq!(answer["error"]["data"]["code"], code, "{tool}: {answer}");
+    }
+    let after = studio.writer.list_proposals("p1").await.expect("list");
+    assert_eq!(after[0].status, "pending");
+}
+
+#[tokio::test]
+async fn a_chat_key_cannot_suggest_in_another_project() {
+    let studio = ChatStudio::open("chat-project").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+
+    for tool in studio.registry.list_commands(&BTreeSet::new()) {
+        if tool.risk != RiskLevel::StageProposal {
+            continue;
+        }
+        let _message = chat.answer("turn-1");
+        for project in [json!("p2"), json!(["p1"]), json!(" p1"), Value::Null] {
+            let answer = studio
+                .call(&key, &tool.name, pin_suggestion(project, "r1"))
+                .await;
+            assert_eq!(
+                readable_failure(&answer)["message"],
+                "This chat can only suggest changes in the project it was opened for",
+                "{}",
+                tool.name
+            );
+        }
+        let answer = studio.call(&key, &tool.name, json!({})).await;
+        readable_failure(&answer);
+    }
+    assert_eq!(studio.suggestions().await, 0);
+}
+
+#[tokio::test]
+async fn a_chat_key_is_refused_between_messages() {
+    let mut studio = ChatStudio::open("chat-between").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    let suggest = |id: &str| pin_suggestion(json!("p1"), id);
+
+    let early = studio
+        .call(&key, "checkpoint_pin_propose", suggest("r1"))
+        .await;
+    assert_eq!(early["error"]["data"]["code"], "CANCELLED", "{early}");
+
+    // The rest of a batch from the first message must not run in the second.
+    let first = chat.answer("turn-1");
+    let batch = json!([
+        tool_call("slow_tool", json!({})),
+        tool_call("checkpoint_pin_propose", suggest("r2"))
+    ]);
+    let (addr, token) = (studio.handle.addr(), key.clone());
+    let batch = tokio::spawn(async move { post_mcp(addr, &token, &batch).await });
+    studio.slow_began.recv().await.expect("slow call began");
+    drop(first);
+    let second = chat.answer("turn-2");
+    let (_, answers) = batch.await.expect("join batch");
+    for answer in answers.as_array().expect("answers") {
+        assert_eq!(answer["error"]["data"]["code"], "CANCELLED", "{answer}");
+    }
+
+    drop(second);
+    let late = studio
+        .call(&key, "checkpoint_pin_propose", suggest("r3"))
+        .await;
+    assert_eq!(late["error"]["data"]["code"], "CANCELLED", "{late}");
+    assert_eq!(studio.suggestions().await, 0);
+}
+
+#[tokio::test]
+async fn a_call_that_arrives_across_two_messages_is_refused() {
+    let studio = ChatStudio::open("chat-across").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    let body = tool_call("checkpoint_pin_propose", pin_suggestion(json!("p1"), "r1")).to_string();
+
+    let first = chat.answer("turn-1");
+    let mut stream = TcpStream::connect(studio.handle.addr())
+        .await
+        .expect("connect");
+    let head = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {key}\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+        studio.handle.port(),
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.expect("write head");
+    // The server asks for the body only once it has read the key.
+    let mut go_on = [0u8; 25];
+    stream.read_exact(&mut go_on).await.expect("100 Continue");
+    assert!(go_on.starts_with(b"HTTP/1.1 100"));
+    drop(first);
+    let _second = chat.answer("turn-2");
+    stream.write_all(body.as_bytes()).await.expect("write body");
+
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.expect("read");
+    assert!(answer.contains("CANCELLED"), "{answer}");
+    assert_eq!(studio.suggestions().await, 0);
+}
+
+#[tokio::test]
+async fn a_chat_key_stops_when_the_chat_ends() {
+    let studio = ChatStudio::open("chat-ends").await;
+    let (chat, other) = (studio.open_chat(), studio.open_chat());
+    let (path, other_path) = (
+        chat.manifest_path().to_owned(),
+        other.manifest_path().to_owned(),
+    );
+    let (key, other_key) = (key_in(&path), key_in(&other_path));
+    assert!(path != other_path && key != other_key && key != studio.outside_token);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).expect("stat").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    drop(chat);
+    assert!(!path.exists(), "the key's file must go with the chat");
+    for method in ["initialize", "ping", "tools/list", "tools/call"] {
+        assert_eq!(studio.ask(&key, method).await.0, 401, "{method}");
+    }
+    assert_eq!(studio.ask(&other_key, "ping").await.0, 200);
+    assert_eq!(studio.ask(&studio.outside_token, "ping").await.0, 200);
+
+    // Quitting ends the process without dropping the chat.
+    studio.handle.shutdown_now();
+    assert!(
+        !other_path.exists(),
+        "quitting must remove a live chat's key"
+    );
+}
+
+#[tokio::test]
+async fn stop_cancels_only_that_chats_calls() {
+    let mut studio = ChatStudio::open("chat-stop").await;
+    let (chat, other) = (studio.open_chat(), studio.open_chat());
+    let (key, other_key) = (key_in(chat.manifest_path()), key_in(other.manifest_path()));
+    let message = chat.answer("turn-1");
+    let _other_message = other.answer("turn-2");
+    let stopped = studio.start_call(&key, "slow_tool", json!({}));
+    let others = [&other_key, &studio.outside_token]
+        .map(|token| studio.start_call(token, "slow_tool", json!({})));
+    for _ in 0..3 {
+        studio.slow_began.recv().await.expect("slow call began");
+    }
+
+    drop(message);
+    let (_, stopped) = stopped.await.expect("join stopped call");
+    assert_eq!(stopped["error"]["data"]["code"], "CANCELLED", "{stopped}");
+    studio.finish_slow.add_permits(2);
+    for call in others {
+        let (_, answer) = call.await.expect("join other call");
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn stop_drops_a_suggestion_that_waits_to_be_saved() {
+    let mut studio = ChatStudio::open("chat-queued").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    studio.hold_next_save.store(true, Ordering::SeqCst);
+    let writer = studio.writer.clone();
+    let busy = tokio::spawn(async move { writer.pin_checkpoint("p1", 0, "Busy").await });
+    studio.save_held.recv().await.expect("save held");
+
+    let message = chat.answer("turn-1");
+    let suggestion = pin_suggestion(json!("p1"), "r1");
+    let call = studio.start_call(&key, "checkpoint_pin_propose", suggestion);
+    // On this one-thread runtime the suggestion is already queued when this event is read.
+    studio.next_tool_event().await;
+    drop(message);
+    studio.finish_save.send(()).expect("finish the save");
+
+    busy.await.expect("join").expect("the person's save");
+    call.await.expect("join call");
+    assert_eq!(studio.suggestions().await, 0);
+    let after = studio.events_so_far();
+    assert!(after
+        .iter()
+        .all(|e| e.kind != StudioEventKind::ProposalCreated));
+}
+
+#[tokio::test]
+async fn stop_waits_for_a_suggestion_that_is_being_saved() {
+    let mut studio = ChatStudio::open("chat-saving").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    let message = chat.answer("turn-1");
+    studio.hold_next_save.store(true, Ordering::SeqCst);
+    let call = studio.start_call(&key, "save_tool", json!({"project_id": "p1"}));
+    studio.save_held.recv().await.expect("save held");
+
+    let finish = studio.finish_save.clone();
+    let person = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        finish.send(()).expect("finish the save");
+    });
+    drop(message);
+    let shown = studio.events_so_far();
+    assert!(shown
+        .iter()
+        .any(|e| e.kind == StudioEventKind::CheckpointPinned));
+    person.join().expect("join");
+    call.await.expect("join call");
+    assert!(
+        studio.events_so_far().is_empty(),
+        "nothing appears after Stop"
+    );
+}
+
+#[tokio::test]
+async fn the_server_reports_a_chats_tool_calls() {
+    let mut studio = ChatStudio::open("chat-reports").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    let message = chat.answer("turn-1");
+
+    let lamp = |id: &str| json!({"project_id": "p1", "schema_id": "lamps", "entity_id": id});
+    let mut ids = BTreeSet::new();
+    for (lamp, status) in [(lamp("0"), "completed"), (lamp("9"), "error")] {
+        studio.call(&key, "entity_get", lamp).await;
+        let (started, ended) = (
+            studio.next_tool_event().await,
+            studio.next_tool_event().await,
+        );
+        assert_eq!((&*started.project_id, &*ended.project_id), ("p1", "p1"));
+        let id = started.payload["call_id"].clone();
+        assert_eq!(
+            started.payload,
+            json!({"turn_id": "turn-1", "call_id": id, "tool": "entity_get", "status": "started"})
+        );
+        assert_eq!(ended.payload["status"], status);
+        assert_eq!(ended.payload["call_id"], id);
+        assert_eq!(ended.payload["turn_id"], "turn-1");
+        let details = ["code", "message"].map(|field| ended.payload[field].is_string());
+        assert_eq!(details, [status == "error"; 2]);
+        assert_eq!(ended.payload["result"].is_object(), status == "completed");
+        assert!(ids.insert(id.to_string()));
+    }
+    studio
+        .call(&studio.outside_token, "slow_missing", json!({}))
+        .await;
+    assert!(
+        studio.events_so_far().is_empty(),
+        "outside calls aren't chat activity"
+    );
+    drop(message);
+
+    // Calls that run at once share one count, and each message starts a new one.
+    let _message = chat.answer("turn-2");
+    let calls: Vec<_> = (0..30)
+        .map(|_| studio.start_call(&key, "slow_tool", json!({})))
+        .collect();
+    for _ in 0..24 {
+        studio.slow_began.recv().await.expect("slow call began");
+    }
+    studio.finish_slow.add_permits(30);
+    let mut refused = 0;
+    for call in calls {
+        let (_, answer) = call.await.expect("join call");
+        if answer["result"]["isError"] == true {
+            refused += 1;
+            let why = readable_failure(&answer)["message"].to_string();
+            assert!(why.contains("no tool calls left"), "{why}");
+        }
+    }
+    assert_eq!(refused, 6);
+    let started: BTreeSet<_> = studio
+        .events_so_far()
+        .iter()
+        .filter(|e| e.payload["status"] == "started")
+        .map(|e| e.payload["call_id"].to_string())
+        .collect();
+    assert_eq!(started.len(), 24);
+}
+
+#[tokio::test]
+async fn a_chats_call_that_runs_out_of_time_is_reported() {
+    let mut studio = ChatStudio::with_timeout("chat-timeout", Duration::from_millis(50)).await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    let _message = chat.answer("turn-1");
+    studio.call(&key, "slow_tool", json!({})).await;
+    assert_eq!(studio.next_tool_event().await.payload["status"], "started");
+    let ended = studio.next_tool_event().await.payload;
+    assert_eq!(
+        (&ended["status"], &ended["code"]),
+        (&json!("error"), &json!("TIMEOUT"))
+    );
 }

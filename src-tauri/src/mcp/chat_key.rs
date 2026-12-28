@@ -1,6 +1,8 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -12,6 +14,9 @@ use crate::runtime::registry::{CommandMeta, RiskLevel, RuntimeError};
 use crate::runtime::writer::WriteGate;
 
 const OTHER_PROJECT: &str = "This chat can only suggest changes in the project it was opened for";
+
+const FILE_PREFIX: &str = "mcp-chat-";
+const OLD: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// One in-app chat's access to the MCP server. Dropping it deletes its file and ends the key.
 pub struct ChatKey {
@@ -135,7 +140,7 @@ impl ChatKeys {
         agent: &str,
     ) -> Result<ChatKey, McpError> {
         let token = generate_session_token()?;
-        let filename = format!("mcp-chat-{}.json", generate_session_token()?);
+        let filename = format!("{FILE_PREFIX}{}.json", generate_session_token()?);
         let manifest = SessionManifest::new(port, token.clone());
         let file = ManifestGuard::write_atomic(dir, &filename, &manifest)?;
         let chat = Arc::new(Chat {
@@ -170,6 +175,19 @@ impl ChatKeys {
     pub(crate) fn end_all(&self) {
         let chats = std::mem::take(&mut *lock(&self.0));
         chats.iter().for_each(|chat| chat.end());
+    }
+}
+
+/// Removes key files left by a crash. A newer one may belong to another running Cartridge.
+pub(crate) fn clear_old_files(dir: &Path) {
+    for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        let modified = file.metadata().and_then(|m| m.modified()).ok();
+        let is_old = modified.and_then(|t| t.elapsed().ok()) > Some(OLD);
+        if is_old && name.starts_with(FILE_PREFIX) && name.ends_with(".json") {
+            let _ = fs::remove_file(file.path());
+        }
     }
 }
 

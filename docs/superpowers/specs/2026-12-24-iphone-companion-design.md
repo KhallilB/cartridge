@@ -286,7 +286,7 @@ Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top a
 - A and B split halfway between them. Within 9 points of the split, one thumb presses both.
 - The camera is the desktop's, 20 units back and tilted 0.4, so a key and its touch area line up.
 - Other screens follow the same rules at their own size. On an upright screen that is short for its width, the dock and the top row get smaller first. If that isn't enough, everything gets narrower, the game too, in the middle between the side edges. Beside a real controller the game keeps the whole width between them.
-- All 16 sizes checked, from 320 × 568 to 956 × 440, keep every touch area at 44 points or more with none overlapping. From 375 × 553 up, each direction of an upright D-pad has 44 as well. Among them are an iPhone Duo folded, 466 × 678, and open, 669 × 951. Folded, its camera and clock take 84 points on the right. Its edges when open aren't measured yet, so those were tried with three sets.
+- All 31 screen and safe-area cases checked, from 320 × 568 to 956 × 440, keep every touch area at 44 points or more with none overlapping. From 375 × 553 up, each direction of an upright D-pad has 44 as well. Among them are an iPhone Duo folded, 466 × 678 upright and 678 × 466 sideways with its 84-point camera and clock column tried on every edge, and open, 669 × 951 upright and 951 × 669 sideways. Standard candy-bar sideways iPhones keep their approved placement beside the centred island and thin Home bar; any top, deeper bottom, asymmetric or wider side safe-area inset shifts the sideways controls and game inside it. Its edges when open aren't measured yet, so several sets are tried.
 - Turning the phone releases every key.
 
 ## Controls

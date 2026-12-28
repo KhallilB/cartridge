@@ -83,19 +83,19 @@ Task 9 waits on Khallil, so it is built early, straight after Task 2, and other 
 
 **Files:** the spec, ADR-0018 to ADR-0020, the ADR index, the two amended ADRs, this plan, Found, `waveboard.json` and `.waveboard/tasks/`.
 
-- [ ] **Step 1:** One ticket for each of Tasks 2 to 20 under a parent, area `ios` or `emulator`, dependencies as in the table, each AC naming its test command.
-- [ ] **Step 2:** Run `waveboard task check --all --allow-blocked-drafts`. Expected: no errors.
-- [ ] **Step 3:** Commit: `docs(ios): decide how the iPhone app plays, connects and saves`
+- [x] **Step 1:** One ticket for each of Tasks 2 to 20 under a parent, area `ios` or `emulator`, dependencies as in the table, each AC naming its test command.
+- [x] **Step 2:** Run `waveboard task check --all --allow-blocked-drafts`. Expected: no errors.
+- [x] **Step 3:** Commit: `docs(ios): decide how the iPhone app plays, connects and saves`
 
 ### Task 2: The desktop plays sound
 
 **Found:** A2. **Files:** Modify `src-tauri/src/emulator/{mgba_ffi,test_rom}.rs`.
 
-- [ ] **Step 1:** Add `build_tone_rom() -> Vec<u8>` to `test_rom.rs`: turns sound on (`SOUNDCNT_X` 0x80, `SOUNDCNT_L` 0xFF77, `SOUNDCNT_H` 2) and starts a steady 440 Hz square wave on channel 1, then idles.
-- [ ] **Step 2:** Failing test `a_playing_tone_is_heard`: run 30 frames, drain all sound, and expect the loudest sample above 1,000. It is 0 today. Add `silence_stays_silent` with the homebrew game: loudest is 0.
-- [ ] **Step 3:** Set the `volume` default to `0x100` beside the other three in `MgbaCore::new`. Run `cargo test -p cartridge emulator`. Expected: pass.
-- [ ] **Step 4:** Run the whole Rust check. Saves and moments made before this must still load: the existing state tests cover it.
-- [ ] **Step 5:** Commit: `fix(emulator): play the game's sound`
+- [x] **Step 1:** Add `build_tone_rom() -> Vec<u8>` to `test_rom.rs`: turns sound on (`SOUNDCNT_X` 0x80, `SOUNDCNT_L` 0xFF77, `SOUNDCNT_H` 2) and starts a steady 440 Hz square wave on channel 1, then idles.
+- [x] **Step 2:** Failing test `a_playing_tone_is_heard`: run 30 frames, drain all sound, and expect the loudest sample above 1,000. It is 0 today. Add `silence_stays_silent` with the homebrew game: loudest is 0.
+- [x] **Step 3:** Set the `volume` default to `0x100` beside the other three in `MgbaCore::new`. Run `cargo test -p cartridge emulator`. Expected: pass.
+- [x] **Step 4:** Run the whole Rust check. Saves and moments made before this must still load: the existing state tests cover it.
+- [x] **Step 5:** Commit: `fix(emulator): play the game's sound`
 
 ### Task 3: A game that answers every key
 
@@ -139,11 +139,11 @@ void     cc_pin_clock(cc_core *, int64_t unix_seconds);              // for test
 void     cc_fit_save_chip_and_clock(cc_core *, const char code[4]);  // for made-up games; before cc_load_game
 ```
 
-- [ ] **Step 1:** Move the flags. `build.rs` reads the file, watches it with `rerun-if-changed`, and stops with a clear message on a line without `=`. Run `cargo test -p cartridge emulator`. Expected: the same tests pass as before.
-- [ ] **Step 2:** Write `build-core.sh`: `iphoneos` arm64, `iphonesimulator` arm64 and Mac arm64 + x86_64, in parallel, then `ios/build/CartridgeCore.xcframework`. It stops when the submodule is missing or its commit isn't the one in the file, and does nothing when neither the flags, the shim nor the commit changed. `--self-test` proves the three refusals with made-up inputs and builds nothing.
-- [ ] **Step 3:** Failing tests that call the C layer directly, with the homebrew game's words built in the test: red, then green while A is held; alpha is 255 everywhere; a 100-byte file is refused; a state of the wrong length is refused; two states of the same moment are equal byte for byte; version is 7 and the commit matches the file.
-- [ ] **Step 4:** Implement the C layer. Silent logger first, volume `0x100`, state buffers zeroed and aligned inside it.
-- [ ] **Step 5:** Run `ios/scripts/build-core.sh && swift test --package-path ios/CartridgeKit`. Expected: pass. Commit: `feat(ios): build the desktop's emulator for iPhone`
+- [x] **Step 1:** Move the flags. `build.rs` reads the file, watches it with `rerun-if-changed`, and stops with a clear message on a line without `=`. Run `cargo test -p cartridge emulator`. Expected: the same tests pass as before.
+- [x] **Step 2:** Write `build-core.sh`: `iphoneos` arm64, `iphonesimulator` arm64 and Mac arm64 + x86_64, in parallel, then `ios/build/CartridgeCore.xcframework`. It stops when the submodule is missing or its commit isn't the one in the file, and does nothing when neither the flags, the shim nor the commit changed. `--self-test` proves the three refusals with made-up inputs and builds nothing.
+- [x] **Step 3:** Failing tests that call the C layer directly, with the homebrew game's words built in the test: red, then green while A is held; alpha is 255 everywhere; a 100-byte file is refused; a state of the wrong length is refused; two states of the same moment are equal byte for byte; version is 7 and the commit matches the file.
+- [x] **Step 4:** Implement the C layer. Silent logger first, volume `0x100`, state buffers zeroed and aligned inside it.
+- [x] **Step 5:** Run `ios/scripts/build-core.sh && swift test --package-path ios/CartridgeKit`. Expected: pass. Commit: `feat(ios): build the desktop's emulator for iPhone`
 
 ### Task 5: The emulator from Swift
 
@@ -166,8 +166,8 @@ public enum GameCoreError: Error, Equatable, Sendable { case notAGame, stateRefu
 public struct KeySet: OptionSet, Hashable, Sendable { public let rawValue: UInt16 }  // .a … .l
 ```
 
-- [ ] **Step 1:** One failing test for each of the nine rules in A5, named for what a player would lose: a save never gets shorter than the one installed; loading an old state keeps the current save; a chip found late still gets its save; `resume` puts back the moment's own save; a new game never starts with the last game's save; an empty save is refused; sound keeps its rate after a reset.
-- [ ] **Step 2:** Implement. Run `swift test --package-path ios/CartridgeKit --filter GameCore`. Expected: pass. Commit: `feat(ios): run a game from Swift with the desktop's save rules`
+- [x] **Step 1:** One failing test for each of the nine rules in A5, named for what a player would lose: a save never gets shorter than the one installed; loading an old state keeps the current save; a chip found late still gets its save; `resume` puts back the moment's own save; a new game never starts with the last game's save; an empty save is refused; sound keeps its rate after a reset.
+- [x] **Step 2:** Implement. Run `swift test --package-path ios/CartridgeKit --filter GameCore`. Expected: pass. Commit: `feat(ios): run a game from Swift with the desktop's save rules`
 
 ### Task 6: A moment as bytes
 
@@ -192,8 +192,8 @@ public struct Moment: Equatable, Sendable { public var gameSHA256, mgbaCommit: D
 extension GameCore { public func resume(_ moment: Moment) throws(GameCoreError) }   // an empty save means none
 ```
 
-- [ ] **Step 1:** Failing tests on both sides: a round trip is equal; both read `moment.bin` to the same fields and write it back unchanged; every shorter copy is `Truncated` or `NotAMoment`; a declared save of 300 KiB is `TooLarge` before anything is allocated; an empty save is none; another game, commit or version is refused by name.
-- [ ] **Step 2:** Implement both. Run `cargo test -p cartridge moment` and `swift test --package-path ios/CartridgeKit --filter Moment`. Expected: pass. Commit: `feat(emulator): keep a running game's moment as bytes`
+- [x] **Step 1:** Failing tests on both sides: a round trip is equal; both read `moment.bin` to the same fields and write it back unchanged; every shorter copy is `Truncated` or `NotAMoment`; a declared save of 300 KiB is `TooLarge` before anything is allocated; an empty save is none; another game, commit or version is refused by name.
+- [x] **Step 2:** Implement both. Run `cargo test -p cartridge moment` and `swift test --package-path ios/CartridgeKit --filter Moment`. Expected: pass. Commit: `feat(emulator): keep a running game's moment as bytes`
 
 ### Task 7: Prove a moment moves, and keep proving it
 
@@ -201,12 +201,12 @@ extension GameCore { public func resume(_ moment: Moment) throws(GameCoreError) 
 
 **Files:** Create `src-tauri/examples/moment_probe.rs`, `ios/CartridgeKit/Sources/moment-probe/main.swift`, `ios/scripts/check-moments.sh`, `.github/workflows/ci-ios.yml`. Modify `src-tauri/{Cargo.toml,src/emulator/mod.rs}`, `docs/contributing.md`, ADR-0018.
 
-- [ ] **Step 1:** A `made-up-games` cargo feature opens `test_rom`, `pin_clock` and `fit_save_chip_and_clock` to the example, which lists it under `required-features`. Both probes take the same commands, with the clock pinned to 1,767,225,600 and `TZ=UTC`: `games <dir>` (Rust only; homebrew, battery, flash and play-test games), `write <game> <out>` (120 frames with keys `frame % 7 == 0 ? A : 0`, then a moment) and `play <game> <moment>` (resume, 60 more frames, then print the SHA-256 of all 60 pictures, of the state, of the save and of the sound).
-- [ ] **Step 2:** `check-moments.sh` runs every writer against every player for each game: Rust arm64, Rust x86_64, Swift arm64, Swift x86_64 under Rosetta, and the Swift simulator build. It compares loaded with loaded, prints a table and exits 1 on any difference. A target this machine can't run is `not run`, never a pass. It makes its own simulator and deletes it.
-- [ ] **Step 3:** Prove the check can fail: `CARTRIDGE_PROBE_BREAK=1` flips one state byte, and the script must exit 1.
-- [ ] **Step 4:** Run it. Expected: every cell `same` or `not run`. Put the table in the pull request and the result in ADR-0018 under Executed.
-- [ ] **Step 5:** `ci-ios.yml`, on `macos-latest`, only for changes to `ios/**`, `third_party/**`, `fixtures/{shared,play_test}/**` and `src-tauri/src/emulator/**`: build the core, `swift test`, `check-moments.sh`. Add its row to `docs/contributing.md`.
-- [ ] **Step 6:** Commit: `test(emulator): prove a running game moves between desktop and iPhone`
+- [x] **Step 1:** A `made-up-games` cargo feature opens `test_rom`, `pin_clock` and `fit_save_chip_and_clock` to the example, which lists it under `required-features`. Both probes take the same commands, with the clock pinned to 1,767,225,600 and `TZ=UTC`: `games <dir>` (Rust only; homebrew, battery, flash and play-test games), `write <game> <out>` (120 frames with keys `frame % 7 == 0 ? A : 0`, then a moment) and `play <game> <moment>` (resume, 60 more frames, then print the SHA-256 of all 60 pictures, of the state, of the save and of the sound).
+- [x] **Step 2:** `check-moments.sh` runs every writer against every player for each game: Rust arm64, Rust x86_64, Swift arm64, Swift x86_64 under Rosetta, and the Swift simulator build. It compares loaded with loaded, prints a table and exits 1 on any difference. A target this machine can't run is `not run`, never a pass. It makes its own simulator and deletes it.
+- [x] **Step 3:** Prove the check can fail: `CARTRIDGE_PROBE_BREAK=1` flips one state byte, and the script must exit 1.
+- [x] **Step 4:** Run it. Expected: every cell `same` or `not run`. Put the table in the pull request and the result in ADR-0018 under Executed.
+- [x] **Step 5:** `ci-ios.yml`, on `macos-latest`, only for changes to `ios/**`, `third_party/**`, `fixtures/{shared,play_test}/**` and `src-tauri/src/emulator/**`: build the core, `swift test`, `check-moments.sh`. Add its row to `docs/contributing.md`.
+- [x] **Step 6:** Commit: `test(emulator): prove a running game moves between desktop and iPhone`
 
 ### Task 8: Shared numbers
 
@@ -224,9 +224,9 @@ public struct Scheme: Sendable, Identifiable { public static let all: [Scheme]; 
   public let film, body, deep, metal: SIMD3<Float>; public let ridges: [SIMD3<Float>] }     // linear sRGB
 ```
 
-- [ ] **Step 1:** `shared-fixtures.mjs` writes the JSON from the TypeScript sources: spring constants with 30 steps from 0 to 1 at 1/60 s and one reversal at step 10; each scheme's film, body, deep, the fixed metal from C4 and 12 ridge colours as linear sRGB to 6 places; the ten key bits; the Nintendo and Xbox orders, dead zone .35, and fast, tray and load-version buttons. The last three are decided in the JSON itself, since the desktop has none.
-- [ ] **Step 2:** Failing tests: TypeScript compares its sources with the files; both compare springs to 1e-12, and Swift compares colours to 1e-5; Rust compares the key bits with `emulator::core`. Colours reach Swift as resources of the package.
-- [ ] **Step 3:** Port `stepSpring` and `Axis`. Run `npx vitest run src/ui/sharedFixtures.test.ts`, `cargo test -p cartridge --test shared_fixtures` and `swift test --package-path ios/CartridgeKit --filter Shared`. Expected: pass. Commit: `test: share design numbers between desktop and iPhone`
+- [x] **Step 1:** `shared-fixtures.mjs` writes the JSON from the TypeScript sources: spring constants with 30 steps from 0 to 1 at 1/60 s and one reversal at step 10; each scheme's film, body, deep, the fixed metal from C4 and 12 ridge colours as linear sRGB to 6 places; the ten key bits; the Nintendo and Xbox orders, dead zone .35, and fast, tray and load-version buttons. The last three are decided in the JSON itself, since the desktop has none.
+- [x] **Step 2:** Failing tests: TypeScript compares its sources with the files; both compare springs to 1e-12, and Swift compares colours to 1e-5; Rust compares the key bits with `emulator::core`. Colours reach Swift as resources of the package.
+- [x] **Step 3:** Port `stepSpring` and `Axis`. Run `npx vitest run src/ui/sharedFixtures.test.ts`, `cargo test -p cartridge --test shared_fixtures` and `swift test --package-path ios/CartridgeKit --filter Shared`. Expected: pass. Commit: `test: share design numbers between desktop and iPhone`
 
 ### Task 9: The moving mock-up
 
@@ -271,7 +271,7 @@ public struct TouchTracker { public init(layout: ControllerLayout)
 
 Rules the tests fix: the D-pad gives eight equal 45° directions, nothing within 9 points of its middle (the approved look), and keeps its finger until lifted. Within 9 points of the middle between A and B, measured along the line from one to the other, a finger presses both. A finger that starts on A or B can slide between them, but never onto Start, Select, L or R. A finger more than 12 points outside its key's area presses nothing, and presses again when it comes back; for A and B, outside both areas. Only the D-pad keeps following a finger that strays. A finger that starts on nothing presses nothing. The drawn and touch areas are placed first, in points, with no touch area under 44. The scene is worked out from them, so that `onScreen` puts each key where its area is.
 
-- [ ] **Step 1:** Failing tests, each at 375 × 667, 393 × 852, 402 × 874, 440 × 956 and their sideways sizes where layout matters:
+- [x] **Step 1:** Failing tests, each at 375 × 667, 393 × 852, 402 × 874, 440 × 956 and their sideways sizes where layout matters:
 
 ```swift
 @Test func everyAreaIsAtLeast44PointsAndNoneOverlap()
@@ -284,8 +284,8 @@ Rules the tests fix: the D-pad gives eight equal 45° directions, nothing within
 @Test func releaseAllForgetsFingersStillDown()   // later moves of those fingers press nothing
 ```
 
-- [ ] **Step 2:** Implement with the sizes approved in Task 9. Run `swift test --package-path ios/CartridgeKit --filter Input`. Expected: pass.
-- [ ] **Step 3:** Commit: `feat(ios): follow thumbs across the on-screen controls`
+- [x] **Step 2:** Implement with the sizes approved in Task 9. Run `swift test --package-path ios/CartridgeKit --filter Input`. Expected: pass.
+- [x] **Step 3:** Commit: `feat(ios): follow thumbs across the on-screen controls`
 
 ### Task 11: Sound and picture together
 
@@ -310,7 +310,7 @@ public struct Resampler { public mutating func process(_ input: UnsafeBufferPoin
 
 **Found:** B4. `SoundRing` uses `Synchronization.Atomic` indices, with acquire and release order. `Resampler` is a 4-point Hermite curve that keeps its position between calls. The target is 2.5 game frames of sound.
 
-- [ ] **Step 1:** Failing tests:
+- [x] **Step 1:** Failing tests:
 
 ```swift
 @Test func oneFramePerRefreshAt60AndEverySecondAt120()
@@ -323,8 +323,8 @@ public struct Resampler { public mutating func process(_ input: UnsafeBufferPoin
 @Test func ringLosesNothingAcrossTwoThreads()    // 1,000,000 frames
 ```
 
-- [ ] **Step 2:** Implement. Run `swift test --package-path ios/CartridgeKit --filter Pacing`, and again with `--sanitize=thread`. Expected: pass, no reports. The second run is required: only it can see a wrong memory order.
-- [ ] **Step 3:** Commit: `feat(ios): keep sound and picture in step`
+- [x] **Step 2:** Implement. Run `swift test --package-path ios/CartridgeKit --filter Pacing`, and again with `--sanitize=thread`. Expected: pass, no reports. The second run is required: only it can see a wrong memory order.
+- [x] **Step 3:** Commit: `feat(ios): keep sound and picture in step`
 
 ### Task 12: Plug-in controllers
 
@@ -347,10 +347,10 @@ public struct InputMixer { public init()
 
 Defaults: east A, south B, menu Start, options Select, l1 L, r1 R, r2 fast, l2 tray, r3 loadVersion. Xbox order swaps east and south. In this plan the tray action only pauses, and loadVersion does nothing: later plans give them their work.
 
-- [ ] **Step 1:** Failing tests: defaults equal `controller-defaults.json`; stick and D-pad both move, stick at 0.34 doesn't and at 0.36 does; GameController's stick is positive up; touch and pad together are joined; a 10 ms tap is held for 80 ms, and `holdUntilReleased()` ends it at once; `pad(nil)` while A is held leaves no key; after `holdUntilReleased()` a held A gives nothing until it is lifted and pressed again; giving a button a second job clears its first; a map saved by a newer version keeps what is known and skips the action it doesn't know; a map that can't be read at all gives the defaults.
-- [ ] **Step 2:** Implement, then `ControllerWatcher` over `GCController` and `GCKeyboard`: newest controller wins, changes arrive through value handlers, `preferredSystemGestureState = .disabled` on Menu and Options, marks from `sfSymbolsName`. It needs a protocol, `PadSource`, so tests can supply a pretend one. "Attached" follows connect and disconnect notices, never a count.
-- [ ] **Step 3:** Run `swift test --package-path ios/CartridgeKit --filter Controller`. Expected: pass.
-- [ ] **Step 4:** Commit: `feat(ios): play with plug-in controllers`
+- [x] **Step 1:** Failing tests: defaults equal `controller-defaults.json`; stick and D-pad both move, stick at 0.34 doesn't and at 0.36 does; GameController's stick is positive up; touch and pad together are joined; a 10 ms tap is held for 80 ms, and `holdUntilReleased()` ends it at once; `pad(nil)` while A is held leaves no key; after `holdUntilReleased()` a held A gives nothing until it is lifted and pressed again; giving a button a second job clears its first; a map saved by a newer version keeps what is known and skips the action it doesn't know; a map that can't be read at all gives the defaults.
+- [x] **Step 2:** Implement, then `ControllerWatcher` over `GCController` and `GCKeyboard`: newest controller wins, changes arrive through value handlers, `preferredSystemGestureState = .disabled` on Menu and Options, marks from `sfSymbolsName`. It needs a protocol, `PadSource`, so tests can supply a pretend one. "Attached" follows connect and disconnect notices, never a count.
+- [x] **Step 3:** Run `swift test --package-path ios/CartridgeKit --filter Controller`. Expected: pass.
+- [x] **Step 4:** Commit: `feat(ios): play with plug-in controllers`
 
 ### Task 13: A game that keeps itself
 
@@ -394,8 +394,8 @@ Both files carry a number inside what the checksum covers, and the next one writ
 
 `GameCore` runs on one thread of its own. The session is told each screen refresh and its time, so tests drive it without a screen. The newest finished picture passes to the renderer through a triple buffer. Save files are checksummed and replaced whole, as ADR-0009 does on the desktop, left out of backups, with `completeUntilFirstUserAuthentication` protection.
 
-- [ ] **Step 1:** Failing package tests: only normal speed makes sound, and faster play leaves nothing behind to be heard later, as on the desktop; a save written, then loaded, is equal; a flipped byte sets the file aside unchanged and reports it; `leaveForeground()` has both files on disk when it returns, and keys are empty; reopening continues on the same frame's picture; a moment for another game isn't loaded; `controllerLeft` pauses.
-- [ ] **Step 2:** Implement the session and files. Run `swift test --package-path ios/CartridgeKit --filter Session`. Expected: pass. Commit: `feat(ios): keep a game running and its save safe`
+- [x] **Step 1:** Failing package tests: only normal speed makes sound, and faster play leaves nothing behind to be heard later, as on the desktop; a save written, then loaded, is equal; a flipped byte sets the file aside unchanged and reports it; `leaveForeground()` has both files on disk when it returns, and keys are empty; reopening continues on the same frame's picture; a moment for another game isn't loaded; `controllerLeft` pauses.
+- [x] **Step 2:** Implement the session and files. Run `swift test --package-path ios/CartridgeKit --filter Session`. Expected: pass. Commit: `feat(ios): keep a game running and its save safe`
 
 ### Task 14: The app plays
 
@@ -403,10 +403,10 @@ The first thing that can be held and played, with plain drawing.
 
 **Found:** B1 to B7. **Files:** Create `ios/Cartridge.xcodeproj` (file-system-synchronised groups), `ios/Info.plist`, `ios/Shared.xcconfig`, `ios/Cartridge/{CartridgeApp,GameScreen,GameView,TouchPad,SoundOutput}.swift`, `…/Look/{GameRenderer.swift,Game.metal.txt}`, `…/Pacing/ScreenWatch.swift`, `ios/CartridgeUITests/`, `ios/scripts/check-app.sh`.
 
-- [ ] **Step 1:** Create the project and app. Sharp whole-number scaling where it fits and nearest-neighbour otherwise. A plain `CADisplayLink`, on a thread that never draws, tells the session of each refresh with the link's own interval. A `CAMetalDisplayLink` on another thread only draws, so a busy graphics chip can't make the game or its sound late. `ScreenWatch` decides when both rest. `AVAudioSourceNode` reads the ring. `CADisableMinimumFrameDurationOnPhone` on, system swipes deferred without hiding the overlays, screen kept awake while playing. Save when the app stops being active. Debug builds include the play-test game written by the probe, and fit its save chip and clock before loading it; release builds include none and say "No games yet".
-- [ ] **Step 2:** UI tests on the iPhone 18 Pro simulator: holding Right moves the dot (read through a debug-only accessibility value); going to the Home screen and back continues; a pretend controller leaving pauses; a `GCVirtualController` and a typed key each move the dot. `check-app.sh` makes an unsigned release build and fails if it holds a game.
-- [ ] **Step 3:** Run `xcodebuild test -project ios/Cartridge.xcodeproj -scheme Cartridge -destination 'platform=iOS Simulator,name=iPhone 18 Pro'`. Expected: pass. Play it by hand in the simulator, upright and sideways.
-- [ ] **Step 4:** Commit: `feat(ios): play a game on iPhone`
+- [x] **Step 1:** Create the project and app. Sharp whole-number scaling where it fits and nearest-neighbour otherwise. A plain `CADisplayLink`, on a thread that never draws, tells the session of each refresh with the link's own interval. A `CAMetalDisplayLink` on another thread only draws, so a busy graphics chip can't make the game or its sound late. `ScreenWatch` decides when both rest. `AVAudioSourceNode` reads the ring. `CADisableMinimumFrameDurationOnPhone` on, system swipes deferred without hiding the overlays, screen kept awake while playing. Save when the app stops being active. Debug builds include the play-test game written by the probe, and fit its save chip and clock before loading it; release builds include none and say "No games yet".
+- [x] **Step 2:** UI tests on the iPhone 18 Pro simulator: holding Right moves the dot (read through a debug-only accessibility value); going to the Home screen and back continues; a pretend controller leaving pauses; a `GCVirtualController` and a typed key each move the dot. `check-app.sh` makes an unsigned release build and fails if it holds a game.
+- [x] **Step 3:** Run `xcodebuild test -project ios/Cartridge.xcodeproj -scheme Cartridge -destination 'platform=iOS Simulator,name=iPhone 18 Pro'`. Expected: pass. Play it by hand in the simulator, upright and sideways.
+- [x] **Step 4:** Commit: `feat(ios): play a game on iPhone`
 
 ### Task 15: How the controller moves
 
@@ -436,18 +436,18 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 - The caller keeps the keys down until the game is nearly home, by calling `setAttached(false)` only then (Tasks 14 and 16).
 - The dock fades out on Settle at its old place, jumps, and fades in at the new one. The pose carries it as `dockShown`, and the round key that stands by itself as `roundKeyUp` (Task 17).
 
-- [ ] **Step 1:** Failing tests with the numbers in C7: a held key's glow passes .6 within 50 ms and is under .05 by 300 ms after release; a sixth press drops the oldest pulse; Right alone leans right, and Left with Right doesn't lean; `advance` returns false within 1.5 s of the last change; attaching halfway through leaving keeps its speed with no jump; a seating cartridge dips the dock once, as deep from anywhere, and the keys coming back never do; an interrupted pull puts the cartridge back; with `reduced`, one `advance` reaches the end, the lean included, and returns true, and the next returns false; a cartridge let go past 60% seats, and otherwise springs back.
-- [ ] **Step 2:** Implement. Run `swift test --package-path ios/CartridgeKit --filter Motion`. Expected: pass. Commit: `feat(ios): move the controller as the desktop does`
+- [x] **Step 1:** Failing tests with the numbers in C7: a held key's glow passes .6 within 50 ms and is under .05 by 300 ms after release; a sixth press drops the oldest pulse; Right alone leans right, and Left with Right doesn't lean; `advance` returns false within 1.5 s of the last change; attaching halfway through leaving keeps its speed with no jump; a seating cartridge dips the dock once, as deep from anywhere, and the keys coming back never do; an interrupted pull puts the cartridge back; with `reduced`, one `advance` reaches the end, the lean included, and returns true, and the next returns false; a cartridge let go past 60% seats, and otherwise springs back.
+- [x] **Step 2:** Implement. Run `swift test --package-path ios/CartridgeKit --filter Motion`. Expected: pass. Commit: `feat(ios): move the controller as the desktop does`
 
 ### Task 16: The controller's picture
 
 **Found:** B2, B3, C2 to C6. **Files:** Create `…/Look/{ControllerRenderer,FlatController}.swift`, `…/Look/Controller.metal.txt`, `…/Look/key-marks.png` (made once from `src/emulator/controller/glyphs.ts` in a browser, since Node has no canvas), `ios/Cartridge/ControllerView.swift`, approved pictures in `ios/CartridgeKit/Tests/CartridgeKitTests/Approved/`. Modify `THIRD_PARTY_LICENSES.md` if the font's marks ship.
 
-- [ ] **Step 1:** Port the shapes, light and materials, with the settings `ControllerScene` gives. Leave out the agent's colours and sheets.
-- [ ] **Step 2:** Draw as C3 says: everything, at a lower size while moving; 12 mixed frames at rest, or as few as 2 on a slow phone, in at most 24 refreshes; then stop the display link. Its own layer and queue, so a slow controller never delays the game's picture.
-- [ ] **Step 3:** `FlatController` shows the same states in solid colour. Use it when the Metal pipeline can't be made, and with Increase Contrast.
-- [ ] **Step 4:** In `swift test`, draw without a screen and compare rest, A held, a D-pad diagonal and attached, in Cobalt and Amber, with the approved pictures: at most 0.5% of pixels differing by more than 8 of 255. A test also expects no drawing one second after the last press. Put them beside the desktop's for Khallil to compare by eye.
-- [ ] **Step 5:** Commit: `feat(ios): cast the desktop's controller at hand size`
+- [x] **Step 1:** Port the shapes, light and materials, with the settings `ControllerScene` gives. Leave out the agent's colours and sheets.
+- [x] **Step 2:** Draw as C3 says: everything, at a lower size while moving; 12 mixed frames at rest, or as few as 2 on a slow phone, in at most 24 refreshes; then stop the display link. Its own layer and queue, so a slow controller never delays the game's picture.
+- [x] **Step 3:** `FlatController` shows the same states in solid colour. Use it when the Metal pipeline can't be made, and with Increase Contrast.
+- [x] **Step 4:** In `swift test`, draw without a screen and compare rest, A held, a D-pad diagonal and attached, in Cobalt and Amber, with the approved pictures: at most 0.5% of pixels differing by more than 8 of 255. A test also expects no drawing one second after the last press. Put them beside the desktop's for Khallil to compare by eye.
+- [x] **Step 5:** Commit: `feat(ios): cast the desktop's controller at hand size`
 
 ### Task 17: The dock and cartridge
 

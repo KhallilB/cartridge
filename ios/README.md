@@ -48,10 +48,15 @@ The white dot moves with the D-pad. If you have set your own app ID, as below, u
 | --- | --- |
 | Everything that needs no screen | `swift test --package-path ios/CartridgeKit` |
 | Only the meter's sums | `swift test --package-path ios/CartridgeKit --filter Meter` |
-| Unsafe sharing between the game's threads | `swift test --package-path ios/CartridgeKit --sanitize=thread --filter 'Pacing\|Session'` |
 | What the emulator's build refuses | `ios/scripts/build-core.sh --self-test` |
 | A running game moves between desktop and iPhone | `ios/scripts/check-moments.sh` |
 | A released app holds no game, meter or moment check | `ios/scripts/check-app.sh` |
+
+To check unsafe sharing between the game's threads:
+
+```bash
+swift test --package-path ios/CartridgeKit --sanitize=thread --filter 'Pacing|Session'
+```
 
 The app's own tests play it in the simulator. All of them take about 40 minutes:
 
@@ -176,6 +181,7 @@ This makes a running game on the Mac and checks that the iPhone plays on from it
 
 ```bash
 made=$(mktemp -d)
+# cargo's build step expects dist/ to exist.
 mkdir -p dist "$made/moment-check"
 probe() { TZ=UTC cargo run -q -p cartridge --example moment_probe --features made-up-games -- "$@"; }
 probe games "$made"

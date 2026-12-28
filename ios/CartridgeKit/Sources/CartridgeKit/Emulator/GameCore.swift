@@ -16,9 +16,11 @@ public final class GameCore {
   public init(game: Data, soundRate: UInt32 = 48_000, clock: Int64? = nil) throws(GameCoreError) {
     guard let core = cc_create(soundRate) else { throw .noMemory }
     self.core = core
-    // Our own made-up games. mGBA knows real ones from its own table.
-    if game.dropFirst(0xAC).prefix(4) == Data("CTPT".utf8) { cc_fit_save_chip_and_clock(core, "CTPT") }
-    if let clock { cc_pin_clock(core, clock) }
+    #if DEBUG || METER || os(macOS) || targetEnvironment(simulator)
+      // Our own made-up games. mGBA knows real ones from its own table.
+      if game.dropFirst(0xAC).prefix(4) == Data("CTPT".utf8) { cc_fit_save_chip_and_clock(core, "CTPT") }
+      if let clock { cc_pin_clock(core, clock) }
+    #endif
     let loaded = game.withUnsafeBytes { cc_load_game(core, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
     guard loaded else { throw .notAGame }
   }

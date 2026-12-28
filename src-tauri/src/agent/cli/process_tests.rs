@@ -312,8 +312,6 @@ async fn an_exit_mid_reply_is_agent_stopped() {
     .expect("sending fails once the agent is gone");
 }
 
-/// A child in its own session is out of reach, so only the time limit ends the wait.
-#[cfg(unix)]
 /// Fails only on Windows, where a read is never ready at once and so can lose to the wait.
 #[tokio::test]
 async fn a_slow_reader_still_gets_everything_sent_before_the_exit() {
@@ -330,6 +328,8 @@ async fn a_slow_reader_still_gets_everything_sent_before_the_exit() {
     assert!(next(&mut agent).await.is_err());
 }
 
+/// A child in its own session is out of reach, so only the time limit ends the wait.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_exit_is_noticed_while_something_out_of_reach_holds_the_output() {
     let lifeline = Lifeline::new().await;

@@ -314,6 +314,22 @@ async fn an_exit_mid_reply_is_agent_stopped() {
 
 /// A child in its own session is out of reach, so only the time limit ends the wait.
 #[cfg(unix)]
+/// Fails only on Windows, where a read is never ready at once and so can lose to the wait.
+#[tokio::test]
+async fn a_slow_reader_still_gets_everything_sent_before_the_exit() {
+    let line = "long ".repeat(4_000);
+    let script = Script::new();
+    let steps = json!([{ "print": [line, line, line] }, { "exit": 0 }]);
+    let mut agent = script.start(steps).await;
+
+    for _ in 0..3 {
+        assert!(next(&mut agent).await.expect("a whole line") == line);
+        // Longer than the wait for more output.
+        sleep(Duration::from_millis(2_100)).await;
+    }
+    assert!(next(&mut agent).await.is_err());
+}
+
 #[tokio::test]
 async fn an_exit_is_noticed_while_something_out_of_reach_holds_the_output() {
     let lifeline = Lifeline::new().await;

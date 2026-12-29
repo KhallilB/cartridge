@@ -285,19 +285,46 @@ describe("a reset time that passes", () => {
     expect(bars()[0]).toEqual(["5-hour limit", "0% used · Resets at 8:40 PM"]);
   });
 
+  /** A moment at a time, as one long step hides a loop. */
+  const steps = async (times = 20) => {
+    for (let i = 0; i < times; i++) await wait(500);
+  };
+  /** Takes a second to answer, so that a loop is slow enough to count. */
+  const slow = (found: () => PlanUsage) =>
+    vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      return found();
+    });
+
   it("asks once more about one already past, and not over and over", async () => {
-    const past = { ...FIVE_HOUR, resetsAt: at("2001-02-05T08:00:00Z") };
-    const reads = held();
-    show({ planUsage: reads.planUsage });
+    // Moves with each read, as when this computer's clock is hours ahead.
+    const planUsage = slow(() =>
+      limits({ ...FIVE_HOUR, resetsAt: Math.floor(Date.now() / 1000) - 3600 }),
+    );
+    show({ planUsage });
     await open();
-    await reads.answer(limits(past));
-    expect(bars()).toEqual([["5-hour limit", "Has reset"]]);
-    await wait(1);
-    expect(reads.planUsage).toHaveBeenCalledTimes(2);
-    await reads.answer(limits(past));
-    // Long enough to see a loop, and short enough for one to end the test rather than hang it.
-    await wait(100);
-    expect(reads.planUsage).toHaveBeenCalledTimes(2);
+    await steps();
+    await close();
+    await steps();
+    expect(planUsage).toHaveBeenCalledTimes(2);
+
+    // Opening still reads.
+    await open();
+    await steps();
+    expect(planUsage).toHaveBeenCalledTimes(4);
+  });
+
+  it("asks once for two that are past at the same time", async () => {
+    const planUsage = slow(() =>
+      limits(
+        { ...FIVE_HOUR, resetsAt: at("2001-02-05T08:00:00Z") },
+        { ...WEEKLY, resetsAt: at("2001-02-05T07:00:00Z") },
+      ),
+    );
+    show({ planUsage });
+    await open();
+    await steps();
+    expect(planUsage).toHaveBeenCalledTimes(2);
   });
 });
 

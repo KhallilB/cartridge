@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CliAgentAccess } from "../ipc/client";
-import type { ChatUsage, CliKind, PlanUsage, StudioEvent } from "../ipc/types";
-import { type Plan, afterRead, afterReply, endsChat } from "./usage";
+import type { ChatUsage, CliKind, PlanLimit, PlanUsage, StudioEvent } from "../ipc/types";
+import { type Plan, afterRead, afterReply, endsChat, hasReset } from "./usage";
 
 const NOT_AVAILABLE: PlanUsage = { status: "not_available" };
 /** A longer timeout than this fires at once. */
@@ -15,20 +15,29 @@ export function useUsage(
 ) {
   const [plans, setPlans] = useState<Partial<Record<CliKind, Plan>>>({});
   const reads = useRef<Partial<Record<CliKind, number>>>({});
+  /** Reset times that no further read is owed. */
+  const asked = useRef(new Set<string>());
+  const settle = useCallback((kind: CliKind, limits: readonly PlanLimit[]) => {
+    const now = Date.now();
+    for (const limit of limits) {
+      if (hasReset(limit, now)) asked.current.add(`${kind} ${limit.resetsAt}`);
+    }
+  }, []);
   const read = useCallback(
-    async (kind: CliKind) => {
+    async (kind: CliKind, afterReset = false) => {
       const turn = (reads.current[kind] ?? 0) + 1;
       reads.current[kind] = turn;
       const found = await agents?.planUsage?.(kind).catch(() => NOT_AVAILABLE);
       // A newer read ends this one in the host, so only the newest answer counts.
       if (reads.current[kind] !== turn) return;
       const usage = found ?? NOT_AVAILABLE;
+      // Asking again for one that came back already past would never end.
+      if (afterReset && usage.status === "limits") settle(kind, usage.limits);
       setPlans((prev) => ({ ...prev, [kind]: afterRead(prev[kind], usage, Date.now()) }));
     },
-    [agents],
+    [agents, settle],
   );
   const plan = used ? plans[used] : undefined;
-  const asked = useRef(new Set<string>());
   const [woken, setWoken] = useState(0);
   // Reads the plan again as each reset time passes, once for each.
   // biome-ignore lint/correctness/useExhaustiveDependencies: each waking sets the next alarm.
@@ -42,15 +51,16 @@ export function useUsage(
     const alarm = setTimeout(
       () => {
         if (Date.now() >= next * 1000) {
-          asked.current.add(`${used} ${next}`);
-          void read(used);
+          // One read answers for every reset time that has passed by now.
+          settle(used, plan?.limits ?? []);
+          void read(used, true);
         }
         setWoken((times) => times + 1);
       },
       Math.min(next * 1000 - Date.now(), LONGEST_WAIT),
     );
     return () => clearTimeout(alarm);
-  }, [used, plan, read, woken]);
+  }, [used, plan, read, settle, woken]);
   const [tokens, setTokens] = useState<ChatUsage["tokens"]>(null);
   const ended = activity.filter(endsChat).at(-1)?.seq;
   // Only a newer end counts, as an old one drops out of the activity.

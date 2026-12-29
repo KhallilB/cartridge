@@ -89,6 +89,8 @@ export function AgentMenu(props: AgentMenuProps) {
   useEffect(() => {
     if (open && used) readPlan?.(used);
   }, [open, used, readPlan]);
+  // Also held for an agent put in use while open. It stays held once the answer is in.
+  if (open && used && usage && !usage.plan && !room) setRoom(true);
 
   const named = modelInUse(looks, status);
   const label = agentLabel(status, named && named.value !== OWN_DEFAULT ? named.name : undefined);

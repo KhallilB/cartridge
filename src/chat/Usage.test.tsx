@@ -535,6 +535,26 @@ describe("the plan in the picker", () => {
     await screen.findByRole("button", { name: "Change agent or model: Codex · Made-up Small" });
   });
 
+  /** Whether room is held for limits still to come. jsdom lays nothing out. */
+  const isRoomHeld = () =>
+    picker().querySelector(".crt-usage-plan")?.hasAttribute("data-room") ?? false;
+
+  it("holds the room when an agent not yet read is put in use while open", async () => {
+    const reads = held();
+    const apiKey = saved(null, { provider: "anthropic", model: "made-up", has_key: true });
+    show({ planUsage: reads.planUsage, agentStatus: apiKey });
+    await open();
+    expect(isRoomHeld()).toBe(false);
+    await act(async () => {
+      fireEvent.click(within(picker()).getByRole("option", { name: "Made-up Small" }));
+    });
+    expect(usage()).toContain("Checking…");
+    expect(isRoomHeld()).toBe(true);
+    // Kept once the answer is in, so that nothing moves.
+    await reads.answer(limits(FIVE_HOUR));
+    expect(isRoomHeld()).toBe(true);
+  });
+
   it("is about the agent in use while another one's models are looked at", async () => {
     const reads = held();
     show({ planUsage: reads.planUsage });

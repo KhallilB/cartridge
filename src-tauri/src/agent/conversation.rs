@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::cli::chat::ProgramChat;
+use crate::agent::cli::CliKind;
 use crate::agent::config::{AgentError, SavedAgent};
 use crate::agent::providers::ChatMessage;
 
@@ -132,6 +133,12 @@ impl Conversation {
     pub fn clear_unless_using(&self, agent: &SavedAgent) -> Option<String> {
         let chat = self.clear_if(|c| c.agent != *agent)?;
         Some(chat.project_id.clone())
+    }
+
+    /// Forgets a chat held with this agent program, and returns its project.
+    pub fn clear_program(&self, used: CliKind) -> Option<String> {
+        let uses = |c: &Chat| matches!(c.agent, SavedAgent::Cli { cli, .. } if cli == used);
+        Some(self.clear_if(uses)?.project_id.clone())
     }
 
     /// Forgets the chat for good: no turn begins after this.

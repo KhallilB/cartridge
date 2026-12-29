@@ -21,7 +21,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -104,9 +103,6 @@ pub fn choosable(cli: CliKind) -> Result<CliKind, AgentError> {
     }
 }
 
-/// The agents a chat may use.
-pub const CHOICES: [CliKind; 2] = [CliKind::ClaudeCode, CliKind::Codex];
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CliAgent {
     pub kind: CliKind,
@@ -115,24 +111,8 @@ pub struct CliAgent {
     pub models: Vec<AgentModel>,
 }
 
-/// Looks at the agents at the same time, so one that hangs or fails holds nothing back.
-pub async fn list<S, M>(
-    kinds: &[CliKind],
-    limit: Duration,
-    state: impl Fn(CliKind) -> S,
-    models: impl Fn(CliKind) -> M,
-) -> Vec<CliAgent>
-where
-    S: Future<Output = AgentState>,
-    M: Future<Output = Result<Vec<AgentModel>, AgentError>>,
-{
-    let looks = kinds
-        .iter()
-        .map(|&kind| look(kind, limit, state(kind), models(kind)));
-    join_all(looks).await
-}
-
-async fn look(
+/// An agent that hangs or can't list models still gets an answer.
+pub async fn look(
     kind: CliKind,
     limit: Duration,
     state: impl Future<Output = AgentState>,
@@ -148,7 +128,7 @@ async fn look(
         _ => None,
     };
     let mut models = models.unwrap_or_default();
-    // The window refuses the whole list over one blank id or name.
+    // The window refuses the whole answer over one blank id or name.
     models.retain(|model| !model.id.trim().is_empty() && !model.name.trim().is_empty());
     CliAgent {
         kind,

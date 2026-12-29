@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use futures_util::future::join_all;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -198,37 +197,23 @@ impl AgentHost {
         self.status()
     }
 
-    /// What each agent a chat may use would show, or only one of them. Sends nothing to a model.
-    pub async fn list_cli(
-        &self,
-        only: Option<CliKind>,
-        helper: &Path,
-    ) -> Result<Vec<CliAgent>, AgentError> {
-        let kinds = match only {
-            Some(kind) => vec![cli::choosable(kind)?],
-            None => cli::CHOICES.into(),
-        };
-        let looks = kinds.into_iter().map(|kind| self.look_at(kind, helper));
-        let looks: Result<Vec<_>, _> = join_all(looks).await.into_iter().collect();
-        Ok(looks?.concat())
-    }
-
+    /// What one agent a chat may use would show. Sends nothing to a model.
     /// One look at an agent runs at a time. A newer one ends the older, and so does quitting.
-    async fn look_at(&self, kind: CliKind, helper: &Path) -> Result<Vec<CliAgent>, AgentError> {
+    pub async fn check_cli(&self, kind: CliKind, helper: &Path) -> Result<CliAgent, AgentError> {
+        let kind = cli::choosable(kind)?;
         let (stop, turn) = self.newest_look(kind)?;
         let looked = async {
             let _turn = turn.lock().await;
             let places = &self.places();
-            let chosen = &self.config.program(kind)?;
-            let state =
-                |kind| async move { cli::check(places, kind, helper, chosen.as_deref()).await };
-            let models = |kind| async move {
+            let chosen = &self.config.program(kind);
+            let state = cli::check(places, kind, helper, chosen.as_deref());
+            let models = async {
                 let program = cli::program(places, kind, helper, chosen.as_deref())?;
                 cli::models(kind, &program).await
             };
-            Ok(cli::list(&[kind], LOOK_LIMIT, state, models).await)
+            cli::look(kind, LOOK_LIMIT, state, models).await
         };
-        self.running(&stop, looked).await?
+        self.running(&stop, looked).await
     }
 
     fn newest_look(
@@ -279,8 +264,7 @@ impl AgentHost {
             }
         }
         self.set_program(cli, &picked)?;
-        let listed = self.list_cli(Some(cli), helper).await?;
-        Ok(listed.into_iter().next())
+        self.check_cli(cli, helper).await.map(Some)
     }
 
     /// Not for the window to call: what is kept here gets run.
@@ -290,7 +274,15 @@ impl AgentHost {
             let why = "Choose the agent's program file.";
             return Err(AgentError::InvalidParams(why.into()));
         }
-        self.config.save_program(cli, path)
+        let changed = self.config.program(cli).as_deref() != Some(path);
+        self.config.save_program(cli, path)?;
+        // A running chat would keep talking to the program it started.
+        if changed {
+            if let Some(project_id) = self.conversation.clear_program(cli) {
+                self.emit(&project_id, StudioEventKind::AgentChatCleared, json!({}));
+            }
+        }
+        Ok(())
     }
 
     fn drop_other_chat(&self) -> Result<(), AgentError> {
@@ -428,7 +420,7 @@ impl AgentHost {
         }
         let (key, helper) =
             open_key(project_id, cli.program()).map_err(|e| AgentError::Internal(e.to_string()))?;
-        let chosen = self.config.program(cli)?;
+        let chosen = self.config.program(cli);
         let options = StartOptions {
             program: cli::program(&self.places(), cli, &helper, chosen.as_deref())?,
             helper,

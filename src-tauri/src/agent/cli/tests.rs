@@ -1,11 +1,17 @@
 use std::env::consts::EXE_SUFFIX;
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Barrier;
 
+#[cfg(unix)]
+use super::process_tests::{assert_ends, Lifeline, Script};
 use super::{find, list, AgentModel, AgentState, Billing, CliAgent, CliKind, CHOICES};
 use crate::agent::config::AgentError;
+#[cfg(unix)]
+use crate::agent::host_tests::setup_host;
 use crate::mcp::outside_agents::AgentPlaces;
 
 /// A file that can be started, as far as finding it goes.
@@ -112,4 +118,60 @@ fn no_agent_command_takes_a_path_from_the_window() {
     for (signature, _) in signatures.filter(|(s, _)| s.contains("fn agent_")) {
         assert!(!signature.to_lowercase().contains("path"), "{signature}");
     }
+}
+
+/// A stand-in Codex that never answers, and shows when it ends.
+#[cfg(unix)]
+fn stuck_codex(folder: &tempfile::TempDir, steps: &Script, lifeline: &Lifeline) {
+    let steps = steps.save("stuck.json", &lifeline.stubborn());
+    let agent = put(folder, "codex");
+    let run = format!(
+        "#!/bin/sh\nSCRIPTED_AGENT='{}' exec '{}'\n",
+        steps.display(),
+        scripted_agent::PROGRAM
+    );
+    std::fs::write(&agent, run).expect("script");
+}
+
+/// Read without waiting, so nothing else gets to run first.
+#[cfg(unix)]
+fn has_ended(program: tokio::net::TcpStream) -> bool {
+    use std::io::Read;
+    let mut program = program.into_std().expect("socket");
+    matches!(program.read(&mut [0]), Ok(0))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_newer_look_ends_the_older_one_and_quitting_ends_them_all() {
+    let (dir, host, ..) = setup_host("looks").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let (steps, lifeline) = (Script::new(), Lifeline::new().await);
+    stuck_codex(&folder, &steps, &lifeline);
+    let places = AgentPlaces {
+        bin_dirs: vec![folder.path().into()],
+        claude_config: PathBuf::new(),
+        codex_config: PathBuf::new(),
+    };
+    let host = Arc::into_inner(host).expect("the only one");
+    let host = Arc::new(host.searching(places));
+    let helper = put(&folder, "helper");
+    let look = || {
+        let (host, helper) = (Arc::clone(&host), helper.clone());
+        tokio::spawn(async move { host.list_cli(Some(CliKind::Codex), &helper).await })
+    };
+
+    let older = look();
+    let first = lifeline.connected().await;
+    let newer = look();
+    assert_ends(first).await;
+    assert_eq!(older.await.expect("joined"), Err(AgentError::Cancelled));
+
+    let second = lifeline.connected().await;
+    host.shut_down().await;
+    assert!(has_ended(second), "quitting left a program running");
+    assert_eq!(newer.await.expect("joined"), Err(AgentError::Cancelled));
+    let after = host.list_cli(Some(CliKind::Codex), &helper).await;
+    assert_eq!(after, Err(AgentError::Cancelled));
+    let _ = std::fs::remove_dir_all(&dir);
 }

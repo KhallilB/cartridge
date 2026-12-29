@@ -1,13 +1,16 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 use crate::agent::cli::chat::{Question, Running};
 use crate::agent::cli::{self, CliAgent, CliKind, StartOptions};
@@ -100,6 +103,13 @@ pub struct AgentTurnReply {
 /// `mcp-stdio-shim`.
 type OpenKey = dyn Fn(&str, &str) -> Result<(ChatKey, PathBuf), McpError> + Send + Sync;
 
+/// The newest look at one agent, and the turn to run it.
+#[derive(Default)]
+struct Look {
+    stop: CancellationToken,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
 pub struct AgentHost {
     config: AgentConfigStore,
     registry: Arc<CommandRegistry>,
@@ -113,6 +123,8 @@ pub struct AgentHost {
     places: Option<AgentPlaces>,
     /// Each running program holds this open until it has ended.
     programs: Arc<tokio::sync::RwLock<()>>,
+    looks: Mutex<BTreeMap<CliKind, Look>>,
+    quitting: CancellationToken,
 }
 
 impl AgentHost {
@@ -135,6 +147,8 @@ impl AgentHost {
             open_key: None,
             places: None,
             programs: Arc::default(),
+            looks: Mutex::default(),
+            quitting: CancellationToken::new(),
         })
     }
 
@@ -193,13 +207,52 @@ impl AgentHost {
             Some(kind) => vec![cli::choosable(kind)?],
             None => cli::CHOICES.into(),
         };
-        let places = &self.places();
-        let state = |kind| async move { cli::check(places, kind, helper).await };
-        let models = |kind| async move {
-            let program = cli::program(places, kind, helper)?;
-            cli::models(kind, &program).await
+        let looks = kinds.into_iter().map(|kind| self.look_at(kind, helper));
+        let looks: Result<Vec<_>, _> = join_all(looks).await.into_iter().collect();
+        Ok(looks?.concat())
+    }
+
+    /// One look at an agent runs at a time. A newer one ends the older, and so does quitting.
+    async fn look_at(&self, kind: CliKind, helper: &Path) -> Result<Vec<CliAgent>, AgentError> {
+        let (stop, turn) = self.newest_look(kind)?;
+        let looked = async {
+            let _turn = turn.lock().await;
+            let places = &self.places();
+            let state = |kind| async move { cli::check(places, kind, helper).await };
+            let models = |kind| async move {
+                let program = cli::program(places, kind, helper)?;
+                cli::models(kind, &program).await
+            };
+            cli::list(&[kind], LOOK_LIMIT, state, models).await
         };
-        Ok(cli::list(&kinds, LOOK_LIMIT, state, models).await)
+        self.running(&stop, looked).await
+    }
+
+    fn newest_look(
+        &self,
+        kind: CliKind,
+    ) -> Result<(CancellationToken, Arc<tokio::sync::Mutex<()>>), AgentError> {
+        let lock = self.looks.lock();
+        let mut looks = lock.map_err(|_| AgentError::Internal("looks lock poisoned".into()))?;
+        let look = looks.entry(kind).or_default();
+        look.stop.cancel();
+        look.stop = self.quitting.child_token();
+        Ok((look.stop.clone(), Arc::clone(&look.turn)))
+    }
+
+    /// Runs work that starts programs. `stop` ends it, and quitting waits until it has.
+    async fn running<T>(
+        &self,
+        stop: &CancellationToken,
+        work: impl Future<Output = T>,
+    ) -> Result<T, AgentError> {
+        let hold = Arc::clone(&self.programs).try_read_owned();
+        let _hold = hold.map_err(|_| AgentError::Cancelled)?;
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => Err(AgentError::Cancelled),
+            done = work => Ok(done),
+        }
     }
 
     fn drop_other_chat(&self) -> Result<(), AgentError> {
@@ -235,6 +288,7 @@ impl AgentHost {
     /// For quitting. Ends the chat's program and waits until every program has ended.
     pub async fn shut_down(&self) {
         self.conversation.close();
+        self.quitting.cancel();
         let _ = timeout(QUIT_LIMIT, self.programs.write()).await;
     }
 

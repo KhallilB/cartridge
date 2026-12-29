@@ -83,7 +83,7 @@ A Codex set to a model service that needs no sign-in, such as a local one, is Re
 - The button beside the message box reads like `Codex · GPT-6.3-Astra`. It opens a short menu: ready agents, their models, and Agent settings.
 - Switching agent or model starts a new chat, as today. If there is a conversation, Cartridge says so first. **(call)**
 - If the sign-in ends mid-chat, the message returns to the box with "Sign in again" beside it.
-- If the agent stops by itself, the chat says so, and the next message starts a new conversation.
+- If the agent's program ends, after an error or a Stop it didn't confirm, the chat says the next message starts a new conversation.
 
 ### API keys and local models
 The current form stays. Its typed model name becomes a list, using the model addresses the connection test already calls, with typing still allowed. **(call)**
@@ -132,7 +132,7 @@ A failed check stops the chat with "Cartridge can't limit this version of Codex 
 - The server is named `cartridge_chat`, so it can't be confused with a `cartridge` entry the user already has.
 
 ### Messages and events
-The host sends the same `agent.prompt`, `agent.message`, `agent.tool_call`, `agent.error` and `agent.chat_cleared` events as today, so the chat pane needs no second path. The CLI holds the conversation. `Conversation` still tracks the running message, Stop and New chat.
+The host sends the same `agent.prompt`, `agent.message`, `agent.tool_call`, `agent.error` and `agent.chat_cleared` events as today, so the chat pane needs no second path. `agent.error` also carries `chat_ended`, true when the program that held the chat is gone. The CLI holds the conversation. `Conversation` still tracks the running message, Stop and New chat.
 
 After Stop, the agent may remember the stopped message, unlike an API chat, which forgets it. The conversation carries on. **(call)**
 

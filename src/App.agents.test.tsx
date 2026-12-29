@@ -325,10 +325,15 @@ const openMenu = async () =>
   fireEvent.click(await screen.findByRole("button", { name: /^Change agent or model/ }));
 
 /** A send that the agent fails after recording it. */
-function failsWith(app: ReturnType<typeof agentApp>, code: string, message: string) {
+function failsWith(
+  app: ReturnType<typeof agentApp>,
+  code: string,
+  message: string,
+  chatEnded = true,
+) {
   app.agent.sendMessage.mockImplementation(async ({ prompt }) => {
     app.emit("agent.prompt", { turn_id: "one", text: prompt });
-    app.emit("agent.error", { turn_id: "one", code, message });
+    app.emit("agent.error", { turn_id: "one", code, message, chat_ended: chatEnded });
     throw { code, message };
   });
 }
@@ -409,17 +414,46 @@ describe("in the chat", () => {
     expect(box().value).toContain("And the weakest?");
   });
 
-  it.each([
-    ["The agent stopped before it finished", "finished. Your next message starts a new"],
-    ["This chat is too long. Your next message starts over.", "Your next message starts over."],
-  ])("says the next message starts over after a stop: %s", async (message, said) => {
+  const NEXT = "Your next message starts a new conversation.";
+  async function failed(code: string, message: string, chatEnded = true) {
     const app = agentApp({ saved: codexSaved });
     await button("Change agent or model: Codex · made-up-model");
-    failsWith(app, "AGENT_STOPPED", message);
+    failsWith(app, code, message, chatEnded);
     await say("Who is the hardest enemy?");
-    const log = screen.getByRole("log", { name: "Conversation" });
+    return screen.getByRole("log", { name: "Conversation" });
+  }
+
+  it.each([
+    ["AGENT_STOPPED", "The agent stopped before it finished"],
+    ["AGENT_SIGNED_OUT", "Your agent is signed out. Sign in again."],
+    ["AGENT_NOT_LIMITED", "Cartridge couldn't confirm the limits"],
+    ["INTERNAL", "made up"],
+  ])("says the next message starts over when the chat has ended: %s", async (code, message) => {
+    const log = await failed(code, message);
+    await waitFor(() =>
+      expect(log.textContent).toContain(`${message.replace(/\.$/, "")}. ${NEXT}`),
+    );
+  });
+
+  it("says nothing of the next message when the chat goes on", async () => {
+    const log = await failed("INTERNAL", "made up", false);
+    await waitFor(() => expect(log.textContent).toContain("made up"));
+    expect(log.textContent).not.toContain("next message");
+  });
+
+  it("says it only once when the error already does", async () => {
+    const said = "This chat is too long. Your next message starts over.";
+    const log = await failed("AGENT_STOPPED", said);
     await waitFor(() => expect(log.textContent).toContain(said));
     expect(log.textContent?.match(/next message/g)).toHaveLength(1);
+  });
+
+  it.each([
+    [true, `Stopped. ${NEXT}`],
+    [false, "Stopped"],
+  ])("says whether a stop ended the chat: %s", async (chatEnded, said) => {
+    const log = await failed("TURN_CANCELLED", "Stopped", chatEnded);
+    expect((await within(log).findByText(/^Stopped/)).textContent).toBe(said);
   });
 
   it("closes the menu on Escape without stopping the reply", async () => {

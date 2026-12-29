@@ -131,6 +131,8 @@ function groupTools(items: readonly ChatItem[]): readonly Row[] {
   return rows;
 }
 
+const STARTS_OVER = "Your next message starts a new conversation.";
+
 /** What to run, since Cartridge never signs in for you. */
 function SignInFix({ kind, after = "" }: { readonly kind: CliKind; readonly after?: string }) {
   return (
@@ -497,15 +499,15 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           </>
         );
       case "stopped":
-        return <p className="crt-chat-aside">Stopped</p>;
+        return (
+          <p className="crt-chat-aside">{row.chatEnded ? `Stopped. ${STARTS_OVER}` : "Stopped"}</p>
+        );
       case "error": {
-        // Its program ends with these, and the conversation it held goes too.
-        const isOver = row.code === "AGENT_STOPPED" || row.code === "AGENT_SIGNED_OUT";
         const said = row.message.replace(/\.?$/, ".");
         return (
           <SlimAlert tone="danger" title="The agent couldn't finish.">
-            {isOver && !said.includes("next message")
-              ? `${said} Your next message starts a new conversation.`
+            {row.chatEnded && !said.includes("next message")
+              ? `${said} ${STARTS_OVER}`
               : row.message}
           </SlimAlert>
         );

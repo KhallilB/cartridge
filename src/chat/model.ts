@@ -21,8 +21,15 @@ export type ChatItem =
       /** What the command answered, once it has. */
       readonly result?: unknown;
     }
-  | { readonly kind: "stopped"; readonly id: string }
-  | { readonly kind: "error"; readonly id: string; readonly code: string; readonly message: string }
+  | { readonly kind: "stopped"; readonly id: string; readonly chatEnded?: true }
+  | {
+      readonly kind: "error";
+      readonly id: string;
+      readonly code: string;
+      readonly message: string;
+      /** The agent's program ended, and the conversation with it. */
+      readonly chatEnded?: true;
+    }
   | {
       readonly kind: "proposal";
       readonly id: string;
@@ -171,12 +178,13 @@ export function buildChatTimeline(
         const turnId = evTurn;
         const stopped = p.code === TURN_CANCELLED;
         const message = asStr(p.message) ?? "No reason was given";
+        const ended = p.chat_ended === true && ({ chatEnded: true } as const);
         if (turnId) {
           closeAssistant(turnId);
           closeTools(turnId, stopped ? "stopped" : "error", stopped ? null : message);
         }
         if (stopped) {
-          items.push({ kind: "stopped", id: `stop-${ev.seq}` });
+          items.push({ kind: "stopped", id: `stop-${ev.seq}`, ...ended });
           break;
         }
         items.push({
@@ -184,6 +192,7 @@ export function buildChatTimeline(
           id: `err-${ev.seq}`,
           code: asStr(p.code) ?? "AGENT_ERROR",
           message,
+          ...ended,
         });
         break;
       }

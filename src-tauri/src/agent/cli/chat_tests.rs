@@ -344,9 +344,16 @@ async fn the_message_after_stop_waits_until_the_stopped_reply_has_ended() {
     let errors: Vec<_> = shown
         .iter()
         .filter(|e| e.kind == StudioEventKind::AgentError)
-        .map(|e| (&e.payload["turn_id"], &e.payload["code"]))
+        .map(|e| {
+            (
+                &e.payload["turn_id"],
+                &e.payload["code"],
+                &e.payload["chat_ended"],
+            )
+        })
         .collect();
-    assert_eq!(errors, [(&turn, &json!("TURN_CANCELLED"))]);
+    let kept = json!(false);
+    assert_eq!(errors, [(&turn, &json!("TURN_CANCELLED"), &kept)]);
     assert!(!shown.iter().any(|e| e.payload["delta"] == "late"));
 }
 
@@ -461,6 +468,10 @@ async fn a_program_that_does_not_confirm_a_stop_is_ended() {
     assert_eq!(answer(first).await, Err(AgentError::Cancelled));
     assert_ends(program).await;
     assert_eq!(answer(second).await.as_deref(), Ok("New"));
+    assert_eq!(
+        app.next(StudioEventKind::AgentError).await["chat_ended"],
+        true
+    );
 }
 
 #[tokio::test]
@@ -621,6 +632,7 @@ async fn a_failed_limit_or_an_exit_ends_the_program_and_the_next_message_starts_
             [StudioEventKind::AgentPrompt, StudioEventKind::AgentError]
         );
         assert_eq!(shown[1].payload["code"], error.code());
+        assert_eq!(shown[1].payload["chat_ended"], true);
         app.choose(json!([{ "expect": "second" }, text("New"), { "print": ["done"] }]));
         assert_eq!(answer(app.send("second")).await.as_deref(), Ok("New"));
     }
@@ -658,7 +670,7 @@ async fn a_reply_waits_for_its_open_tool_calls() {
 #[tokio::test]
 async fn a_limit_that_fails_while_starting_ends_the_program_before_any_message() {
     let (program, heard) = (Lifeline::new().await, Lifeline::new().await);
-    let app = App::new(json!([])).await;
+    let mut app = App::new(json!([])).await;
     let steps = json!([
         { "connect": program.address }, { "print": ["unlimited"] },
         { "expect": "say" }, { "connect": heard.address }, { "sleep_ms": LONG_MS },
@@ -670,6 +682,11 @@ async fn a_limit_that_fails_while_starting_ends_the_program_before_any_message()
 
     let refused = AgentError::NotLimited(CliKind::Scripted);
     assert_eq!(answer(first).await, Err(refused));
+    // No conversation had begun, so none ended.
+    assert_eq!(
+        app.next(StudioEventKind::AgentError).await["chat_ended"],
+        false
+    );
     assert!(app.key_files().is_empty());
     assert_ends(running).await;
     let heard = timeout(Duration::from_millis(200), heard.connected()).await;

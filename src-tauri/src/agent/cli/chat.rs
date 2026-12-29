@@ -58,14 +58,14 @@ impl ProgramChat {
         *started == Some(resolved(program))
     }
 
-    /// Returns the whole reply and how many tools it called. The program is kept only after a
-    /// whole reply or a confirmed stop, so any other way out ends it.
+    /// The whole reply and how many tools it called, and whether the chat's program ended.
+    /// It is kept only after a whole reply or a confirmed stop.
     pub async fn ask(
         &self,
         start: impl Future<Output = Result<Running, AgentError>>,
         question: Question<'_>,
         on_text: impl FnMut(&str) + Send,
-    ) -> Result<(String, usize), AgentError> {
+    ) -> (Result<(String, usize), AgentError>, bool) {
         let ready = async {
             let mut slot = self.running.lock().await;
             let running = match slot.take() {
@@ -76,18 +76,22 @@ impl ProgramChat {
         };
         let (mut slot, mut running) = tokio::select! {
             biased;
-            () = question.cancel.cancelled() => return Err(AgentError::Cancelled),
-            ready = ready => ready?,
+            () = question.cancel.cancelled() => return (Err(AgentError::Cancelled), false),
+            ready = ready => match ready {
+                Ok(ready) => ready,
+                Err(error) => return (Err(error), false),
+            },
         };
         let answer = tokio::select! {
             biased;
             () = self.ended.cancelled() => None,
             answer = running.answer(question, on_text) => answer,
         };
-        if matches!(answer, Some(Ok(_) | Err(AgentError::Cancelled))) {
+        let ended = !matches!(answer, Some(Ok(_) | Err(AgentError::Cancelled)));
+        if !ended {
             *slot = Some(running);
         }
-        answer.unwrap_or(Err(AgentError::Cancelled))
+        (answer.unwrap_or(Err(AgentError::Cancelled)), ended)
     }
 }
 

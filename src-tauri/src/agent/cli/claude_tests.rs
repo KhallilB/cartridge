@@ -235,7 +235,8 @@ async fn streams_a_reply() {
 
     let (reply, shown) = send(&mut chat, "made-up question").await;
 
-    assert_eq!(reply.as_deref(), Ok("One lamp.\n\nTwo."));
+    // The screen already shows what came before the tool, so the reply is what followed it.
+    assert_eq!(reply.as_deref(), Ok("Two."));
     assert_eq!(shown, ["One ", "lamp.", "\n\n", "Two."]);
 }
 
@@ -728,7 +729,7 @@ async fn a_turn_that_used_a_tool_may_end_without_words() {
         &script,
         json!([
             heard("first"),
-            { "print": [limited(), used, done()] },
+            { "print": [limited(), wrote("Let me look."), used, done()] },
             heard("second"),
             { "print": [limited(), done()] },
         ]),

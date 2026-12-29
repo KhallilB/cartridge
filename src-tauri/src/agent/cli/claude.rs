@@ -290,7 +290,10 @@ impl Chat {
                         if foreign(block) {
                             return Err(NOT_LIMITED);
                         }
-                        used_tool |= block["type"] == "tool_use";
+                        if block["type"] == "tool_use" {
+                            used_tool = true;
+                            reply.clear();
+                        }
                         // The program marks its own notices with `error`.
                         let own = message["error"].is_null();
                         let text = block["text"].as_str().filter(|_| own);

@@ -100,10 +100,10 @@ async fn only_a_program_that_starts_without_a_shell_can_be_chosen() {
 
     let restarted = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
     assert_eq!(
-        restarted.program(CliKind::ClaudeCode).as_deref(),
-        Some(built)
+        restarted.program(CliKind::ClaudeCode),
+        Ok(Some(built.into()))
     );
-    assert_eq!(restarted.program(CliKind::Codex), Some(good));
+    assert_eq!(restarted.program(CliKind::Codex), Ok(Some(good)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -195,7 +195,7 @@ async fn a_picked_program_is_kept_and_its_agent_looked_at_again() {
     assert_eq!(cancelled.await, Ok(None));
     let refused = host.program_picked(CliKind::Codex, Some(folder.path()), &no_helper);
     assert!(matches!(refused.await, Err(AgentError::InvalidParams(_))));
-    assert_eq!(saved().program(CliKind::Codex), None);
+    assert_eq!(saved().program(CliKind::Codex), Ok(None));
 
     let looked = host.program_picked(CliKind::Codex, Some(&picked), &no_helper);
     let expected = CliAgent {
@@ -204,7 +204,7 @@ async fn a_picked_program_is_kept_and_its_agent_looked_at_again() {
         models: Vec::new(),
     };
     assert_eq!(looked.await, Ok(Some(expected)));
-    assert_eq!(saved().program(CliKind::Codex), Some(picked));
+    assert_eq!(saved().program(CliKind::Codex), Ok(Some(picked)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -233,8 +233,8 @@ async fn a_program_that_is_not_that_agent_is_never_saved() {
     }
 
     let saved = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
-    assert_eq!(saved.program(CliKind::ClaudeCode), Some(claude));
-    assert_eq!(saved.program(CliKind::Codex), Some(codex));
+    assert_eq!(saved.program(CliKind::ClaudeCode), Ok(Some(claude)));
+    assert_eq!(saved.program(CliKind::Codex), Ok(Some(codex)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -261,7 +261,7 @@ async fn an_npm_link_is_kept_when_the_picker_gives_what_it_leads_to() {
     picked.await.expect("picked");
 
     let saved = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
-    assert_eq!(saved.program(CliKind::Codex), Some(link));
+    assert_eq!(saved.program(CliKind::Codex), Ok(Some(link)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

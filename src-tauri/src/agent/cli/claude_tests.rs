@@ -613,6 +613,22 @@ async fn a_part_cut_off_mid_stream_loses_nothing_on_screen() {
             [vec![delta("Looking."), wrote("Looking.")], called.to_vec()].concat(),
             "LooLooking.",
         ),
+        // The program can also drop the end of a part that it cut.
+        ([vec![wrote("Lo")], called.to_vec()].concat(), "Loo"),
+        // Each cut part is finished on its own.
+        (
+            [
+                vec![block("text", ""), delta("Nex"), wrote("Next.")],
+                called.to_vec(),
+            ]
+            .concat(),
+            "Loo\n\nNext.",
+        ),
+        // A call that isn't streamed ends the cut part too.
+        (
+            vec![called[1].clone(), wrote("Look again.")],
+            "Loo\n\nLook again.",
+        ),
     ] {
         let script = Script::new();
         let began = vec![limited(), block("text", ""), delta("Loo")];

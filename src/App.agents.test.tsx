@@ -585,6 +585,35 @@ describe("in the chat", () => {
     expect(box().value).toBe("Who is the hardest enemy?");
   });
 
+  it("keeps another failure's notice when an agent is found ready", async () => {
+    const app = agentApp({ saved: claudeSaved });
+    await button("Change agent or model: Claude Code");
+    failsWith(app, "INTERNAL", "made up");
+    await say("Who is the hardest enemy?");
+    await screen.findByText("That didn't work.");
+    await signInAndOpenSettings(app);
+    expect(screen.getByText("That didn't work.")).toBeTruthy();
+  });
+
+  it("keeps a failed send's notice while its own agent is still signed out", async () => {
+    const app = agentApp({ saved: claudeSaved });
+    await button("Change agent or model: Claude Code");
+    failsWith(app, "AGENT_SIGNED_OUT", SIGNED_OUT_ERROR);
+    await say("Who is the hardest enemy?");
+    await screen.findByText("Sign in again.");
+    app.cliAgents.check.mockImplementation(async (kind) => ({
+      kind,
+      state: kind === "codex" ? READY : SIGNED_OUT,
+      models: [],
+    }));
+    const dialog = within(await openSettings());
+    await settle();
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const notice = screen.getByText("Sign in again.").closest("[role='alert']");
+    expect(notice?.textContent).toContain("then send it again.");
+  });
+
   it("returns the message and offers the fix when the sign-in has ended", async () => {
     const app = agentApp({ saved: codexSaved });
     await button("Change agent or model: Codex · made-up-model");

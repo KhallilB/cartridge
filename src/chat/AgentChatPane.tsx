@@ -15,7 +15,7 @@ import { evaluateProposal } from "../approvals/model";
 import { useCheckpoints } from "../approvals/useCheckpoints";
 import { restoreCheckpoint, restoreRevision, whyNotSaved } from "../approvals/versionActions";
 import type { EditGuard } from "../inspector/useUnsavedEdits";
-import type { CliAgentAccess, StudioClient } from "../ipc/client";
+import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type {
   AgentStatus,
@@ -41,7 +41,7 @@ import { MapChip, inTime, readLatest, useMapPick } from "./MapChip";
 import { Milestone } from "./Milestone";
 import { PickStarters, Starters } from "./Starters";
 import { ToolStrip } from "./ToolStrip";
-import { SIGN_IN } from "./agents";
+import { SIGN_IN, type SharedChecks } from "./agents";
 import { type Attachment, type Changes, attachmentKey, splitPrompt, withContext } from "./context";
 import { type DraftStore, createDraftStore, joinDrafts, removePoints, tearOff } from "./draft";
 import {
@@ -93,7 +93,7 @@ export interface AgentChatPaneProps {
   readonly canEdit?: boolean;
   readonly onSetUpAgent?: () => void;
   /** With these, agent and model are changed beside the message box. */
-  readonly cliAgents?: CliAgentAccess;
+  readonly cliAgents?: SharedChecks;
   readonly onAgentStatus?: (status: AgentStatus) => void;
   /** First use is still asking the agents. */
   readonly isChecking?: boolean;
@@ -236,9 +236,20 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     title?: string;
     text: ReactNode;
     about: string | null;
+    /** The agent this asks you to sign in to. */
+    signIn?: CliKind;
   } | null>(null);
-  /** The menu's last answer about the agent in use. */
-  const [inUse, setInUse] = useState<CliAgent>();
+  /** Each agent's newest answer, whether the menu or Agent settings asked. */
+  const [heard, setHeard] = useState<Partial<Record<CliKind, CliAgent>>>({});
+  useEffect(
+    () =>
+      props.cliAgents?.onAnswer((found) => {
+        setHeard((prev) => ({ ...prev, [found.kind]: found }));
+        if (found.state.status !== "ready") return;
+        setError((prev) => (prev?.signIn === found.kind ? null : prev));
+      }),
+    [props.cliAgents],
+  );
   const [pointWarnings, setPointWarnings] = useState<readonly string[]>([]);
   // Off for the first paint, so an earlier conversation is simply there and only news moves.
   const [live, setLive] = useState(false);
@@ -337,7 +348,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     const onSent = props.onSending?.(isChecked ? [] : changed);
     let failed = true;
     setError(null);
-    setInUse(undefined);
+    setHeard({});
     setPointWarnings([]);
     litPoint.clearAll();
     setDraft(left);
@@ -407,7 +418,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       const about = isChecked ? null : subject.current;
       if (!signedOut) return setError({ text: message, about });
       const fix = <SignInFix kind={signedOut} after=", then send it again" />;
-      setError({ title: "Sign in again.", text: fix, about });
+      setError({ title: "Sign in again.", text: fix, about, signIn: signedOut });
     } finally {
       onSent?.(failed);
       setStreaming(false);
@@ -590,14 +601,13 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       }}
       onSettings={() => props.onSetUpAgent?.()}
       onError={(text) => setError({ text, about: null })}
-      onLook={setInUse}
       losesChat={talked}
       busy={streaming}
     />
   );
   // Said before anything is sent, as a send would only come back.
-  const signedOut =
-    inUse?.state.status === "signed_out" && inUse.kind === agentStatus?.cli && inUse.kind;
+  const used = agentStatus?.cli;
+  const signedOut = used && heard[used]?.state.status === "signed_out" && used;
   const notice =
     error ?? (signedOut ? { title: "Sign in again.", text: <SignInFix kind={signedOut} /> } : null);
   // Hidden once anything is typed, so a starter never replaces the user's words.
@@ -705,7 +715,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
                 size="sm"
                 onClick={() => {
                   setError(null);
-                  setInUse(undefined);
+                  setHeard({});
                   inputRef.current?.focus();
                 }}
               >

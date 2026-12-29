@@ -451,6 +451,51 @@ describe("in the chat", () => {
     expect(notices()).toHaveLength(1);
   });
 
+  /** Signs the agents in behind the window's back, and has Agent settings look. */
+  async function signInAndOpenSettings(app: ReturnType<typeof agentApp>) {
+    app.cliAgents.check.mockImplementation(async (kind) => ({ kind, state: READY, models: [] }));
+    const dialog = await openSettings();
+    await settle();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+
+  it("drops the early notice once Agent settings finds the agent ready", async () => {
+    const app = agentApp({ saved: claudeSaved, states: { claude_code: SIGNED_OUT } });
+    await screen.findByText("Sign in again.");
+    await signInAndOpenSettings(app);
+    expect(notices()).toHaveLength(0);
+    // One when the chat opened, and the settings' own two.
+    expect(app.cliAgents.check).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops the failed send's notice too, and keeps the message", async () => {
+    const app = agentApp({ saved: claudeSaved });
+    await button("Change agent or model: Claude Code");
+    failsWith(app, "AGENT_SIGNED_OUT", "Your agent is signed out. Sign in again.");
+    await say("Who is the hardest enemy?");
+    await screen.findByText("Sign in again.");
+    await signInAndOpenSettings(app);
+    expect(notices()).toHaveLength(0);
+    expect(box().value).toBe("Who is the hardest enemy?");
+  });
+
+  it("says nothing about a signed-out agent that isn't in use", async () => {
+    agentApp({ saved: claudeSaved, states: { codex: SIGNED_OUT } });
+    await button("Change agent or model: Claude Code");
+    await openSettings();
+    await settle();
+    expect(notices()).toHaveLength(0);
+  });
+
+  it("keeps the early notice away once it is dismissed", async () => {
+    agentApp({ saved: claudeSaved, states: { claude_code: SIGNED_OUT } });
+    await screen.findByText("Sign in again.");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await settle();
+    expect(notices()).toHaveLength(0);
+  });
+
   it("returns the message and offers the fix when the sign-in has ended", async () => {
     const app = agentApp({ saved: codexSaved });
     await button("Change agent or model: Codex · made-up-model");

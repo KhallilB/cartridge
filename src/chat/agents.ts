@@ -24,23 +24,37 @@ export function agentLabel(status: AgentStatus | null): string | null {
 export interface SharedChecks extends CliAgentAccess {
   /** The next check of this agent takes this answer and starts nothing. */
   answerNext(found: CliAgent): void;
+  /** Hears every answer from a program, whoever asked. Gives what stops it. */
+  onAnswer(hear: (found: CliAgent) => void): () => void;
 }
 
 /** A second check of an agent ends the first in the host, so callers join the one still out. */
 export function shareChecks(agents: CliAgentAccess): SharedChecks {
   const out = new Map<CliKind, Promise<CliAgent>>();
   const next = new Map<CliKind, CliAgent>();
+  const hearers = new Set<(found: CliAgent) => void>();
+  const tell = <T extends CliAgent | null>(found: T) => {
+    if (found) for (const hear of hearers) hear(found);
+    return found;
+  };
   return {
     ...agents,
     answerNext: (found) => void next.set(found.kind, found),
+    onAnswer(hear) {
+      hearers.add(hear);
+      return () => void hearers.delete(hear);
+    },
     check(kind) {
       const given = next.get(kind);
       if (next.delete(kind) && given) return Promise.resolve(given);
       const waiting = out.get(kind);
       if (waiting) return waiting;
-      const look: Promise<CliAgent> = agents.check(kind).finally(() => {
-        if (out.get(kind) === look) out.delete(kind);
-      });
+      const look: Promise<CliAgent> = agents
+        .check(kind)
+        .then(tell)
+        .finally(() => {
+          if (out.get(kind) === look) out.delete(kind);
+        });
       out.set(kind, look);
       return look;
     },
@@ -48,7 +62,7 @@ export function shareChecks(agents: CliAgentAccess): SharedChecks {
       // The host's look after a pick ends the older one.
       out.delete(kind);
       next.delete(kind);
-      return agents.pickProgram(kind);
+      return agents.pickProgram(kind).then(tell);
     },
   };
 }

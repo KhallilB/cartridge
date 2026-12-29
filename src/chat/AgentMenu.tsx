@@ -34,8 +34,6 @@ export interface AgentMenuProps {
   readonly onStatus: (status: AgentStatus) => void;
   readonly onSettings: () => void;
   readonly onError: (message: string) => void;
-  /** Each answer about the agent in use. */
-  readonly onLook?: (inUse: CliAgent | undefined) => void;
   /** There is a chat that a switch would end. */
   readonly losesChat?: boolean;
   /** A reply is coming, which a switch would cut off. */
@@ -44,7 +42,7 @@ export interface AgentMenuProps {
 
 /** The agent and model beside the message box, and a short way to change them. */
 export function AgentMenu(props: AgentMenuProps) {
-  const { agents, status, onStatus, onSettings, onError, onLook, losesChat, busy } = props;
+  const { agents, status, onStatus, onSettings, onError, losesChat, busy } = props;
   const [looks, setLooks] = useState<Looks>({});
   // Held while the menu is open, so no row moves under the pointer.
   const [listed, setListed] = useState<Looks | null>(null);
@@ -65,8 +63,6 @@ export function AgentMenu(props: AgentMenuProps) {
   useEffect(() => {
     if (used) look(used);
   }, [used, look]);
-  const inUse = used ? looks[used] : undefined;
-  useEffect(() => onLook?.(inUse), [inUse, onLook]);
 
   const current = choicesFrom(looks, status).find(({ checked }) => checked);
   const shown =

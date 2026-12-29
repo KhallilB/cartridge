@@ -209,10 +209,6 @@ fn launch(program: &Path, env: &Env, args: Vec<OsString>) -> Launch {
 /// Claude Code sends the file an `@` names. A zero-width space stops that even if the switch fails.
 fn defused(text: &str) -> String {
     let mut safe = String::with_capacity(text.len());
-    // A message that starts with `/` is run as a command of the program.
-    if text.trim_start().starts_with('/') {
-        safe.push(' ');
-    }
     let mut chars = text.chars().peekable();
     while let Some(char) = chars.next() {
         safe.push(char);

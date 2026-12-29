@@ -13,7 +13,7 @@ use futures_util::FutureExt;
 
 #[cfg(unix)]
 use super::process_tests::{assert_ends, Lifeline, Script};
-use super::{find, look, startable, AgentModel, AgentState, Billing, CliAgent, CliKind};
+use super::{as_linked, find, look, startable, AgentModel, AgentState, Billing, CliAgent, CliKind};
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
 #[cfg(unix)]
@@ -608,6 +608,51 @@ async fn a_newer_look_waits_until_the_older_one_has_ended() {
     assert_eq!(newer, Ok(AgentState::HelperMissing));
     host.shut_down().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn quitting_ends_a_pick_that_is_still_being_asked_its_version() {
+    let (dir, host, ..) = setup_host("quit-while-asking").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let (steps, lifeline) = (Script::new(), Lifeline::new().await);
+    let agent = stuck_agent(&folder, &steps, &lifeline);
+    let no_helper = folder.path().join("missing");
+    let picking = {
+        let host = Arc::clone(&host);
+        let pick = async move {
+            let picked = Some(agent.as_path());
+            host.program_picked(CliKind::Codex, picked, &no_helper)
+                .await
+        };
+        tokio::spawn(pick)
+    };
+    let asked = lifeline.connected().await;
+
+    host.shut_down().await;
+
+    assert!(has_ended(asked), "quitting left a program running");
+    assert_eq!(picking.await.expect("joined"), Err(AgentError::Cancelled));
+    let saved = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    assert_eq!(saved.program(CliKind::Codex), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only the link npm made for the picked file may stand in for it.
+#[cfg(unix)]
+#[test]
+fn the_pick_is_kept_when_the_link_beside_it_leads_elsewhere() {
+    let folder = tempfile::tempdir().expect("folder");
+    let prefix = folder.path();
+    let package = prefix.join("lib/node_modules/@made-up/codex/bin");
+    std::fs::create_dir_all(&package).expect("package");
+    std::fs::create_dir(prefix.join("bin")).expect("bin");
+    let picked = package.join("codex.js");
+    std::fs::write(&picked, "").expect("picked");
+    let other = put(&folder, "other");
+    std::os::unix::fs::symlink(other, prefix.join("bin/codex")).expect("link");
+
+    assert_eq!(as_linked(CliKind::Codex, &picked), picked);
 }
 
 /// A blank id or name would make the window refuse everything about the agent.

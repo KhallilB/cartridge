@@ -301,6 +301,95 @@ describe("a reset time that passes", () => {
   });
 });
 
+/** The notice beside the message box, as seen. */
+const notice = () => plain(document.querySelector(".crt-chat-foot .crt-slim-alert p")?.textContent);
+/** What screen readers were told about a limit. */
+const announced = () =>
+  screen
+    .queryAllByRole("status")
+    .map((region) => plain(region.textContent))
+    .filter((text) => text?.includes("limit"));
+const NEAR = used(FIVE_HOUR, 85);
+const SAID = "85% of your 5-hour limit is used. It resets at 3:40 PM.";
+
+/** Reads the plan through the picker and shuts it again. */
+async function readAs(reads: ReturnType<typeof held>, found: PlanUsage) {
+  await open();
+  await reads.answer(found);
+  await close();
+}
+
+describe("the notice near a limit", () => {
+  it.each<[string, PlanLimit[], string | undefined]>([
+    ["under 80%", [used(FIVE_HOUR, 79)], undefined],
+    ["at 80%", [used(FIVE_HOUR, 80)], "80% of your 5-hour limit is used. It resets at 3:40 PM."],
+    [
+      "the most used of several",
+      [used(FIVE_HOUR, 82), { ...WEEKLY, model: "Made Up", usedPercent: 91 }],
+      "91% of your weekly limit for Made Up is used. It resets Friday.",
+    ],
+    [
+      "all used",
+      [used(FIVE_HOUR, 104)],
+      "You've used all of your 5-hour limit. It resets at 3:40 PM.",
+    ],
+    ["no reset time", [{ ...NEAR, resetsAt: null }], "85% of your 5-hour limit is used."],
+    ["a reset time passed", [{ ...NEAR, resetsAt: at("2001-02-05T08:00:00Z") }], undefined],
+  ])("says so: %s", async (_, all, said) => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    expect(notice()).toBeUndefined();
+    await readAs(reads, limits(...all));
+    expect(notice()).toBe(said);
+    expect(announced()).toEqual(said ? [said] : []);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("announces it once as it appears, and again only when it is all used", async () => {
+    const told = [85, 86, 100].map((percent) => ({
+      limits: [used(FIVE_HOUR, percent)],
+      tokens: null,
+    }));
+    show({ send: replies(...told) });
+    await say();
+    expect(announced()).toEqual([SAID]);
+    await say();
+    expect(notice()).toContain("86%");
+    expect(announced()).toEqual([SAID]);
+    await say();
+    expect(announced()).toEqual(["You've used all of your 5-hour limit. It resets at 3:40 PM."]);
+  });
+
+  it("stays while a later read fails, and goes when the limit resets", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    await readAs(reads, limits(NEAR));
+    await readAs(reads, { status: "not_available" });
+    expect(notice()).toBe(SAID);
+    await wait(7 * HOUR);
+    expect(notice()).toBeUndefined();
+    expect(announced()).toEqual([]);
+  });
+
+  it("goes when an agent without a limit is put in use", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    await readAs(reads, limits(NEAR));
+    await open();
+    fireEvent.click(within(picker()).getByRole("radio", { name: "Claude Code" }));
+    await act(async () => {
+      fireEvent.click(within(picker()).getByRole("option", { name: "Made-up Small" }));
+    });
+    expect(notice()).toBeUndefined();
+  });
+
+  it("says nothing about a full chat", async () => {
+    show({ send: replies(held54k(200_000, 199_000)) });
+    await say();
+    expect(notice()).toBeUndefined();
+  });
+});
+
 describe("the plan in the picker", () => {
   it("reads it for the agent in use as the picker opens", async () => {
     const reads = held();

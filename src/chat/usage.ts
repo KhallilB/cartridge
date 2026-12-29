@@ -48,6 +48,25 @@ export function hasReset({ resetsAt }: PlanLimit, now: number): boolean {
   return resetsAt !== null && resetsAt * 1000 <= now;
 }
 
+/** The most used limit worth a warning, if any has reached 80%. */
+export function limitToWarnOf(limits: readonly PlanLimit[], now: number): PlanLimit | undefined {
+  return limits
+    .filter((limit) => limit.usedPercent >= 80 && !hasReset(limit, now))
+    .sort((a, b) => b.usedPercent - a.usedPercent)[0];
+}
+
+export function noticeWords(limit: PlanLimit, now: number) {
+  const name = limitName(limit).replace(/^./, (first) => first.toLowerCase());
+  const when = resetWhen(limit.resetsAt, now);
+  return {
+    used:
+      limit.usedPercent >= 100
+        ? `You've used all of your ${name}.`
+        : `${limit.usedPercent}% of your ${name} is used.`,
+    resets: when ? `It resets ${when}.` : undefined,
+  };
+}
+
 const DAY = 24 * 60;
 
 function length(minutes: number): string {

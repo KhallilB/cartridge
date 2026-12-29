@@ -37,6 +37,7 @@ import { AgentMenu } from "./AgentMenu";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
 import { Composer, type ComposerProps } from "./Composer";
+import { LimitNotice } from "./LimitNotice";
 import { MapChip, inTime, readLatest, useMapPick } from "./MapChip";
 import { Milestone } from "./Milestone";
 import { PickStarters, Starters } from "./Starters";
@@ -746,6 +747,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             {notice.text}
           </SlimAlert>
         )}
+        <LimitNotice limits={usage.plan?.limits ?? []} />
         {!isEmpty && starters}
         <Composer
           client={client}

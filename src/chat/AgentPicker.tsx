@@ -1,8 +1,9 @@
 import { Button, CopyableText, Disclosure, RadioGroup, Select, Status } from "@kb.ui/react";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
-import type { AgentAccess, CliAgentAccess } from "../ipc/client";
+import { useCallback, useEffect, useState } from "react";
+import type { AgentAccess, CliAgentAccess, McpAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, CliAgent, CliKind, CliModel } from "../ipc/types";
+import { ByHand, TerminalAgents } from "../mcp/TerminalAgents";
 import { SlimAlert } from "../ui/SlimAlert";
 import { AgentOnboarding } from "./AgentOnboarding";
 import "./chat.css";
@@ -37,14 +38,13 @@ export interface AgentPickerProps {
   readonly onStatus: (status: AgentStatus) => void;
   /** While the API form saves or tests. */
   readonly onBusyChange?: (busy: boolean) => void;
-  /** "Use Cartridge from your terminal", under the chat choice. */
-  readonly terminal?: ReactNode;
-  readonly byHand?: ReactNode;
+  /** Adds the terminal rows and "Set up by hand". */
+  readonly mcp?: McpAccess;
 }
 
 /** The one screen of Agent settings: the chat's agent first, the other ways folded below. */
 export function AgentPicker(props: AgentPickerProps) {
-  const { agents, agent, status, onStatus, onBusyChange, terminal, byHand } = props;
+  const { agents, agent, status, onStatus, onBusyChange, mcp } = props;
   const [looks, setLooks] = useState<Partial<Record<CliKind, Look>>>({});
   const [error, setError] = useState<string | null>(null);
 
@@ -122,7 +122,7 @@ export function AgentPicker(props: AgentPickerProps) {
           {error}
         </SlimAlert>
       )}
-      {terminal}
+      {mcp && <TerminalAgents access={mcp} />}
       <Disclosure>
         <Disclosure.Trigger>
           Use an API key or a local model{apiInUse && " · In use"}
@@ -136,10 +136,12 @@ export function AgentPicker(props: AgentPickerProps) {
           />
         </Disclosure.Panel>
       </Disclosure>
-      {byHand && (
+      {mcp && (
         <Disclosure>
           <Disclosure.Trigger>Set up by hand</Disclosure.Trigger>
-          <Disclosure.Panel>{byHand}</Disclosure.Panel>
+          <Disclosure.Panel>
+            <ByHand access={mcp} />
+          </Disclosure.Panel>
         </Disclosure>
       )}
     </div>

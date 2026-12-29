@@ -65,7 +65,7 @@ Choose your agent
  Use an API key or local model instead…
  Use Cartridge from your agent's own window…
 ```
-The last line opens today's connection section, unchanged.
+The last line became its own part of this screen (CRT-142): "Use Cartridge from your terminal", one line for each of Claude Code, Codex and `agy` with Connect only when there is something to do, and "Set up by hand", folded, with the address and commands. No token is shown.
 
 | State | Shown | Offered |
 |---|---|---|

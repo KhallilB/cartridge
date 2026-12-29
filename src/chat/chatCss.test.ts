@@ -87,7 +87,9 @@ it("titles the usage parts like the effort row, and gives a tall window more roo
   );
   const tall = css.split("\n@media (height >= 720px) {")[1]?.split("\n}")[0] ?? "";
   // Each bar sits nearer the name above it than the one below.
-  expect(tall).toMatch(/\.kb-progress \+ \.kb-progress,\s+\.crt-usage-plan \+ \* \{\s+margin-top: 8px;/);
+  expect(tall).toMatch(
+    /\.kb-progress \+ \.kb-progress,\s+\.crt-usage-plan \+ \* \{\s+margin-top: 8px;/,
+  );
   expect(tall).toMatch(/\.crt-usage-plan\[data-room\] \{\s+min-block-size: calc\(3lh \+ 24px\);/);
   // The list keeps its rows, as the picker may be taller here.
   expect(tall).toMatch(/block-size: min\(var\(--available-height, 100vh\), 600px\);/);

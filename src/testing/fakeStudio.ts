@@ -224,6 +224,7 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     model: options.configured === false ? null : "local-model",
     base_url: "http://127.0.0.1:11434/v1",
     has_key: false,
+    cli: null,
   };
 
   const head = () => worlds.length - 1;
@@ -551,6 +552,7 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
         model: input.model,
         base_url: input.base_url ?? null,
         has_key: Boolean(input.api_key),
+        cli: null,
       };
       return agentStatus;
     },

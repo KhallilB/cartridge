@@ -15,9 +15,12 @@ mod process_tests;
 mod tests;
 
 use std::env::consts::EXE_SUFFIX;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::AgentError;
@@ -26,7 +29,7 @@ use crate::mcp::outside_agents::AgentPlaces;
 /// What an agent calls Cartridge's tool server. The person may already have a `cartridge` one.
 pub const SERVER_NAME: &str = "cartridge_chat";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CliKind {
     ClaudeCode,
@@ -67,7 +70,7 @@ pub enum Billing {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "status", rename_all = "snake_case")]
 pub enum AgentState {
     Ready {
         billing: Billing,
@@ -86,6 +89,48 @@ pub struct AgentModel {
     pub id: String,
     pub name: String,
     pub is_default: bool,
+}
+
+/// agy can't be kept to Cartridge's tools yet, so no screen or command may pick it.
+pub fn choosable(cli: CliKind) -> Result<CliKind, AgentError> {
+    match cli {
+        CliKind::Agy => Err(AgentError::NotLimited(cli)),
+        _ => Ok(cli),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CliAgent {
+    pub kind: CliKind,
+    pub state: AgentState,
+    /// Empty still leaves the agent's default model.
+    pub models: Vec<AgentModel>,
+}
+
+/// An agent that hangs or can't list models still gets an answer.
+pub async fn look(
+    kind: CliKind,
+    limit: Duration,
+    state: impl Future<Output = AgentState>,
+    models: impl Future<Output = Result<Vec<AgentModel>, AgentError>>,
+) -> CliAgent {
+    let state = timeout(limit, state).await;
+    let state = state.unwrap_or_else(|_| AgentState::Unusable {
+        reason: format!("{} took too long to answer.", kind.name()),
+    });
+    // Asking starts the program again, which only a ready agent is worth.
+    let models = match state {
+        AgentState::Ready { .. } => timeout(limit, models).await.ok().and_then(Result::ok),
+        _ => None,
+    };
+    let mut models = models.unwrap_or_default();
+    // The window refuses the whole answer over one blank id or name.
+    models.retain(|model| !model.id.trim().is_empty() && !model.name.trim().is_empty());
+    CliAgent {
+        kind,
+        state,
+        models,
+    }
 }
 
 pub struct StartOptions {
@@ -136,8 +181,8 @@ impl CliChat {
 }
 
 /// What the person would see for this agent. Sends nothing to a model.
-pub async fn check(cli: CliKind, helper: &Path) -> AgentState {
-    match (cli, installed(cli, helper)) {
+pub async fn check(places: &AgentPlaces, cli: CliKind, helper: &Path) -> AgentState {
+    match (cli, find(places, cli, helper)) {
         (_, Err(state)) => state,
         (CliKind::ClaudeCode, Ok(program)) => claude::check(&program).await,
         (CliKind::Codex, Ok(program)) => codex::check(&program).await,
@@ -164,23 +209,18 @@ fn not_yet() -> AgentState {
 }
 
 /// The program to start for a chat.
-pub fn program(cli: CliKind, helper: &Path) -> Result<PathBuf, AgentError> {
+pub fn program(places: &AgentPlaces, cli: CliKind, helper: &Path) -> Result<PathBuf, AgentError> {
     #[cfg(test)]
     if cli == CliKind::Scripted {
         return Ok(scripted_agent::PROGRAM.into());
     }
-    installed(cli, helper).map_err(|state| {
+    find(places, cli, helper).map_err(|state| {
         AgentError::Stopped(match state {
             AgentState::Unusable { reason } => reason,
             AgentState::HelperMissing => "Cartridge's helper is missing.".into(),
             _ => format!("{} was not found on this computer.", cli.name()),
         })
     })
-}
-
-fn installed(cli: CliKind, helper: &Path) -> Result<PathBuf, AgentState> {
-    let places = AgentPlaces::on_this_computer().map_err(|_| AgentState::NotFound)?;
-    find(&places, cli, helper)
 }
 
 /// The program to start, or why this agent can't be used.

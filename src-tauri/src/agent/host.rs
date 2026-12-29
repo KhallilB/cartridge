@@ -1,16 +1,18 @@
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 use crate::agent::cli::chat::{Question, Running};
-use crate::agent::cli::{self, CliKind, StartOptions};
+use crate::agent::cli::{self, CliAgent, CliKind, StartOptions};
 use crate::agent::config::{
     AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, SavedAgent,
     SecretString,
@@ -18,6 +20,7 @@ use crate::agent::config::{
 use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::providers::{self, ChatMessage};
 use crate::mcp::chat_key::ChatKey;
+use crate::mcp::outside_agents::AgentPlaces;
 use crate::mcp::McpError;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::{
@@ -31,6 +34,8 @@ pub const TOO_MANY_ROUNDS: &str = "exceeded maximum tool call rounds";
 pub(crate) const OUT_OF_ROUNDS: &str = "You have no tool calls left for this request. Tell the person what you did, whether a change waits for their approval, and what is left to do. Don't say anything was done if a tool didn't confirm it.";
 /// Quitting must not hang on a program that can't be ended.
 const QUIT_LIMIT: Duration = Duration::from_secs(8);
+/// How long one agent may take to say whether it is ready, or to list its models.
+const LOOK_LIMIT: Duration = Duration::from_secs(45);
 static TURN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// A chat in the app may only read or suggest.
@@ -97,6 +102,13 @@ pub struct AgentTurnReply {
 /// `mcp-stdio-shim`.
 type OpenKey = dyn Fn(&str, &str) -> Result<(ChatKey, PathBuf), McpError> + Send + Sync;
 
+/// The newest look at one agent, and the turn to run it.
+#[derive(Default)]
+struct Look {
+    stop: CancellationToken,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
 pub struct AgentHost {
     config: AgentConfigStore,
     registry: Arc<CommandRegistry>,
@@ -106,8 +118,12 @@ pub struct AgentHost {
     client: Client,
     conversation: Conversation,
     open_key: Option<Box<OpenKey>>,
+    /// Where to search for agent programs, if not on this computer.
+    places: Option<AgentPlaces>,
     /// Each running program holds this open until it has ended.
     programs: Arc<tokio::sync::RwLock<()>>,
+    looks: Mutex<BTreeMap<CliKind, Look>>,
+    quitting: CancellationToken,
 }
 
 impl AgentHost {
@@ -128,7 +144,10 @@ impl AgentHost {
             client,
             conversation: Conversation::default(),
             open_key: None,
+            places: None,
             programs: Arc::default(),
+            looks: Mutex::default(),
+            quitting: CancellationToken::new(),
         })
     }
 
@@ -141,6 +160,24 @@ impl AgentHost {
         self
     }
 
+    /// Tests give their own places, so that none starts a real agent.
+    #[cfg(test)]
+    pub(super) fn searching(mut self, places: AgentPlaces) -> Self {
+        self.places = Some(places);
+        self
+    }
+
+    fn places(&self) -> AgentPlaces {
+        let here = || AgentPlaces::on_this_computer().ok();
+        let places = self.places.clone().or_else(here);
+        // Without a home folder there is nowhere to search.
+        places.unwrap_or_else(|| AgentPlaces {
+            bin_dirs: Vec::new(),
+            claude_config: PathBuf::new(),
+            codex_config: PathBuf::new(),
+        })
+    }
+
     pub fn configure(&self, input: AgentConfigureInput) -> Result<AgentStatus, AgentError> {
         let status = self.config.configure(input)?;
         self.drop_other_chat()?;
@@ -148,9 +185,60 @@ impl AgentHost {
     }
 
     /// Saves an agent program as the chat's agent. `None` keeps the program's own default model.
-    pub fn choose_cli(&self, cli: CliKind, model: Option<String>) -> Result<(), AgentError> {
+    pub fn choose_cli(
+        &self,
+        cli: CliKind,
+        model: Option<String>,
+    ) -> Result<AgentStatus, AgentError> {
+        let cli = cli::choosable(cli)?;
         self.config.save(&SavedAgent::Cli { cli, model })?;
-        self.drop_other_chat()
+        self.drop_other_chat()?;
+        self.status()
+    }
+
+    /// What one agent a chat may use would show. Sends nothing to a model.
+    /// One look at an agent runs at a time. A newer one ends the older, and so does quitting.
+    pub async fn check_cli(&self, kind: CliKind, helper: &Path) -> Result<CliAgent, AgentError> {
+        let kind = cli::choosable(kind)?;
+        let (stop, turn) = self.newest_look(kind)?;
+        let looked = async {
+            let _turn = turn.lock().await;
+            let places = &self.places();
+            let state = cli::check(places, kind, helper);
+            let models = async {
+                let program = cli::program(places, kind, helper)?;
+                cli::models(kind, &program).await
+            };
+            cli::look(kind, LOOK_LIMIT, state, models).await
+        };
+        self.running(&stop, looked).await
+    }
+
+    fn newest_look(
+        &self,
+        kind: CliKind,
+    ) -> Result<(CancellationToken, Arc<tokio::sync::Mutex<()>>), AgentError> {
+        let lock = self.looks.lock();
+        let mut looks = lock.map_err(|_| AgentError::Internal("looks lock poisoned".into()))?;
+        let look = looks.entry(kind).or_default();
+        look.stop.cancel();
+        look.stop = self.quitting.child_token();
+        Ok((look.stop.clone(), Arc::clone(&look.turn)))
+    }
+
+    /// Runs work that starts programs. `stop` ends it, and quitting waits until it has.
+    async fn running<T>(
+        &self,
+        stop: &CancellationToken,
+        work: impl Future<Output = T>,
+    ) -> Result<T, AgentError> {
+        let hold = Arc::clone(&self.programs).try_read_owned();
+        let _hold = hold.map_err(|_| AgentError::Cancelled)?;
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => Err(AgentError::Cancelled),
+            done = work => Ok(done),
+        }
     }
 
     fn drop_other_chat(&self) -> Result<(), AgentError> {
@@ -186,6 +274,7 @@ impl AgentHost {
     /// For quitting. Ends the chat's program and waits until every program has ended.
     pub async fn shut_down(&self) {
         self.conversation.close();
+        self.quitting.cancel();
         let _ = timeout(QUIT_LIMIT, self.programs.write()).await;
     }
 
@@ -288,7 +377,7 @@ impl AgentHost {
         let (key, helper) =
             open_key(project_id, cli.program()).map_err(|e| AgentError::Internal(e.to_string()))?;
         let options = StartOptions {
-            program: cli::program(cli, &helper)?,
+            program: cli::program(&self.places(), cli, &helper)?,
             helper,
             manifest: key.manifest_path().to_owned(),
             model,

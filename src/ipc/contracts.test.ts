@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { parseRecordView } from "../outcome/model";
 import { createPreviewStudioClient, createTauriStudioClient } from "./client";
 import {
+  parseAgentStatus,
   parseCheckpointListResponse,
   parseCheckpointPinnedEvent,
   parseCheckpointRecord,
+  parseCliAgent,
   parseCommandMetaList,
   parseEntitySchemasResponse,
   parseEntitySearchResponse,
@@ -549,5 +551,43 @@ describe("StudioClient adapters", () => {
     await Promise.resolve();
 
     expect(unlistenSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("agent programs", () => {
+  const agent = (state: unknown, kind = "codex") => ({ kind, state, models: [] });
+
+  it("reads each state an agent can be in, and refuses agy or a state it doesn't know", () => {
+    const looked = [
+      {
+        kind: "claude_code",
+        state: { status: "ready", billing: "api_key", sign_in_ends: "2001-02-03T04:05:06Z" },
+        models: [{ id: "made-up", name: "Made Up", is_default: true }],
+      },
+      agent({ status: "ready", billing: { other: "made-up-cloud" }, sign_in_ends: null }),
+      agent({ status: "unusable", reason: "Too old." }),
+      agent({ status: "signed_out" }),
+      agent({ status: "not_found" }),
+      agent({ status: "helper_missing" }),
+    ].map(parseCliAgent);
+    expect(looked.map((one) => one.ok && one.value.state)).toEqual([
+      { status: "ready", billing: "api_key", signInEnds: "2001-02-03T04:05:06Z" },
+      { status: "ready", billing: "other", signInEnds: null },
+      { status: "unusable", reason: "Too old." },
+      { status: "signed_out" },
+      { status: "not_found" },
+      { status: "helper_missing" },
+    ]);
+    expect(looked[0]?.ok && looked[0].value.models).toEqual([
+      { id: "made-up", name: "Made Up", isDefault: true },
+    ]);
+    for (const wrong of [agent({ status: "signed_out" }, "agy"), agent({ status: "asleep" })]) {
+      expect(parseCliAgent(wrong).ok).toBe(false);
+    }
+  });
+
+  it("says which agent program the chat uses", () => {
+    const status = { configured: true, model: null, has_key: false, cli: "codex" };
+    expect(parseAgentStatus(status)).toMatchObject({ ok: true, value: { cli: "codex" } });
   });
 });

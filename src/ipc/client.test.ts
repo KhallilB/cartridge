@@ -15,6 +15,25 @@ describe("createTauriStudioClient", () => {
     });
   });
 
+  it("looks at and chooses agent programs by the desktop's own names", async () => {
+    const status = { configured: true, has_key: false, cli: "codex" };
+    const invoke = vi.fn(
+      async (command: string, _args: unknown): Promise<unknown> =>
+        command === "agent_cli_check"
+          ? { kind: "codex", state: { status: "not_found" }, models: [] }
+          : status,
+    );
+    const client = createTauriStudioClient({ invoke, listen: async () => () => {} } as never);
+
+    await client.cliAgents?.check("codex");
+    await client.cliAgents?.choose("codex", null);
+
+    expect(invoke.mock.calls).toEqual([
+      ["agent_cli_check", { kind: "codex" }],
+      ["agent_choose_cli", { kind: "codex", model: null }],
+    ]);
+  });
+
   it("asks for pictures by the desktop's own names, and refuses a reply that isn't bytes", async () => {
     const reply = new ArrayBuffer(4);
     const invoke = vi.fn(async (_command: string, _args: unknown): Promise<unknown> => reply);

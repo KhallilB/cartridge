@@ -1,13 +1,17 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::agent::cli::{CliAgent, CliKind};
 use crate::agent::config::{AgentConfigureInput, AgentStatus};
 use crate::agent::host::{AgentHost, AgentSendInput, AgentTurnReply};
 use crate::agent::local::{find_models, local_client, LocalModel, LOCAL_SERVERS};
+use crate::mcp::connection::current_connection;
+use crate::mcp::McpServerHandle;
 use crate::runtime::events::EventBus;
 use crate::runtime::registry::{
     CallerKind, CommandContext, CommandMeta, CommandRegistry, ErrorPayload, RuntimeError,
@@ -101,6 +105,27 @@ pub fn agent_configure(
 #[tauri::command]
 pub fn agent_status(agent: State<'_, Arc<AgentHost>>) -> Result<AgentStatus, ErrorPayload> {
     agent.status().map_err(|e| e.to_payload())
+}
+
+#[tauri::command]
+pub async fn agent_cli_check(
+    kind: CliKind,
+    agent: State<'_, Arc<AgentHost>>,
+    server: State<'_, McpServerHandle>,
+) -> Result<CliAgent, ErrorPayload> {
+    // With no helper beside the app, each installed agent says that it is missing.
+    let helper = current_connection(&server).shim_path.unwrap_or_default();
+    let looked = agent.check_cli(kind, Path::new(&helper)).await;
+    looked.map_err(|e| e.to_payload())
+}
+
+#[tauri::command]
+pub fn agent_choose_cli(
+    kind: CliKind,
+    model: Option<String>,
+    agent: State<'_, Arc<AgentHost>>,
+) -> Result<AgentStatus, ErrorPayload> {
+    agent.choose_cli(kind, model).map_err(|e| e.to_payload())
 }
 
 #[tauri::command]

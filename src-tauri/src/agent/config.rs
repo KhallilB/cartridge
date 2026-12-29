@@ -78,6 +78,8 @@ impl fmt::Debug for SecretString {
 pub enum AgentError {
     InvalidParams(String),
     NotConfigured,
+    /// `agent-config.json` is there but can't be understood.
+    DamagedSettings,
     Cancelled,
     Provider(String),
     /// HTTP 400 or 413: the provider refused this request, often for its size.
@@ -96,6 +98,7 @@ impl AgentError {
         match self {
             Self::InvalidParams(_) => "INVALID_PARAMS",
             Self::NotConfigured => "AGENT_NOT_CONFIGURED",
+            Self::DamagedSettings => "AGENT_SETTINGS_DAMAGED",
             Self::Cancelled => "TURN_CANCELLED",
             Self::Provider(_) | Self::Rejected(_) => "PROVIDER_ERROR",
             Self::Stopped(_) => "AGENT_STOPPED",
@@ -118,6 +121,9 @@ impl fmt::Display for AgentError {
         match self {
             Self::InvalidParams(m) | Self::Stopped(m) => f.write_str(m),
             Self::NotConfigured => f.write_str("agent provider is not configured"),
+            Self::DamagedSettings => f.write_str(
+                "Cartridge can't read its saved agent settings. Set up your agent again.",
+            ),
             Self::Cancelled => f.write_str("agent turn cancelled"),
             Self::SignedOut => f.write_str("Your agent is signed out. Sign in again."),
             Self::NotLimited(cli) => write!(
@@ -231,6 +237,9 @@ pub struct AgentStatus {
     pub model: Option<String>,
     pub base_url: Option<String>,
     pub has_key: bool,
+    /// The agent program the chat uses, instead of a provider.
+    #[serde(default)]
+    pub cli: Option<CliKind>,
 }
 
 #[derive(Clone)]
@@ -304,9 +313,17 @@ impl AgentConfigStore {
     }
 
     pub fn status(&self) -> Result<AgentStatus, AgentError> {
-        // Nothing on screen knows agent programs yet, so one reads as not set up.
-        let Some(SavedAgent::Api(cfg)) = self.saved()? else {
-            return Ok(AgentStatus::default());
+        let cfg = match self.saved()? {
+            None => return Ok(AgentStatus::default()),
+            Some(SavedAgent::Cli { cli, model }) => {
+                return Ok(AgentStatus {
+                    configured: true,
+                    model,
+                    cli: Some(cli),
+                    ..AgentStatus::default()
+                });
+            }
+            Some(SavedAgent::Api(cfg)) => cfg,
         };
         let has_key = self
             .secrets
@@ -335,7 +352,7 @@ impl AgentConfigStore {
         match fs::read(&self.config_path) {
             Ok(b) => serde_json::from_slice(&b)
                 .map(Some)
-                .map_err(|e| AgentError::Internal(e.to_string())),
+                .map_err(|_| AgentError::DamagedSettings),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(AgentError::Internal(e.to_string())),
         }
@@ -361,6 +378,7 @@ fn status_from(cfg: AgentConfig, has_key: bool) -> AgentStatus {
         model: Some(cfg.model),
         base_url: cfg.base_url,
         has_key,
+        cli: None,
     }
 }
 

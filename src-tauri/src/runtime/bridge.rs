@@ -108,15 +108,15 @@ pub fn agent_status(agent: State<'_, Arc<AgentHost>>) -> Result<AgentStatus, Err
 }
 
 #[tauri::command]
-pub async fn agent_cli_list(
-    kind: Option<CliKind>,
+pub async fn agent_cli_check(
+    kind: CliKind,
     agent: State<'_, Arc<AgentHost>>,
     server: State<'_, McpServerHandle>,
-) -> Result<Vec<CliAgent>, ErrorPayload> {
+) -> Result<CliAgent, ErrorPayload> {
     // With no helper beside the app, each installed agent says that it is missing.
     let helper = current_connection(&server).shim_path.unwrap_or_default();
-    let listed = agent.list_cli(kind, Path::new(&helper)).await;
-    listed.map_err(|e| e.to_payload())
+    let looked = agent.check_cli(kind, Path::new(&helper)).await;
+    looked.map_err(|e| e.to_payload())
 }
 
 #[tauri::command]

@@ -24,7 +24,7 @@ import {
   parseAgentStatus,
   parseAgentTestResult,
   parseAgentTurnReply,
-  parseCliAgents,
+  parseCliAgent,
   parseCommandMetaList,
   parseErrorPayload,
   parseLocalModels,
@@ -67,7 +67,7 @@ export interface AgentAccess {
 /** Desktop only. The chat's agent programs: Claude Code and Codex. */
 export interface CliAgentAccess {
   /** Checks both, or only one. Sends nothing to a model. */
-  list(kind?: CliKind): Promise<readonly CliAgent[]>;
+  check(kind: CliKind): Promise<CliAgent>;
   /** A null model keeps the agent's own default. */
   choose(kind: CliKind, model: string | null): Promise<AgentStatus>;
 }
@@ -278,7 +278,7 @@ export function createTauriStudioClient(
       },
     },
     cliAgents: {
-      list: (kind) => call(transport, "agent_cli_list", { kind }, parseCliAgents),
+      check: (kind) => call(transport, "agent_cli_check", { kind }, parseCliAgent),
       choose: (kind, model) =>
         call(transport, "agent_choose_cli", { kind, model }, parseAgentStatus),
     },

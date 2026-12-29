@@ -19,15 +19,17 @@ describe("createTauriStudioClient", () => {
     const status = { configured: true, has_key: false, cli: "codex" };
     const invoke = vi.fn(
       async (command: string, _args: unknown): Promise<unknown> =>
-        command === "agent_cli_list" ? [] : status,
+        command === "agent_cli_check"
+          ? { kind: "codex", state: { status: "not_found" }, models: [] }
+          : status,
     );
     const client = createTauriStudioClient({ invoke, listen: async () => () => {} } as never);
 
-    await client.cliAgents?.list("codex");
+    await client.cliAgents?.check("codex");
     await client.cliAgents?.choose("codex", null);
 
     expect(invoke.mock.calls).toEqual([
-      ["agent_cli_list", { kind: "codex" }],
+      ["agent_cli_check", { kind: "codex" }],
       ["agent_choose_cli", { kind: "codex", model: null }],
     ]);
   });

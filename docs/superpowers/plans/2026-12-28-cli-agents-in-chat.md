@@ -136,7 +136,7 @@ impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken
 
 **Files:** Create `src/chat/AgentPicker.tsx` and test. Modify `AgentsDialog.tsx`, `src/ipc/{types,contracts,client}.ts`, `runtime/bridge.rs`.
 
-**Interfaces:** Produces Tauri commands `agent_cli_list(kind?) -> Vec<CliAgent { kind, state, models }>` and `agent_choose_cli(kind, model)`. `AgentStatus` gains `cli: CliKind | null`. Only Claude Code and Codex are accepted.
+**Interfaces:** Produces Tauri commands `agent_cli_check(kind) -> CliAgent { kind, state, models }` and `agent_choose_cli(kind, model)`. `AgentStatus` gains `cli: CliKind | null`. Only Claude Code and Codex are accepted.
 
 **Found while building:** `kind` is there so that Check again asks one agent. Choosing a program by hand is left to its own change.
 

@@ -52,6 +52,8 @@ export interface ComposerProps {
   readonly onStop: () => void;
   readonly agentStatus: AgentStatus | null;
   readonly onSetUpAgent?: () => void;
+  /** Takes the place of the setup button. */
+  readonly agentMenu?: ReactNode;
   /** Pointing on the map, where there is one. */
   readonly point?: {
     readonly isOn: boolean;
@@ -309,6 +311,7 @@ export function Composer(props: ComposerProps) {
         onKeyDown={onKeyDown}
       />
       <div className="crt-composer-bar" data-points={points.length > 0}>
+        {props.agentMenu}
         {props.onSetUpAgent && (
           <Button
             type="button"

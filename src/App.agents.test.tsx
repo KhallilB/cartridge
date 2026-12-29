@@ -105,7 +105,7 @@ function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup 
     },
   };
   render(<App client={client} {...(project && { initialProjectId: FAKE_PROJECT_ID })} />);
-  return { agent, cliAgents };
+  return { agent, cliAgents, emit };
 }
 
 const button = (name: string) => screen.findByRole("button", { name });
@@ -145,20 +145,20 @@ describe("first use", () => {
     ["Claude Code is signed out", { claude_code: SIGNED_OUT }, "codex", "Codex"],
   ])("picks the first ready agent when nothing is saved: %s", async (_, states, kind, name) => {
     const { cliAgents } = agentApp({ states });
-    expect(await button(`Agent settings: ${name}`)).toBeTruthy();
+    expect(await button(`Change agent or model: ${name}`)).toBeTruthy();
     expect(cliAgents.choose.mock.calls).toEqual([[kind, null]]);
   });
 
   it("chooses nothing when no agent is ready", async () => {
     const { cliAgents } = agentApp({ states: { claude_code: SIGNED_OUT, codex: SIGNED_OUT } });
-    await button("Agent settings: not set up");
+    await button("Change agent or model: not set up");
     await settle();
     expect(cliAgents.choose).not.toHaveBeenCalled();
   });
 
   it("sends nothing until you send a message", async () => {
     const { agent } = agentApp();
-    await button("Agent settings: Claude Code");
+    await button("Change agent or model: Claude Code");
     await settle();
     expect(agent.sendMessage).not.toHaveBeenCalled();
     await say("Who is the hardest enemy?");
@@ -179,7 +179,7 @@ describe("first use", () => {
       model: "made-up",
     };
     const { cliAgents } = agentApp({ saved });
-    await button("Agent settings: made-up");
+    await button("Change agent or model: made-up");
     await settle();
     expect(cliAgents.check).not.toHaveBeenCalled();
     expect(cliAgents.choose).not.toHaveBeenCalled();
@@ -192,7 +192,7 @@ describe("first use", () => {
     app.agent.status.mockResolvedValue(codexSaved);
     await checks.answer();
     expect(app.cliAgents.choose).not.toHaveBeenCalled();
-    expect(await button("Agent settings: Codex · made-up-model")).toBeTruthy();
+    expect(await button("Change agent or model: Codex · made-up-model")).toBeTruthy();
   });
 
   it("chooses nothing when the settings can no longer be read", async () => {
@@ -217,16 +217,101 @@ describe("first use", () => {
 describe("the agent in use", () => {
   it("shows agent and model beside the message box and on the rail", async () => {
     agentApp({ saved: codexSaved });
-    expect(await button("Agent settings: Codex · made-up-model")).toBeTruthy();
+    expect(await button("Change agent or model: Codex · made-up-model")).toBeTruthy();
     const rail = await button("Agent settings");
     expect(rail.getAttribute("aria-description")).toBe("Codex · made-up-model is set up");
+  });
+});
+
+const openMenu = async () =>
+  fireEvent.click(await screen.findByRole("button", { name: /^Change agent or model/ }));
+
+/** A send that the agent fails after recording it. */
+function failsWith(app: ReturnType<typeof agentApp>, code: string, message: string) {
+  app.agent.sendMessage.mockImplementation(async ({ prompt }) => {
+    app.emit("agent.prompt", { turn_id: "one", text: prompt });
+    app.emit("agent.error", { turn_id: "one", code, message });
+    throw { code, message };
+  });
+}
+
+describe("in the chat", () => {
+  it("switches agent beside the message box", async () => {
+    agentApp({ saved: codexSaved });
+    await button("Change agent or model: Codex · made-up-model");
+    await openMenu();
+    fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: "Claude Code · Default model" }),
+    );
+    expect(await button("Change agent or model: Claude Code")).toBeTruthy();
+    const rail = await button("Agent settings");
+    expect(rail.getAttribute("aria-description")).toBe("Claude Code is set up");
+  });
+
+  it("says a switch starts a new chat only when there is one", async () => {
+    agentApp({ saved: codexSaved });
+    await button("Change agent or model: Codex · made-up-model");
+    await openMenu();
+    const before = await screen.findByRole("menu");
+    expect(before.textContent).not.toContain("Switching starts a new chat.");
+    fireEvent.keyDown(before, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    await say("Who is the hardest enemy?");
+    await screen.findByText("Done.");
+    await openMenu();
+    expect((await screen.findByRole("menu")).textContent).toContain("Switching starts a new chat.");
+  });
+
+  it("returns the message and offers the fix when the sign-in has ended", async () => {
+    const app = agentApp({ saved: codexSaved });
+    await button("Change agent or model: Codex · made-up-model");
+    failsWith(app, "AGENT_SIGNED_OUT", "Your agent is signed out. Sign in again.");
+    app.agent.sendMessage.mockImplementationOnce(async ({ prompt }) => {
+      app.emit("agent.prompt", { turn_id: "one", text: prompt });
+      // Typed while the reply was awaited, and kept.
+      fireEvent.change(box(), { target: { value: "And the weakest?" } });
+      app.emit("agent.error", { turn_id: "one", code: "AGENT_SIGNED_OUT", message: "made up" });
+      throw { code: "AGENT_SIGNED_OUT", message: "made up" };
+    });
+    await say("Who is the hardest enemy?");
+
+    const fix = (await screen.findByText("Sign in again.")).closest("[role='alert']");
+    expect(fix?.textContent).toContain("Run codex login in a terminal, then send it again.");
+    expect(box().value).toContain("Who is the hardest enemy?");
+    expect(box().value).toContain("And the weakest?");
+  });
+
+  it.each([
+    ["The agent stopped before it finished", "finished. Your next message starts a new"],
+    ["This chat is too long. Your next message starts over.", "Your next message starts over."],
+  ])("says the next message starts over after a stop: %s", async (message, said) => {
+    const app = agentApp({ saved: codexSaved });
+    await button("Change agent or model: Codex · made-up-model");
+    failsWith(app, "AGENT_STOPPED", message);
+    await say("Who is the hardest enemy?");
+    const log = screen.getByRole("log", { name: "Conversation" });
+    await waitFor(() => expect(log.textContent).toContain(said));
+    expect(log.textContent?.match(/next message/g)).toHaveLength(1);
+  });
+
+  it("closes the menu on Escape without stopping the reply", async () => {
+    const app = agentApp({ saved: codexSaved });
+    await button("Change agent or model: Codex · made-up-model");
+    app.agent.sendMessage.mockImplementation(() => new Promise(() => {}));
+    const cancel = vi.spyOn(app.agent, "cancelTurn");
+    await say("Who is the hardest enemy?");
+    await openMenu();
+    fireEvent.keyDown(await screen.findByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(cancel).not.toHaveBeenCalled();
   });
 });
 
 describe("Agent settings", () => {
   it("shows the agents, the terminal rows and the two folded parts, from the top", async () => {
     agentApp({ saved: codexSaved });
-    await button("Agent settings: Codex · made-up-model");
+    await button("Change agent or model: Codex · made-up-model");
     const dialog = await openSettings();
     const inside = within(dialog);
     expect(inside.getByRole("radiogroup", { name: "Chat in Cartridge with" })).toBeTruthy();
@@ -238,7 +323,7 @@ describe("Agent settings", () => {
 
   it("still takes a local model or API key", async () => {
     const { agent } = agentApp({ saved: codexSaved });
-    await button("Agent settings: Codex · made-up-model");
+    await button("Change agent or model: Codex · made-up-model");
     const dialog = within(await openSettings());
     fireEvent.click(dialog.getByRole("button", { name: "Use an API key or a local model" }));
     fireEvent.change(await dialog.findByRole("textbox", { name: "Model" }), {
@@ -249,12 +334,12 @@ describe("Agent settings", () => {
     expect(await dialog.findByRole("button", { name: /· In use$/ })).toBeTruthy();
     expect(agent.configure).toHaveBeenCalledTimes(1);
     fireEvent.click(dialog.getByRole("button", { name: "Close" }));
-    expect(await button("Agent settings: made-up-local")).toBeTruthy();
+    expect(await button("Change agent or model: made-up-local")).toBeTruthy();
   });
 
   it("says a switch starts a new chat only when there is one", async () => {
     agentApp({ saved: codexSaved });
-    await button("Agent settings: Codex · made-up-model");
+    await button("Change agent or model: Codex · made-up-model");
     const before = await openSettings();
     expect(before.textContent).not.toContain("Switching starts a new chat.");
     fireEvent.keyDown(before, { key: "Escape" });
@@ -267,7 +352,7 @@ describe("Agent settings", () => {
 
   it("keeps Cmd+K from opening the palette behind it", async () => {
     agentApp({ saved: codexSaved });
-    await button("Agent settings: Codex · made-up-model");
+    await button("Change agent or model: Codex · made-up-model");
     await openSettings();
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     expect(document.querySelector('[aria-label="Find a record"]')).toBeNull();

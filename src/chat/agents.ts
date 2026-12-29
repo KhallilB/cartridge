@@ -2,8 +2,11 @@ import type { AgentAccess, CliAgentAccess } from "../ipc/client";
 import type { AgentStatus, CliAgent, CliKind } from "../ipc/types";
 
 export const CLI_NAMES = { claude_code: "Claude Code", codex: "Codex" } as const;
+/** What the person runs, since Cartridge never signs in for them. */
+export const SIGN_IN = { claude_code: "claude auth login", codex: "codex login" } as const;
 
-const FIRST_USE_ORDER: readonly CliKind[] = ["claude_code", "codex"];
+/** Also the order first use tries them in. */
+export const CLI_KINDS: readonly CliKind[] = ["claude_code", "codex"];
 
 /** The agent and model in use, in a few words. Null when neither is known. */
 export function agentLabel(status: AgentStatus | null): string | null {
@@ -39,7 +42,7 @@ export async function chooseFirstReady(
   agent: AgentAccess,
   isWanted: () => boolean,
 ): Promise<AgentStatus | null> {
-  const checks = FIRST_USE_ORDER.map((kind) => agents.check(kind).catch(() => null));
+  const checks = CLI_KINDS.map((kind) => agents.check(kind).catch(() => null));
   for (const check of checks) {
     const found = await check;
     if (found?.state.status !== "ready") continue;

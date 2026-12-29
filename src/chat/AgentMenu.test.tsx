@@ -1,0 +1,143 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CliAgentAccess } from "../ipc/client";
+import type { AgentStatus, CliKind, CliModel, CliState } from "../ipc/types";
+import { AgentMenu, type AgentMenuProps } from "./AgentMenu";
+
+afterEach(cleanup);
+
+const NOTHING_SAVED: AgentStatus = {
+  configured: false,
+  provider: null,
+  model: null,
+  base_url: null,
+  has_key: false,
+  cli: null,
+};
+const saved = (more: Partial<AgentStatus>): AgentStatus => ({
+  ...NOTHING_SAVED,
+  configured: true,
+  ...more,
+});
+
+const READY: CliState = { status: "ready", billing: "sign_in", signInEnds: null };
+const MODELS: CliModel[] = [
+  { id: "made-large", name: "Made-up Large", isDefault: true },
+  { id: "made-small", name: "Made-up Small", isDefault: false },
+];
+
+type Looks = Partial<Record<CliKind, { state?: CliState; models?: CliModel[] }>>;
+
+function makeAgents(looks: Looks = {}) {
+  return {
+    check: vi.fn<CliAgentAccess["check"]>(async (kind) => ({
+      kind,
+      state: READY,
+      models: MODELS,
+      ...looks[kind],
+    })),
+    choose: vi.fn<CliAgentAccess["choose"]>(async (cli, model) => saved({ cli, model })),
+    pickProgram: vi.fn<CliAgentAccess["pickProgram"]>(async () => null),
+  };
+}
+
+function show(props: Partial<AgentMenuProps> = {}) {
+  const agents = makeAgents();
+  const spies = { onStatus: vi.fn(), onSettings: vi.fn(), onError: vi.fn() };
+  render(<AgentMenu agents={agents} status={NOTHING_SAVED} {...spies} {...props} />);
+  return { agents, ...spies };
+}
+
+const trigger = (name: string) =>
+  screen.findByRole("button", { name: `Change agent or model: ${name}` });
+const open = async () =>
+  fireEvent.click(screen.getByRole("button", { name: /^Change agent or model/ }));
+const item = (name: string) => screen.findByRole("menuitemradio", { name });
+const names = () => screen.queryAllByRole("menuitemradio").map((found) => found.textContent);
+
+describe("AgentMenu", () => {
+  it.each<[string, AgentStatus, string]>([
+    ["a picked model", saved({ cli: "codex", model: "made-small" }), "Codex · Made-up Small"],
+    ["the agent's default", saved({ cli: "claude_code" }), "Claude Code · Made-up Large"],
+    ["a local model", saved({ provider: "open_ai_compatible", model: "made-up" }), "made-up"],
+    ["nothing", NOTHING_SAVED, "not set up"],
+  ])("names the agent and model in use: %s", async (_, status, name) => {
+    show({ status });
+    expect(await trigger(name)).toBeTruthy();
+  });
+
+  it("asks an agent nothing until the menu opens, unless its model needs a name", async () => {
+    const { agents } = show({ status: saved({ provider: "gemini", model: "made-up" }) });
+    expect(agents.check).not.toHaveBeenCalled();
+    await open();
+    await item("Codex · Made-up Small");
+    expect(agents.check.mock.calls).toEqual([["claude_code"], ["codex"]]);
+  });
+
+  it("lists the models of ready agents and marks the one in use", async () => {
+    const agents = makeAgents({ claude_code: { state: { status: "signed_out" }, models: [] } });
+    show({ agents, status: saved({ cli: "codex", model: "made-small" }) });
+    await open();
+    const used = await item("Codex · Made-up Small");
+    expect(used.getAttribute("aria-checked")).toBe("true");
+    expect(names()).toEqual(["Codex · Made-up Large", "Codex · Made-up Small"]);
+  });
+
+  it("switches on a pick, and does nothing for the one in use", async () => {
+    const { agents, onStatus } = show({ status: saved({ cli: "claude_code" }) });
+    await open();
+    fireEvent.click(await item("Claude Code · Made-up Large"));
+    await open();
+    fireEvent.click(await item("Codex · Made-up Small"));
+    await waitFor(() => expect(onStatus).toHaveBeenCalledTimes(1));
+    expect(agents.choose.mock.calls).toEqual([["codex", "made-small"]]);
+    expect(onStatus).toHaveBeenCalledWith(saved({ cli: "codex", model: "made-small" }));
+  });
+
+  it("says why a switch wasn't saved", async () => {
+    const agents = makeAgents();
+    agents.choose.mockRejectedValue({ code: "INTERNAL", message: "disk is full" });
+    const { onError } = show({ agents });
+    await open();
+    fireEvent.click(await item("Codex · Made-up Small"));
+    await waitFor(() => expect(onError).toHaveBeenCalledWith("disk is full"));
+  });
+
+  it("says which agent bills an API key", async () => {
+    const billed: CliState = { ...READY, billing: "api_key" };
+    show({ agents: makeAgents({ claude_code: { state: billed } }) });
+    await open();
+    expect(await item("Claude Code · Made-up Large · uses an API key")).toBeTruthy();
+    expect(await item("Codex · Made-up Large")).toBeTruthy();
+  });
+
+  it("shows a saved model the agent no longer lists, and offers its default", async () => {
+    // Codex set to a local service lists no models.
+    const agents = makeAgents({ codex: { models: [] } });
+    const status = saved({ cli: "codex", model: "made-gone" });
+    const { onStatus } = show({ agents, status });
+    await open();
+    const gone = await item("Codex · made-gone · no longer listed");
+    expect(gone.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(await item("Codex · Default model"));
+    await waitFor(() => expect(onStatus).toHaveBeenCalled());
+    expect(agents.choose).toHaveBeenCalledWith("codex", null);
+  });
+
+  it("leads to Agent settings", async () => {
+    const { onSettings } = show();
+    await open();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Agent settings…" }));
+    expect(onSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches nothing while a reply is coming", async () => {
+    const { agents } = show({ busy: true });
+    await open();
+    const other = await item("Codex · Made-up Small");
+    expect(other.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(other);
+    expect(agents.choose).not.toHaveBeenCalled();
+  });
+});

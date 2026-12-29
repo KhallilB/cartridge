@@ -602,3 +602,18 @@
   border-bottom: 1px solid var(--crt-stone-border);
   text-align: left;
 }
+
+.crt-agent-menu-note {
+  margin: 0;
+  padding: var(--crt-space-1) var(--crt-space-2);
+}
+
+.crt-agent-menu [role="menuitemradio"]::before {
+  content: "";
+  flex: none;
+  width: 1.5em;
+}
+
+.crt-agent-menu [role="menuitemradio"][aria-checked="true"]::before {
+  content: "✓";
+}

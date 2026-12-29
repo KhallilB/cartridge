@@ -55,15 +55,19 @@ impl Codex {
     }
 
     async fn start(&self) -> Result<Chat, AgentError> {
-        self.start_at(None).await
+        self.start_with(Some("made-up-model"), None).await
     }
 
-    async fn start_at(&self, effort: Option<Effort>) -> Result<Chat, AgentError> {
+    async fn start_with(
+        &self,
+        model: Option<&str>,
+        effort: Option<Effort>,
+    ) -> Result<Chat, AgentError> {
         let options = StartOptions {
             program: PathBuf::new(),
             helper: "made up/helper".into(),
             manifest: "made up/chat.json".into(),
-            model: Some("made-up-model".into()),
+            model: model.map(str::to_owned),
             effort,
         };
         let launch = |args| self.launch(args);
@@ -105,6 +109,8 @@ fn ours() -> Value {
 
 /// What Codex answers before the first message. By default every limit holds.
 struct Answers {
+    /// The model it expects to be asked for.
+    model: Value,
     thread: Value,
     features: Value,
     servers: Value,
@@ -121,6 +127,7 @@ impl Default for Answers {
             feature("old_feature", "removed"),
         ];
         Self {
+            model: json!("made-up-model"),
             thread: json!({
                 "thread": { "id": "t1", "environments": [] },
                 "model": "made-up-model",
@@ -147,7 +154,7 @@ impl Answers {
             "ephemeral": true,
             "environments": [],
             "sandbox": "read-only",
-            "model": "made-up-model",
+            "model": self.model,
         });
         let mut thread = answers(2, "thread/start", self.thread);
         thread[0] = json!({ "expect": limits.to_string() });
@@ -337,7 +344,12 @@ async fn lists_the_efforts_cartridge_knows() {
 }
 
 /// How a message is sent at this effort, once Codex has answered `model/list` with this.
-async fn sent_at(effort: Effort, listed: Value, sent: Value) -> Result<String, AgentError> {
+async fn sent_at(
+    model: Option<&str>,
+    effort: Effort,
+    listed: Value,
+    sent: Value,
+) -> Result<String, AgentError> {
     let mut message = begins(7, "one");
     let mut params = json!({
         "threadId": "t1", "input": [{ "type": "text", "text": "made-up question" }],
@@ -349,13 +361,13 @@ async fn sent_at(effort: Effort, listed: Value, sent: Value) -> Result<String, A
     let request = json!({ "id": 7, "method": "turn/start", "params": params });
     message[0] = json!({ "expect": request.to_string() });
     message.push(json!({ "print": [whole("a", "Done"), completed("one")] }));
-    let steps = [
-        Answers::default().steps(),
-        answers(6, "model/list", listed),
-        message,
-    ];
+    let asked = Answers {
+        model: json!(model),
+        ..Answers::default()
+    };
+    let steps = [asked.steps(), answers(6, "model/list", listed), message];
     let codex = Codex::new(steps.concat());
-    let mut chat = codex.start_at(Some(effort)).await.expect("start");
+    let mut chat = codex.start_with(model, Some(effort)).await.expect("start");
     send(&mut chat, |_| {}).await
 }
 
@@ -365,15 +377,22 @@ async fn passes_an_effort_only_while_the_model_lists_it() {
         let levels = json!([{ "reasoningEffort": "high" }, { "reasoningEffort": "low" }]);
         json!({ "data": [{ "id": id, "supportedReasoningEfforts": levels }] })
     };
-    for (effort, listed, sent) in [
-        (Effort::High, lists("made-up-model"), json!("high")),
-        (Effort::Max, lists("made-up-model"), Value::Null),
-        (Effort::High, lists("another-model"), Value::Null),
+    let named = Some("made-up-model");
+    for (model, effort, listed, sent) in [
+        (named, Effort::High, lists("made-up-model"), json!("high")),
+        // Codex says which model its default is.
+        (None, Effort::High, lists("made-up-model"), json!("high")),
+        (named, Effort::Max, lists("made-up-model"), Value::Null),
+        (named, Effort::High, lists("another-model"), Value::Null),
         // What an error looks like: the chat goes on at Codex's own default.
-        (Effort::High, Value::Null, Value::Null),
+        (named, Effort::High, Value::Null, Value::Null),
     ] {
-        let reply = sent_at(effort, listed.clone(), sent).await;
-        assert_eq!(reply.as_deref(), Ok("Done"), "{effort:?} {listed}");
+        let reply = sent_at(model, effort, listed.clone(), sent).await;
+        assert_eq!(
+            reply.as_deref(),
+            Ok("Done"),
+            "{model:?} {effort:?} {listed}"
+        );
     }
 }
 

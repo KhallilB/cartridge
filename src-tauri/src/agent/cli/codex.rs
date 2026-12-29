@@ -53,16 +53,15 @@ async fn billing(codex: Command<'_>) -> Result<Billing, AgentError> {
     let status = run(codex(words("login status")), COMMAND_LIMIT).await?;
     let mut server = Server::start(codex, None).await?;
     let answer = server.ask("account/read", json!({})).await?;
-    if needs_no_sign_in(&answer) {
-        return Ok(Billing::Other("no sign-in".into()));
-    }
-    if !status.success {
+    // `login status` speaks only of an OpenAI sign-in, which another service doesn't need.
+    if !status.success && answer["requiresOpenaiAuth"] != false {
         return Err(AgentError::SignedOut);
     }
     match answer["account"]["type"].as_str() {
         Some("chatgpt") => Ok(Billing::SignIn),
         Some("apiKey") => Ok(Billing::ApiKey),
         Some(other) => Ok(Billing::Other(other.into())),
+        None if needs_no_sign_in(&answer) => Ok(Billing::Other("no sign-in".into())),
         None => Err(AgentError::SignedOut),
     }
 }

@@ -290,6 +290,19 @@ describe("ProjectLibrary", () => {
     expect(screen.getByText("Hard Mode")).toBeTruthy();
   });
 
+  it("lets the keyboard reach the delete warning, to scroll it", async () => {
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Hard Mode" }));
+
+    const dialog = await screen.findByRole("dialog");
+    const warning = within(dialog).getByRole("region", { name: "What deleting does" });
+    expect(warning.textContent).toContain("The game file and its other projects stay.");
+    expect(warning.tabIndex).toBe(0);
+    // Opening still lands on the safe button, not on the warning or Delete.
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+  });
+
   it("requires confirmation before deleting and says the game file stays", async () => {
     const { invokeCommand } = setup();
     fireEvent.click(await screen.findByRole("button", { name: "Delete Hard Mode" }));

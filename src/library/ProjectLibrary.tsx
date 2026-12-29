@@ -63,6 +63,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
     null,
   );
   const [deleteTarget, setDeleteTarget] = useState<ProjectListItem | null>(null);
+  const cancelDelete = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -369,15 +370,26 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
         open={deleteTarget !== null}
         onOpenChange={(next) => !next && !busy && setDeleteTarget(null)}
       >
-        <Dialog.Content title="Delete project" data-theme="dark" className="crt-voice-reads">
-          <Dialog.Body>
+        <Dialog.Content
+          title="Delete project"
+          data-theme="dark"
+          className="crt-voice-reads"
+          initialFocus={cancelDelete}
+        >
+          {/* biome-ignore lint/a11y/useSemanticElements: Dialog.Body scrolls, and draws a div. */}
+          <Dialog.Body tabIndex={0} role="region" aria-label="What deleting does">
             <p className="lib-lead">
               Delete <strong>{deleteTarget?.title}</strong>? Its versions and checkpoints will be
               removed. The game file and its other projects stay.
             </p>
           </Dialog.Body>
           <Dialog.Actions>
-            <Button variant="ghost" disabled={busy} onClick={() => setDeleteTarget(null)}>
+            <Button
+              ref={cancelDelete}
+              variant="ghost"
+              disabled={busy}
+              onClick={() => setDeleteTarget(null)}
+            >
               Cancel
             </Button>
             <Button

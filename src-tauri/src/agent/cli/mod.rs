@@ -258,22 +258,28 @@ pub fn program(
 }
 
 /// Whether the system starts this file itself. One with no header would be handed to `/bin/sh`.
+/// This only narrows the check: what is trusted is the person's own pick.
 pub fn startable(path: &Path) -> bool {
     if !path.is_absolute() || !is_program(path) {
         return false;
     }
-    if cfg!(windows) {
-        let ending = path.extension();
-        return ending.is_some_and(|ending| ending.eq_ignore_ascii_case("exe"));
+    let ending = path.extension();
+    if cfg!(windows) && !ending.is_some_and(|ending| ending.eq_ignore_ascii_case("exe")) {
+        return false;
     }
-    // A script's `#!` line, or the start of a Linux or macOS program.
-    let headers: [&[u8]; 5] = [
-        b"#!",
-        b"\x7fELF",
-        b"\xcf\xfa\xed\xfe",
-        b"\xce\xfa\xed\xfe",
-        b"\xca\xfe\xba\xbe",
-    ];
+    // A script's `#!` line, or the start of a program for this system.
+    let headers: &[&[u8]] = if cfg!(windows) {
+        &[b"MZ"]
+    } else if cfg!(target_os = "macos") {
+        &[
+            b"#!",
+            b"\xcf\xfa\xed\xfe",
+            b"\xce\xfa\xed\xfe",
+            b"\xca\xfe\xba\xbe",
+        ]
+    } else {
+        &[b"#!", b"\x7fELF"]
+    };
     let mut start = Vec::new();
     let read = File::open(path).and_then(|file| file.take(4).read_to_end(&mut start));
     read.is_ok() && headers.iter().any(|header| start.starts_with(header))

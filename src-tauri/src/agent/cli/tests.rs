@@ -7,7 +7,7 @@ use tokio::sync::Barrier;
 
 #[cfg(unix)]
 use super::process_tests::{assert_ends, Lifeline, Script};
-use super::{find, list, AgentModel, AgentState, Billing, CliAgent, CliKind, CHOICES};
+use super::{find, list, startable, AgentModel, AgentState, Billing, CliAgent, CliKind, CHOICES};
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
 use crate::agent::host_tests::setup_host;
@@ -16,7 +16,9 @@ use crate::mcp::outside_agents::AgentPlaces;
 /// A file that can be started, as far as finding it goes.
 fn put(folder: &tempfile::TempDir, name: &str) -> PathBuf {
     let path = folder.path().join(name);
-    std::fs::write(&path, "#!/bin/sh\n").expect("file");
+    // Windows starts a `.exe`, which begins with `MZ`.
+    let header = if cfg!(windows) { "MZ" } else { "#!/bin/sh\n" };
+    std::fs::write(&path, header).expect("file");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -350,5 +352,24 @@ async fn a_model_with_a_blank_id_or_name_is_left_out() {
 
     for agent in listed {
         assert_eq!(agent.models, [model()]);
+    }
+}
+
+#[test]
+fn only_this_systems_kind_of_program_can_be_started() {
+    let folder = tempfile::tempdir().expect("folder");
+    let mac = cfg!(target_os = "macos");
+    let headers: [(&[u8], bool); 6] = [
+        (b"#!/bin/sh\n", !cfg!(windows)),
+        (b"\x7fELF", cfg!(unix) && !mac),
+        (b"\xcf\xfa\xed\xfe", mac),
+        (b"\xce\xfa\xed\xfe", mac),
+        (b"\xca\xfe\xba\xbe", mac),
+        (b"MZ\x90\x00", cfg!(windows)),
+    ];
+    for (header, here) in headers {
+        let program = put(&folder, &format!("made-up{EXE_SUFFIX}"));
+        std::fs::write(&program, header).expect("file");
+        assert_eq!(startable(&program), here, "{header:?}");
     }
 }

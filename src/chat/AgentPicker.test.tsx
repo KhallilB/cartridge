@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentAccess, CliAgentAccess } from "../ipc/client";
+import type { AgentAccess, CliAgentAccess, McpAccess } from "../ipc/client";
 import type { AgentStatus, CliAgent, CliKind, CliModel, CliState } from "../ipc/types";
 import { AgentPicker } from "./AgentPicker";
 
@@ -267,6 +267,26 @@ describe("AgentPicker", () => {
     fireEvent.keyDown(select, { key: "ArrowRight" });
     await new Promise((done) => setTimeout(done, 50));
     expect(agents.choose).not.toHaveBeenCalled();
+  });
+
+  it("has the terminal rows and the by-hand fold on the same screen", async () => {
+    const mcp = {
+      connection: vi.fn(async () => ({ url: "u", manifestPath: "/m", shimPath: "/s" })),
+      outsideAgents: vi.fn(async () => []),
+    } as unknown as McpAccess;
+    const agent = {} as AgentAccess;
+    render(
+      <AgentPicker
+        agents={makeAgents()}
+        agent={agent}
+        mcp={mcp}
+        status={null}
+        onStatus={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "Use Cartridge from your terminal" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Set up by hand" }));
+    expect(await screen.findByRole("button", { name: "Copy address" })).toBeTruthy();
   });
 
   it("moves the choice with arrow keys only from a radio", async () => {

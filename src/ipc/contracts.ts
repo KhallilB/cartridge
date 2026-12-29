@@ -185,7 +185,7 @@ export function parseOutsideAgent(raw: unknown): ParseResult<OutsideAgent> {
     !isRecord(raw) ||
     !isOutsideAgentId(raw.id) ||
     typeof raw.installed !== "boolean" ||
-    !(raw.registration === null || isRegistration(raw.registration))
+    !isRegistration(raw.registration)
   ) {
     return fail("invalid OutsideAgent");
   }

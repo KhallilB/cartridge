@@ -67,6 +67,7 @@ pub(super) async fn setup_host_with(
             bin_dirs: Vec::new(),
             claude_config: dir.join("no-claude"),
             codex_config: dir.join("no-codex"),
+            agy_config: dir.join("no-agy"),
         }),
     );
     (dir, host, writer, events)

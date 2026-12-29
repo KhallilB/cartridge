@@ -60,12 +60,11 @@ If none is ready, the empty chat shows the setup below. A saved API or local set
 Choose your agent
  ● Claude Code   Ready                    [Opus          ▾]
  ○ Codex         Ready                    [GPT-6.3-Astra ▾]
- ○ agy           Sign in again            [Show me how]
 
  Use an API key or local model instead…
  Use Cartridge from your agent's own window…
 ```
-The last line opens today's connection section, unchanged.
+The last line became its own part of this screen (CRT-142): "Use Cartridge from your terminal", one line for each of Claude Code, Codex and `agy` with Connect only when there is something to do, and "Set up by hand", folded, with the address and commands. No token is shown.
 
 | State | Shown | Offered |
 |---|---|---|
@@ -73,8 +72,8 @@ The last line opens today's connection section, unchanged.
 | Ready, billed to an API key | Ready · uses an API key | Model list |
 | Sign-in ends within 7 days **(call)** | Ready · sign-in ends Jan 27 | Show me how |
 | Signed out or expired | Sign in again | The command to copy, and Check again |
-| Not found | Not found on this computer | Choose the program…, and a link to its install page |
-| Too old or not limitable | Can't be used here yet | One line saying why, and Check again |
+| Not found | Not found on this computer | Choose the program…, and the install address to copy |
+| Too old or not limitable | Can't be used here yet | One line saying why, Choose the program…, and Check again |
 | Cartridge's own helper is missing | Cartridge's helper is missing | How to build it, as today |
 
 ### In the chat

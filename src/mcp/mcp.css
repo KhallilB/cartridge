@@ -31,3 +31,11 @@
 .mcp-note {
   margin: 0;
 }
+
+.mcp-agent-name {
+  min-width: 9rem;
+}
+
+.mcp-agent-connect {
+  margin-left: auto;
+}

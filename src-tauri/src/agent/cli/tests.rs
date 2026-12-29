@@ -47,6 +47,7 @@ fn an_agent_needs_its_program_and_cartridges_helper() {
         bin_dirs: vec![folder.path().into()],
         claude_config: PathBuf::new(),
         codex_config: PathBuf::new(),
+        agy_config: PathBuf::new(),
     };
     let helper = folder.path().join("helper");
     let find = || find(&places, CliKind::Codex, &helper, None);
@@ -69,6 +70,7 @@ fn a_program_chosen_by_hand_serves_while_it_is_there() {
         bin_dirs: Vec::new(),
         claude_config: PathBuf::new(),
         codex_config: PathBuf::new(),
+        agy_config: PathBuf::new(),
     };
     let helper = put(&folder, "helper");
     let chosen = put(&folder, &format!("chosen{EXE_SUFFIX}"));
@@ -480,6 +482,7 @@ async fn a_damaged_list_of_programs_leaves_the_usual_search_working() {
         bin_dirs: vec![folder.path().into()],
         claude_config: PathBuf::new(),
         codex_config: PathBuf::new(),
+        agy_config: PathBuf::new(),
     };
     let host = Arc::into_inner(host).expect("the only one");
     let host = Arc::new(host.searching(places));
@@ -526,6 +529,7 @@ async fn a_stuck_agent_holds_nothing_back_from_the_other() {
         bin_dirs: vec![folder.path().into()],
         claude_config: PathBuf::new(),
         codex_config: PathBuf::new(),
+        agy_config: PathBuf::new(),
     };
     let host = Arc::into_inner(host).expect("the only one");
     let host = Arc::new(host.searching(places));
@@ -591,6 +595,7 @@ async fn a_newer_look_waits_until_the_older_one_has_ended() {
         bin_dirs: vec![folder.path().into()],
         claude_config: PathBuf::new(),
         codex_config: PathBuf::new(),
+        agy_config: PathBuf::new(),
     };
     let host = Arc::into_inner(host)
         .expect("the only one")

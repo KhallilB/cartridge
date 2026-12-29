@@ -182,7 +182,7 @@ describe("MCP connection panel", () => {
       mcp_outside_agents: () => [
         { id: "claude", installed: true, registration: "current" },
         { id: "codex", installed: true, registration: "outdated" },
-        { id: "agy", installed: false, registration: null },
+        { id: "agy", installed: false, registration: "none" },
       ],
     });
     expect(await screen.findByText("Claude Code is connected.")).toBeTruthy();
@@ -212,7 +212,7 @@ describe("MCP connection panel", () => {
   const INSTALLED = [
     { id: "claude", installed: true, registration: "none" },
     { id: "codex", installed: true, registration: "outdated" },
-    { id: "agy", installed: true, registration: null },
+    { id: "agy", installed: true, registration: "none" },
   ];
 
   it("connects an installed agent on a click, and only that one", async () => {

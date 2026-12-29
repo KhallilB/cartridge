@@ -175,6 +175,7 @@ impl AgentHost {
             bin_dirs: Vec::new(),
             claude_config: PathBuf::new(),
             codex_config: PathBuf::new(),
+            agy_config: PathBuf::new(),
         })
     }
 

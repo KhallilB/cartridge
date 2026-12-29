@@ -138,6 +138,8 @@ impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken
 
 **Interfaces:** Produces Tauri commands `agent_cli_check(kind) -> CliAgent { kind, state, models }`, `agent_choose_cli(kind, model)` and `agent_pick_program(kind) -> Option<CliAgent>`. `AgentStatus` gains `cli: CliKind | null`. Only Claude Code and Codex are accepted.
 
+**Terminal rows:** `agy` connects like the other two, by an entry in its settings file that starts `mcp-stdio-shim` (ADR-0014). The new rows are part of `AgentPicker`; today's connection section stays until it is replaced.
+
 **Found while building:** `kind` is there so that Check again asks one agent. Rust opens the file picker itself, because a command that took a path would let the window name any program for Cartridge to run. A chosen path is kept in `agent-programs.json`, apart from `agent-config.json`. It must start with `#!` or be a Mac or Linux program (on Windows, an `.exe`), because the system hands any other file to `/bin/sh`.
 
 - [ ] **Step 1:** Write tests: one per row of the design's state table, `offers_each_agents_own_models`, `warns_from_seven_days_before_a_sign_in_ends`, `check_again_updates_one_agent`, `keeps_an_existing_api_setup_selected`, `an_unreadable_list_still_offers_the_default_model`.

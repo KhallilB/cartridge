@@ -191,12 +191,17 @@ pub(super) async fn start_with(options: StartOptions, env: &Env) -> Result<Chat,
     let server = json!({ "type": "stdio", "command": helper, "args": ["--manifest", manifest] });
     let servers = json!({ "mcpServers": { SERVER_NAME: server } });
     let model = options.model.map(|model| format!("--model={model}"));
-    // For a level the model lacks, Claude Code itself uses the nearest lower one.
+    // Claude Code runs an unsupported `max` or `xhigh` as `high`, and ignores `none` and `minimal`.
     let effort = json!(options.effort);
     let effort = effort.as_str().map(|effort| format!("--effort={effort}"));
     let server = iter::once(format!("--mcp-config={servers}"));
     let args = chat_args(server.chain(model).chain(effort));
-    let program = AgentProcess::start(launch(&options.program, env, args)).await?;
+    let mut env = env.to_vec();
+    if options.effort.is_some() {
+        // Claude Code would put the person's own value before `--effort`. Empty counts as unset.
+        env.push(("CLAUDE_CODE_EFFORT_LEVEL".into(), "".into()));
+    }
+    let program = AgentProcess::start(launch(&options.program, &env, args)).await?;
     Ok(Chat {
         program: Some(program),
         limited: false,

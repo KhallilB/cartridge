@@ -213,6 +213,14 @@ describe("AgentPicker", () => {
     expect(row("Claude Code").getByRole("combobox").textContent).toContain("Made A");
   });
 
+  it("keeps the saved effort when only the model changes", async () => {
+    const models = [model("made-c", "Made C", true), model("made-d", "Made D")];
+    const agents = makeAgents({ codex: { models } });
+    show(agents, { ...NOTHING_SAVED, configured: true, cli: "codex", effort: "high" });
+    await pickModel("Codex", "Made D");
+    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", "made-d", "high"));
+  });
+
   it("still offers the default model when the list can't be read", async () => {
     const agents = makeAgents();
     show(agents);

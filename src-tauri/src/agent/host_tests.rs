@@ -19,6 +19,7 @@ use crate::agent::config::{
 };
 use crate::agent::config_tests::MemorySecretStore;
 use crate::agent::host::{AgentHost, AgentSendInput};
+use crate::mcp::outside_agents::AgentPlaces;
 use crate::persistence::store::ProjectStore;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::{register_core_commands, CommandRegistry};
@@ -61,7 +62,12 @@ pub(super) async fn setup_host_with(
             events.clone(),
             Arc::new(RwLock::new(BTreeSet::new())),
         )
-        .expect("agent host"),
+        .expect("agent host")
+        .searching(AgentPlaces {
+            bin_dirs: Vec::new(),
+            claude_config: dir.join("no-claude"),
+            codex_config: dir.join("no-codex"),
+        }),
     );
     (dir, host, writer, events)
 }

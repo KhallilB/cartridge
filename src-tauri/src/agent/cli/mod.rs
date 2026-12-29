@@ -15,7 +15,7 @@ mod process_tests;
 mod tests;
 
 use std::env::consts::EXE_SUFFIX;
-use std::fs::File;
+use std::fs::{self, File};
 use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -28,9 +28,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::AgentError;
 use crate::mcp::outside_agents::{is_program, AgentPlaces};
+use process::Launch;
 
 /// What an agent calls Cartridge's tool server. The person may already have a `cartridge` one.
 pub const SERVER_NAME: &str = "cartridge_chat";
+const VERSION_LIMIT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -145,10 +147,13 @@ async fn look(
         AgentState::Ready { .. } => timeout(limit, models).await.ok().and_then(Result::ok),
         _ => None,
     };
+    let mut models = models.unwrap_or_default();
+    // The window refuses the whole list over one blank id or name.
+    models.retain(|model| !model.id.trim().is_empty() && !model.name.trim().is_empty());
     CliAgent {
         kind,
         state,
-        models: models.unwrap_or_default(),
+        models,
     }
 }
 
@@ -200,8 +205,13 @@ impl CliChat {
 }
 
 /// What the person would see for this agent. Sends nothing to a model.
-pub async fn check(cli: CliKind, helper: &Path, chosen: Option<&Path>) -> AgentState {
-    match (cli, installed(cli, helper, chosen)) {
+pub async fn check(
+    places: &AgentPlaces,
+    cli: CliKind,
+    helper: &Path,
+    chosen: Option<&Path>,
+) -> AgentState {
+    match (cli, find(places, cli, helper, chosen)) {
         (_, Err(state)) => state,
         (CliKind::ClaudeCode, Ok(program)) => claude::check(&program).await,
         (CliKind::Codex, Ok(program)) => codex::check(&program).await,
@@ -228,12 +238,17 @@ fn not_yet() -> AgentState {
 }
 
 /// The program to start for a chat.
-pub fn program(cli: CliKind, helper: &Path, chosen: Option<&Path>) -> Result<PathBuf, AgentError> {
+pub fn program(
+    places: &AgentPlaces,
+    cli: CliKind,
+    helper: &Path,
+    chosen: Option<&Path>,
+) -> Result<PathBuf, AgentError> {
     #[cfg(test)]
     if cli == CliKind::Scripted {
         return Ok(scripted_agent::PROGRAM.into());
     }
-    installed(cli, helper, chosen).map_err(|state| {
+    find(places, cli, helper, chosen).map_err(|state| {
         AgentError::Stopped(match state {
             AgentState::Unusable { reason } => reason,
             AgentState::HelperMissing => "Cartridge's helper is missing.".into(),
@@ -242,31 +257,61 @@ pub fn program(cli: CliKind, helper: &Path, chosen: Option<&Path>) -> Result<Pat
     })
 }
 
-fn installed(cli: CliKind, helper: &Path, chosen: Option<&Path>) -> Result<PathBuf, AgentState> {
-    let places = AgentPlaces::on_this_computer().map_err(|_| AgentState::NotFound)?;
-    find(&places, cli, helper, chosen)
-}
-
 /// Whether the system starts this file itself. One with no header would be handed to `/bin/sh`.
+/// This only narrows the check: what is trusted is the person's own pick.
 pub fn startable(path: &Path) -> bool {
     if !path.is_absolute() || !is_program(path) {
         return false;
     }
-    if cfg!(windows) {
-        let ending = path.extension();
-        return ending.is_some_and(|ending| ending.eq_ignore_ascii_case("exe"));
+    let ending = path.extension();
+    if cfg!(windows) && !ending.is_some_and(|ending| ending.eq_ignore_ascii_case("exe")) {
+        return false;
     }
-    // A script's `#!` line, or the start of a Linux or macOS program.
-    let headers: [&[u8]; 5] = [
-        b"#!",
-        b"\x7fELF",
-        b"\xcf\xfa\xed\xfe",
-        b"\xce\xfa\xed\xfe",
-        b"\xca\xfe\xba\xbe",
-    ];
+    // A script's `#!` line, or the start of a program for this system.
+    let headers: &[&[u8]] = if cfg!(windows) {
+        &[b"MZ"]
+    } else if cfg!(target_os = "macos") {
+        &[
+            b"#!",
+            b"\xcf\xfa\xed\xfe",
+            b"\xce\xfa\xed\xfe",
+            b"\xca\xfe\xba\xbe",
+        ]
+    } else {
+        &[b"#!", b"\x7fELF"]
+    };
     let mut start = Vec::new();
     let read = File::open(path).and_then(|file| file.take(4).read_to_end(&mut start));
     read.is_ok() && headers.iter().any(|header| start.starts_with(header))
+}
+
+/// Whether the program says which version it is, the way this agent words it.
+pub async fn answers_as(cli: CliKind, program: &Path) -> bool {
+    let launch = Launch {
+        program: program.into(),
+        args: vec!["--version".into()],
+        env: Vec::new(),
+    };
+    let answer = process::run(launch, VERSION_LIMIT).await;
+    let answer = answer.ok().filter(|answer| answer.success);
+    answer.is_some_and(|answer| match cli {
+        CliKind::ClaudeCode => answer.text.contains("(Claude Code)"),
+        CliKind::Codex => answer.text.starts_with("codex-cli "),
+        _ => false,
+    })
+}
+
+/// The file picker may follow npm's link. `node` is beside the link, so that is what to keep.
+pub fn as_linked(cli: CliKind, picked: &Path) -> PathBuf {
+    let modules = picked
+        .ancestors()
+        .find(|folder| folder.ends_with("lib/node_modules"));
+    let prefix = modules.and_then(|modules| modules.parent()?.parent());
+    let link = prefix.map(|prefix| prefix.join("bin").join(cli.program()));
+    let target = fs::canonicalize(picked).ok();
+    let leads_there = |link: &PathBuf| target.is_some() && fs::canonicalize(link).ok() == target;
+    link.filter(leads_there)
+        .unwrap_or_else(|| picked.to_owned())
 }
 
 /// The program to start, or why this agent can't be used.

@@ -336,3 +336,26 @@ fn a_damaged_settings_file_is_named_in_plain_words() {
         "Cartridge can't read its saved agent settings. Set up your agent again."
     );
 }
+
+#[test]
+fn a_damaged_list_of_programs_is_an_error_and_stays_as_it_was() {
+    let dir = tempfile::tempdir().expect("folder");
+    let store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    let file = dir.path().join("agent-programs.json");
+    let why = "Cartridge can't read its list of agent programs (agent-programs.json).";
+    let pick = || store.save_program(CliKind::Codex, dir.path());
+
+    std::fs::write(&file, "{ ").expect("write");
+    let read = store.program(CliKind::Codex).expect_err("damaged");
+    assert_eq!(read.to_string(), why);
+    assert_eq!(pick().expect_err("damaged").to_string(), why);
+    assert_eq!(std::fs::read_to_string(&file).expect("kept"), "{ ");
+
+    // Not a file at all, so it can't be read.
+    std::fs::remove_file(&file).expect("removed");
+    std::fs::create_dir(&file).expect("folder");
+    assert_eq!(pick().expect_err("unreadable").to_string(), why);
+
+    std::fs::remove_dir(&file).expect("removed");
+    assert_eq!(store.program(CliKind::Codex), Ok(None));
+}

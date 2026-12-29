@@ -12,8 +12,10 @@ use serde_json::json;
 use futures_util::FutureExt;
 
 #[cfg(unix)]
+use super::as_linked;
+#[cfg(unix)]
 use super::process_tests::{assert_ends, Lifeline, Script};
-use super::{as_linked, find, look, startable, AgentModel, AgentState, Billing, CliAgent, CliKind};
+use super::{find, look, startable, AgentModel, AgentState, Billing, CliAgent, CliKind};
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
 #[cfg(unix)]

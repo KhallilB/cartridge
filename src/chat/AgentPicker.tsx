@@ -52,14 +52,11 @@ export interface AgentPickerProps {
   readonly onStatus: (status: AgentStatus) => void;
   /** While the API form saves or tests. */
   readonly onBusyChange?: (busy: boolean) => void;
-  /** "Use Cartridge from your terminal", under the chat choice. */
-  readonly terminal?: ReactNode;
-  readonly byHand?: ReactNode;
 }
 
 /** The one screen of Agent settings: the chat's agent first, the other ways folded below. */
 export function AgentPicker(props: AgentPickerProps) {
-  const { agents, agent, status, onStatus, onBusyChange, terminal, byHand } = props;
+  const { agents, agent, status, onStatus, onBusyChange } = props;
   const [rows, setRows] = useState<Partial<Record<CliKind, Row>>>({});
   const [error, setError] = useState<string | null>(null);
   // Requests are numbered per agent, so a late answer can't replace a newer one.
@@ -164,7 +161,6 @@ export function AgentPicker(props: AgentPickerProps) {
           {error}
         </SlimAlert>
       )}
-      {terminal}
       <Disclosure>
         <Disclosure.Trigger>
           Use an API key or a local model{apiInUse && " · In use"}
@@ -178,12 +174,6 @@ export function AgentPicker(props: AgentPickerProps) {
           />
         </Disclosure.Panel>
       </Disclosure>
-      {byHand && (
-        <Disclosure>
-          <Disclosure.Trigger>Set up by hand</Disclosure.Trigger>
-          <Disclosure.Panel>{byHand}</Disclosure.Panel>
-        </Disclosure>
-      )}
     </div>
   );
 }

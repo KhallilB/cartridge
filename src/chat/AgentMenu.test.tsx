@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliAgentAccess } from "../ipc/client";
-import type { AgentStatus, CliAgent, CliKind, CliModel, CliState } from "../ipc/types";
+import type { AgentStatus, CliAgent, CliKind, CliModel, CliState, Effort } from "../ipc/types";
 import { AgentMenu, type AgentMenuProps } from "./AgentMenu";
 
 afterEach(cleanup);
+
+/** Rows brought into view. jsdom lays nothing out. */
+let seen: (string | null)[] = [];
+beforeEach(() => {
+  seen = [];
+  Element.prototype.scrollIntoView = function (this: Element) {
+    seen.push(this.textContent);
+  };
+});
 
 const NOTHING_SAVED: AgentStatus = {
   configured: false,
@@ -23,15 +32,21 @@ const saved = (more: Partial<AgentStatus>): AgentStatus => ({
 });
 
 const READY: CliState = { status: "ready", billing: "sign_in", signInEnds: null };
+const model = (id: string, name: string, more: Partial<CliModel> = {}): CliModel => ({
+  id,
+  name,
+  isDefault: false,
+  efforts: [],
+  defaultEffort: null,
+  ...more,
+});
 const MODELS: CliModel[] = [
-  { id: "made-large", name: "Made-up Large", isDefault: true, efforts: [], defaultEffort: null },
-  {
-    id: "made-small",
-    name: "Made-up Small",
-    isDefault: false,
-    efforts: ["high"],
-    defaultEffort: null,
-  },
+  model("made-large", "Made-up Large", {
+    isDefault: true,
+    efforts: ["low", "high", "xhigh"],
+    defaultEffort: "low",
+  }),
+  model("made-small", "Made-up Small", { efforts: ["low"] }),
 ];
 
 type Looks = Partial<Record<CliKind, { state?: CliState; models?: CliModel[] }>>;
@@ -52,21 +67,45 @@ function makeAgents(looks: Looks = {}) {
   };
 }
 
+/** Keeps what is saved, as the app does. */
 function show(props: Partial<AgentMenuProps> = {}) {
   const agents = makeAgents();
-  const spies = { onStatus: vi.fn(), onSettings: vi.fn(), onError: vi.fn() };
-  render(<AgentMenu agents={agents} status={NOTHING_SAVED} {...spies} {...props} />);
-  return { agents, ...spies };
+  const spies = { onSettings: vi.fn(), onError: vi.fn() };
+  const { status = NOTHING_SAVED, ...rest } = props;
+  const menu = (now: AgentStatus | null) => (
+    <AgentMenu agents={agents} status={now} onStatus={onStatus} {...spies} {...rest} />
+  );
+  const onStatus = vi.fn((next: AgentStatus) => view.rerender(menu(next)));
+  const view = render(menu(status));
+  return { agents, onStatus, ...spies };
 }
 
 const trigger = (name: string) =>
   screen.findByRole("button", { name: `Change agent or model: ${name}` });
-const open = async () =>
+const open = async () => {
   fireEvent.click(
     screen.getByRole("button", { name: /^(Change agent or model|Set up an agent$)/ }),
   );
-const item = (name: string) => screen.findByRole("menuitemradio", { name });
-const names = () => screen.queryAllByRole("menuitemradio").map((found) => found.textContent);
+  // At once, so that no check has answered yet.
+  return screen.getByRole("dialog", { name: "Agent, model and effort" });
+};
+const close = async () => {
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+};
+const browse = (name: string) =>
+  fireEvent.click(
+    within(screen.getByRole("radiogroup", { name: "Models from" })).getByRole("radio", { name }),
+  );
+const search = () => screen.getByRole("combobox", { name: "Find a model" });
+const type = (text: string) => fireEvent.change(search(), { target: { value: text } });
+const press = (key: string, on: Element = search()) => fireEvent.keyDown(on, { key });
+const item = (name: string) => screen.findByRole("option", { name });
+const names = () => screen.queryAllByRole("option").map((found) => found.textContent?.trim());
+const matches = () => screen.getAllByRole("status")[0]?.textContent;
+const active = () =>
+  document.getElementById(search().getAttribute("aria-activedescendant") ?? "")?.textContent;
+const effort = (name: string) => screen.getByRole("radio", { name });
 
 describe("AgentMenu", () => {
   it.each<[string, AgentStatus, string]>([
@@ -84,54 +123,70 @@ describe("AgentMenu", () => {
     expect(found.textContent).toBe("Set up an agent");
   });
 
-  it("asks an agent nothing until the menu opens, unless its model needs a name", async () => {
+  it("asks an agent nothing until it opens, unless its model needs a name", async () => {
     const { agents } = show({ status: saved({ provider: "gemini", model: "made-up" }) });
     expect(agents.check).not.toHaveBeenCalled();
     await open();
-    await item("Codex · Made-up Small");
+    await item("Made-up Small");
     expect(agents.check.mock.calls).toEqual([["claude_code"], ["codex"]]);
   });
 
-  it("lists the models of ready agents and marks the one in use", async () => {
-    const agents = makeAgents({ claude_code: { state: { status: "signed_out" }, models: [] } });
-    show({ agents, status: saved({ cli: "codex", model: "made-small" }) });
+  it("opens on the agent in use and marks its model", async () => {
+    show({ status: saved({ cli: "codex", model: "made-small" }) });
     await open();
-    const used = await item("Codex · Made-up Small");
-    expect(used.getAttribute("aria-checked")).toBe("true");
-    expect(names()).toEqual(["Codex · Made-up Large", "Codex · Made-up Small"]);
+    expect((await item("Made-up Small")).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("listbox", { name: "Models for Codex" })).toBeTruthy();
+    expect(names()).toEqual(["Made-up Large", "Made-up Small"]);
+    expect(effort("Codex").getAttribute("aria-checked")).toBe("true");
   });
 
-  it("switches on a pick, and does nothing for the one in use", async () => {
+  it.each<[string, CliState, string]>([
+    ["signed out", { status: "signed_out" }, "Sign in again"],
+    ["unusable", { status: "unusable", reason: "Too old." }, "Too old."],
+  ])("says why an agent has no models: %s", async (_, state, why) => {
+    const agents = makeAgents({ codex: { state, models: [] } });
+    show({ agents, status: saved({ cli: "claude_code" }) });
+    await open();
+    await item("Made-up Small");
+    browse("Codex");
+    expect(names()).toEqual([]);
+    expect(screen.getByRole("dialog").textContent).toContain(why);
+    expect(screen.getByRole("dialog").textContent).toContain("Agent settings shows what to do.");
+  });
+
+  it("chooses nothing when only another agent's models are looked at", async () => {
+    const { agents } = show({ status: saved({ cli: "claude_code" }) });
+    await open();
+    await item("Made-up Small");
+    type("small");
+    browse("Codex");
+    expect(agents.choose).not.toHaveBeenCalled();
+    expect((search() as HTMLInputElement).value).toBe("");
+    expect(names()).toHaveLength(2);
+    // The one in use is Claude Code's.
+    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+  });
+
+  it("saves a pick and stays open, and does nothing for the one in use", async () => {
     const { agents, onStatus } = show({ status: saved({ cli: "claude_code" }) });
     await open();
-    fireEvent.click(await item("Claude Code · Made-up Large"));
-    await open();
-    fireEvent.click(await item("Codex · Made-up Small"));
+    fireEvent.click(await item("Made-up Large"));
+    browse("Codex");
+    fireEvent.click(await item("Made-up Small"));
     await waitFor(() => expect(onStatus).toHaveBeenCalledTimes(1));
     expect(agents.choose.mock.calls).toEqual([["codex", "made-small", null]]);
     expect(onStatus).toHaveBeenCalledWith(saved({ cli: "codex", model: "made-small" }));
+    expect((await item("Made-up Small")).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("keeps the saved effort for the same agent, and none for another", async () => {
-    const { agents } = show({ status: saved({ cli: "codex", effort: "high" }) });
-    await open();
-    fireEvent.click(await item("Codex · Made-up Small"));
-    await open();
-    fireEvent.click(await item("Claude Code · Made-up Small"));
-    await waitFor(() => expect(agents.choose).toHaveBeenCalledTimes(2));
-    expect(agents.choose.mock.calls).toEqual([
-      ["codex", "made-small", "high"],
-      ["claude_code", "made-small", null],
-    ]);
-  });
-
-  it("says why a switch wasn't saved", async () => {
+  it("says why a switch wasn't saved, and gets out of the way of it", async () => {
     const agents = makeAgents();
     agents.choose.mockRejectedValue({ code: "INTERNAL", message: "disk is full" });
     const { onError } = show({ agents });
     await open();
-    fireEvent.click(await item("Codex · Made-up Small"));
+    fireEvent.click(await item("Made-up Small"));
     await waitFor(() => expect(onError).toHaveBeenCalledWith("disk is full"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it.each([
@@ -141,8 +196,9 @@ describe("AgentMenu", () => {
     const billed: CliState = { ...READY, billing };
     show({ agents: makeAgents({ claude_code: { state: billed } }) });
     await open();
-    expect(await item(`Claude Code · Made-up Large · ${words}`)).toBeTruthy();
-    expect(await item("Codex · Made-up Large")).toBeTruthy();
+    expect(await item(`Made-up Large ${words}`)).toBeTruthy();
+    browse("Codex");
+    expect(await item("Made-up Large")).toBeTruthy();
   });
 
   it("shows a saved model the agent no longer lists, and offers its default", async () => {
@@ -151,9 +207,9 @@ describe("AgentMenu", () => {
     const status = saved({ cli: "codex", model: "made-gone" });
     const { onStatus } = show({ agents, status });
     await open();
-    const gone = await item("Codex · made-gone · no longer listed");
-    expect(gone.getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(await item("Codex · Default model"));
+    const gone = await item("made-gone no longer listed");
+    expect(gone.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(await item("Default model"));
     await waitFor(() => expect(onStatus).toHaveBeenCalled());
     expect(agents.choose).toHaveBeenCalledWith("codex", null, null);
   });
@@ -161,28 +217,128 @@ describe("AgentMenu", () => {
   it("leads to Agent settings", async () => {
     const { onSettings } = show();
     await open();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Agent settings…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Agent settings…" }));
     expect(onSettings).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("switches nothing while a reply is coming", async () => {
-    const { agents } = show({ busy: true });
+    const { agents } = show({ busy: true, status: saved({ cli: "codex" }) });
     await open();
-    const other = await item("Codex · Made-up Small");
+    const other = await item("Made-up Small");
     expect(other.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(other);
+    press("ArrowDown");
+    press("Enter");
+    await act(async () => {});
     expect(agents.choose).not.toHaveBeenCalled();
   });
 
   it.each<[Partial<AgentMenuProps>, string]>([
-    [{ losesChat: true }, "Switching starts a new chat."],
+    [{ losesChat: true }, "Changing any of these starts a new chat."],
     [{ losesChat: true, busy: true }, "You can switch once the reply ends."],
     [{ busy: true }, "You can switch once the reply ends."],
-  ])("describes the menu with what a pick would do: %o", async (props, said) => {
+  ])("is described by what a pick would do: %o", async (props, said) => {
     show(props);
-    await open();
-    const about = screen.getByRole("menu").getAttribute("aria-describedby");
+    const about = (await open()).getAttribute("aria-describedby");
     expect(document.getElementById(about ?? "")?.textContent).toBe(said);
+  });
+
+  it("starts in the search box, and gives the focus back on Escape", async () => {
+    show({ status: saved({ cli: "codex" }) });
+    await open();
+    await waitFor(() => expect(document.activeElement).toBe(search()));
+    await close();
+    await waitFor(async () =>
+      expect(document.activeElement).toBe(await trigger("Codex · Made-up Large")),
+    );
+  });
+
+  describe("finding a model", () => {
+    const many = [
+      model("made-a", "Alder", { isDefault: true }),
+      model("made-b", "Birch"),
+      model("fir-c", "Cedar"),
+      model("made-d", "Drift Birch"),
+    ];
+    const opened = async (used = "made-b") => {
+      const agents = makeAgents({ codex: { models: many } });
+      const shown = show({ agents, status: saved({ cli: "codex", model: used }) });
+      await open();
+      await item("Alder");
+      return { ...shown, agents };
+    };
+
+    it("narrows by name or id in any case, and says how many match", async () => {
+      await opened();
+      type("BIRCH");
+      expect(names()).toEqual(["Birch", "Drift Birch"]);
+      expect(matches()).toBe("2 models match.");
+      type(" Fir-");
+      expect(names()).toEqual(["Cedar"]);
+      expect(matches()).toBe("1 model matches.");
+      type("oak");
+      expect(names()).toEqual([]);
+      expect(matches()).toBe("No model matches.");
+      type("");
+      expect(names()).toHaveLength(4);
+      expect(matches()).toBe("");
+    });
+
+    it("brings the model in use into view, and starts the keyboard there", async () => {
+      await opened("made-d");
+      expect(seen).toEqual(["Drift Birch"]);
+      expect(active()).toBe("Drift Birch");
+    });
+
+    it("moves with the arrows and picks with Enter, from the search box or the list", async () => {
+      const { agents } = await opened();
+      press("ArrowDown");
+      expect(active()).toBe("Cedar");
+      expect(seen.at(-1)).toBe("Cedar");
+      press("ArrowUp");
+      press("ArrowUp");
+      press("ArrowUp");
+      expect(active()).toBe("Drift Birch");
+      press("Enter");
+      await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", "made-d", null));
+
+      const list = screen.getByRole("listbox");
+      expect(list.tabIndex).toBe(0);
+      press("ArrowDown", list);
+      expect(list.getAttribute("aria-activedescendant")).toBe(
+        search().getAttribute("aria-activedescendant"),
+      );
+      press(" ", list);
+      await waitFor(() => expect(agents.choose).toHaveBeenLastCalledWith("codex", "made-a", null));
+    });
+
+    it("picks the first match, but not with an Enter still held from opening", async () => {
+      const { agents } = await opened();
+      type("drift");
+      fireEvent.keyDown(search(), { key: "Enter", repeat: true });
+      await act(async () => {});
+      expect(agents.choose).not.toHaveBeenCalled();
+      press("Enter");
+      await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", "made-d", null));
+    });
+  });
+
+  describe("effort", () => {
+    it.each<[string, Effort, string, CliKind, Effort | null]>([
+      ["the new model lists it", "low", "Codex", "codex", "low"],
+      ["the new model doesn't list it", "high", "Codex", "codex", null],
+      ["it was another agent's", "low", "Claude Code", "claude_code", null],
+    ])("keeps the effort or says it is gone: %s", async (_, before, agent, kind, after) => {
+      const { agents, onStatus } = show({ status: saved({ cli: "codex", effort: before }) });
+      await open();
+      browse(agent);
+      fireEvent.click(await item("Made-up Small"));
+      await waitFor(() => expect(onStatus).toHaveBeenCalled());
+      expect(agents.choose.mock.calls).toEqual([[kind, "made-small", after]]);
+      const said = screen.queryByText("Effort is back to Default.");
+      expect(said !== null).toBe(after === null);
+    });
   });
 
   const signedOut = (kind: CliKind): CliAgent => ({
@@ -192,10 +348,6 @@ describe("AgentMenu", () => {
   });
   const ready = (kind: CliKind): CliAgent => ({ kind, state: READY, models: MODELS });
   const checking = () => screen.queryByText("Checking your agents…");
-  const close = async () => {
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  };
 
   it("lists the agents once, when all of them have answered", async () => {
     const agents = makeAgents();
@@ -212,25 +364,27 @@ describe("AgentMenu", () => {
     await act(async () => {});
     expect(checking()).toBeTruthy();
     expect(names()).toEqual([]);
-    expect(screen.getByRole("menuitem", { name: "Agent settings…" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Agent settings…" })).toBeTruthy();
 
     await act(async () => answer(ready("codex")));
-    expect(names()).toHaveLength(4);
+    expect(names()).toHaveLength(2);
     expect(checking()).toBeNull();
+    browse("Codex");
+    expect(names()).toHaveLength(2);
   });
 
   it("keeps the last list while open again, and shows news the next time", async () => {
     const agents = makeAgents();
     show({ agents, status: saved({ cli: "claude_code" }) });
     await open();
-    await item("Codex · Made-up Small");
+    await item("Made-up Small");
     await close();
 
     agents.check.mockImplementation(async (kind) => signedOut(kind));
     await open();
     expect(checking()).toBeNull();
     await act(async () => {});
-    expect(names()).toHaveLength(4);
+    expect(names()).toHaveLength(2);
     await close();
 
     await open();
@@ -251,7 +405,7 @@ describe("AgentMenu", () => {
     await open();
     expect(checking()).toBeTruthy();
     await act(async () => {});
-    expect(names()).toHaveLength(4);
+    expect(names()).toHaveLength(2);
   });
 
   it("ignores what an earlier opening heard", async () => {
@@ -269,7 +423,8 @@ describe("AgentMenu", () => {
     agents.check.mockImplementation(async (kind) => (kind === "codex" ? slow : ready(kind)));
     await open();
     await act(async () => answer(ready("codex")));
-    expect(names()).toHaveLength(4);
+    // The first opening heard that Claude Code is signed out.
+    expect(names()).toHaveLength(2);
   });
 
   it("lists the others when a check fails", async () => {
@@ -283,13 +438,15 @@ describe("AgentMenu", () => {
     await act(async () => {});
     expect(checking()).toBeNull();
     expect(names()).toHaveLength(2);
+    browse("Codex");
+    expect(screen.getByRole("dialog").textContent).toContain("Couldn't check");
   });
 
   it("keeps no list while no agent program is in use", async () => {
     const agents = makeAgents();
     show({ agents });
     await open();
-    await item("Codex · Made-up Small");
+    await item("Made-up Small");
     await close();
 
     await open();

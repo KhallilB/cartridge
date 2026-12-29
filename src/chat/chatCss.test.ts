@@ -37,9 +37,21 @@ it("caps points and textarea by chat height and keeps the composer unclipped in 
   );
 });
 
-it("keeps a long agent menu inside the window", () => {
+it("cuts a long agent and model name short, so that Send stays in sight", () => {
   const rule = (selector: string) => css.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
-  const menu = rule(".crt-agent-menu");
-  expect(menu).toMatch(/max-height: var\(--available-height\);/);
-  expect(menu).toMatch(/overflow-y: auto;/);
+  const trigger = rule(".crt-composer-bar > .crt-agent-trigger");
+  expect(trigger).toMatch(/flex: 0 1 auto;/);
+  expect(trigger).toMatch(/min-width: 0;/);
+});
+
+it("keeps the agent picker one height, so that only its list gives way and scrolls", () => {
+  const rule = (selector: string) => css.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
+  const picker = rule(".crt-agent-picker");
+  expect(picker).toMatch(/--kb-popover-width: 340px;/);
+  // The fallback counts before the popup is placed, when the model in use is brought into view.
+  expect(picker).toMatch(/[^-]block-size: min\(var\(--available-height, 100vh\), \d+px\);/);
+  const list = rule(".crt-agent-picker > .kb-popover-body");
+  expect(list).toMatch(/flex: 1 1 0;/);
+  // Below this the whole picker scrolls instead.
+  expect(list).toMatch(/min-block-size: \d+px;/);
 });

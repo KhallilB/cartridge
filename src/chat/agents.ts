@@ -16,9 +16,9 @@ export const BILLED = {
 } as const;
 
 /** The agent and model in use, in a few words. Null when neither is known. */
-export function agentLabel(status: AgentStatus | null): string | null {
+export function agentLabel(status: AgentStatus | null, model = status?.model): string | null {
   const name = status?.cli && CLI_NAMES[status.cli];
-  return [name, status?.model].filter(Boolean).join(" · ") || null;
+  return [name, model].filter(Boolean).join(" · ") || null;
 }
 
 /** The saved effort, if it was chosen for this agent and the model lists it. */

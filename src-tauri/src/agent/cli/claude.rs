@@ -174,13 +174,30 @@ fn chat_args(more: impl IntoIterator<Item = String>) -> Vec<OsString> {
 }
 
 fn launch(program: &Path, env: &Env, args: Vec<OsString>) -> Launch {
-    // Plugins named here would load without any settings file.
-    let no_plugins = ("CLAUDE_CODE_PLUGIN_DIRS".into(), OsString::new());
+    // Plugins named in the first would load despite the options. The second stops `@path` reads.
+    let guards = [
+        ("CLAUDE_CODE_PLUGIN_DIRS", ""),
+        ("CLAUDE_CODE_DISABLE_FILE_MENTIONS", "1"),
+    ];
+    let guards = guards.map(|(name, value)| (name.into(), value.into()));
     Launch {
         program: program.into(),
         args,
-        env: iter::once(no_plugins).chain(env.iter().cloned()).collect(),
+        env: guards.into_iter().chain(env.iter().cloned()).collect(),
     }
+}
+
+/// Claude Code sends the file an `@` names. A zero-width space stops that even if the switch fails.
+fn defused(text: &str) -> String {
+    let mut safe = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(char) = chars.next() {
+        safe.push(char);
+        if char == '@' && chars.peek().is_some_and(|next| !next.is_whitespace()) {
+            safe.push('\u{200B}');
+        }
+    }
+    safe
 }
 
 impl Chat {
@@ -205,7 +222,7 @@ impl Chat {
         mut on_text: impl FnMut(&str) + Send,
     ) -> Result<String, AgentError> {
         let program = self.program.as_mut().ok_or_else(unreadable)?;
-        let message = json!({ "role": "user", "content": prompt });
+        let message = json!({ "role": "user", "content": defused(prompt) });
         program.send(&json!({ "type": "user", "message": message }))?;
         let mut reply = String::new();
         // A stopped reply has ended once both of these have arrived.

@@ -38,7 +38,7 @@ async fn send(chat: &mut Chat, prompt: &str) -> (Result<String, AgentError>, Vec
 }
 
 fn heard(prompt: &str) -> Value {
-    json!({ "expect": format!("\"content\":\"{prompt}\"") })
+    json!({ "expect": format!("\"content\":{}", json!(prompt)) })
 }
 
 fn replies(id: &str, response: Value) -> Value {
@@ -386,7 +386,10 @@ const LIMITS: [&str; 14] = [
 async fn every_start_carries_every_limit() {
     let folder = tempfile::tempdir().expect("folder");
     let records = folder.path().join("records");
-    let variables = json!({ "CLAUDE_CODE_PLUGIN_DIRS": "" });
+    let variables = json!({
+        "CLAUDE_CODE_PLUGIN_DIRS": "",
+        "CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1",
+    });
     let names: Vec<_> = variables.as_object().expect("object").keys().collect();
     let record = json!({ "record": { "to": records, "env": names } });
 
@@ -447,5 +450,37 @@ async fn every_start_carries_every_limit() {
     assert_eq!(args, LIMITS);
     for start in &recorded {
         assert_eq!(start["env"], variables);
+    }
+}
+
+#[tokio::test]
+async fn an_at_sign_never_touches_a_path() {
+    let sent = [
+        ("see @/made-up/file", "see @\u{200B}/made-up/file"),
+        ("@~/made-up", "@\u{200B}~/made-up"),
+        (r#"see @"made up" file"#, "see @\u{200B}\"made up\" file"),
+        ("@./made-up", "@\u{200B}./made-up"),
+        ("hello.@/made-up", "hello.@\u{200B}/made-up"),
+        ("@@made-up", "@\u{200B}@\u{200B}made-up"),
+        ("a @ b,\n@\tand @", "a @ b,\n@\tand @"),
+        // What the chat adds for records attached from the game.
+        (
+            "fix\n\nAttached records and bytes:\n- Sign: @/made-up [schema_id=a entity_id=b]",
+            "fix\n\nAttached records and bytes:\n- Sign: @\u{200B}/made-up [schema_id=a entity_id=b]",
+        ),
+    ];
+    let steps: Vec<Value> = sent
+        .iter()
+        .flat_map(|(_, expected)| [heard(expected), json!({ "print": [limited(), done()] })])
+        .collect();
+    let script = Script::new();
+    let mut chat = chat(&script, json!(steps)).await;
+
+    for (prompt, _) in sent {
+        let (reply, _) = send(&mut chat, prompt).await;
+        assert!(
+            reply.is_ok(),
+            "{prompt:?} was not sent as expected: {reply:?}"
+        );
     }
 }

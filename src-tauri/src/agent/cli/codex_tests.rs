@@ -98,6 +98,7 @@ struct Answers {
     thread: Value,
     features: Value,
     servers: Value,
+    settings: Value,
 }
 
 impl Default for Answers {
@@ -117,6 +118,11 @@ impl Default for Answers {
             }),
             features: json!({ "data": still_on }),
             servers: json!({ "data": [ours()] }),
+            settings: json!({
+                "web_search": "disabled",
+                "agents": { "enabled": false, "max_depth": null },
+                "notify": [],
+            }),
         }
     }
 }
@@ -141,6 +147,7 @@ impl Answers {
             thread,
             answers(3, "experimentalFeature/list", self.features),
             answers(4, "mcpServerStatus/list", self.servers),
+            answers(5, "config/read", json!({ "config": self.settings })),
         ];
         steps.concat()
     }
@@ -229,6 +236,13 @@ async fn turns_off_every_feature_but_the_tool_link() {
     let off = args.iter().filter(|arg| arg.starts_with("--disable"));
     let off: Vec<_> = off.collect();
     assert_eq!(off, ["--disable=shell_tool", "--disable=made_up_feature"]);
+    for setting in [
+        "web_search=\"disabled\"",
+        "agents.enabled=false",
+        "notify=[]",
+    ] {
+        assert!(args.iter().any(|arg| arg == setting), "{setting}");
+    }
 
     let nothing = json!([{ "exit": 0 }]);
     let failed = json!([{ "print": [FEATURES] }, { "exit": 1 }]);
@@ -262,6 +276,17 @@ async fn a_limit_that_did_not_take_hold_stops_the_chat() {
     ] {
         let refused = refusal(|codex| codex.thread[setting] = value).await;
         assert_eq!(refused, Some(NOT_LIMITED), "{setting}");
+    }
+    for (setting, value) in [
+        ("web_search", json!("live")),
+        ("web_search", Value::Null),
+        ("agents", json!({ "enabled": true })),
+        ("agents", Value::Null),
+        ("notify", json!(["made-up-program"])),
+        ("notify", Value::Null),
+    ] {
+        let refused = refusal(|codex| codex.settings[setting] = value.clone()).await;
+        assert_eq!(refused, Some(NOT_LIMITED), "{setting} {value}");
     }
 }
 

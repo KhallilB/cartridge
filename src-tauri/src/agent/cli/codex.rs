@@ -119,6 +119,8 @@ pub(super) async fn start_with(
     let features = features.await.map_err(|_| NOT_LIMITED)?;
     let servers = server.ask_list("mcpServerStatus/list", whole);
     let servers = servers.await.map_err(|_| NOT_LIMITED)?;
+    let settings = server.ask("config/read", json!({})).await;
+    let settings = settings.map_err(|_| NOT_LIMITED)?["config"].take();
     let is_ours = |server: &Value| server["name"] == SERVER_NAME;
     let has_tools = |server: &Value| server["tools"] != json!({});
     // One that is still starting has no tools yet.
@@ -126,6 +128,9 @@ pub(super) async fn start_with(
     let is_limited = started["thread"]["environments"] == json!([])
         && started["sandbox"]["type"] == "readOnly"
         && started["approvalPolicy"] == "never"
+        && settings["web_search"] == "disabled"
+        && settings["agents"]["enabled"] == false
+        && settings["notify"] == json!([])
         && !features.is_empty()
         && !features.iter().any(offers_tools)
         && servers.iter().all(|s| is_ours(s) || is_off(s));

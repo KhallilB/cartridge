@@ -164,3 +164,40 @@ async fn an_agent_that_hangs_or_cant_list_models_hides_nothing() {
     });
     assert_eq!(listed, expected);
 }
+
+#[tokio::test]
+async fn a_picked_program_is_kept_and_its_agent_looked_at_again() {
+    let (dir, host, ..) = setup_host("picked-program").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let picked = put(&folder, &format!("made-up{EXE_SUFFIX}"));
+    // With no helper beside the app, no agent program is started.
+    let no_helper = folder.path().join("missing");
+    let saved = || AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+
+    let cancelled = host.program_picked(CliKind::Codex, None, &no_helper);
+    assert_eq!(cancelled.await, Ok(None));
+    let refused = host.program_picked(CliKind::Codex, Some(folder.path()), &no_helper);
+    assert!(matches!(refused.await, Err(AgentError::InvalidParams(_))));
+    assert_eq!(saved().program(CliKind::Codex), None);
+
+    let looked = host.program_picked(CliKind::Codex, Some(&picked), &no_helper);
+    let expected = CliAgent {
+        kind: CliKind::Codex,
+        state: AgentState::HelperMissing,
+        models: Vec::new(),
+    };
+    assert_eq!(looked.await, Ok(Some(expected)));
+    assert_eq!(saved().program(CliKind::Codex), Some(picked));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The window may ask for the file picker, but never names what Cartridge will run.
+#[test]
+fn no_agent_command_takes_a_path_from_the_window() {
+    let bridge = include_str!("../../runtime/bridge.rs");
+    let commands = bridge.split("#[tauri::command]").skip(1);
+    let signatures = commands.filter_map(|command| command.split_once('{'));
+    for (signature, _) in signatures.filter(|(s, _)| s.contains("fn agent_")) {
+        assert!(!signature.to_lowercase().contains("path"), "{signature}");
+    }
+}

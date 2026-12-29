@@ -1066,14 +1066,21 @@ function parseCliModel(raw: unknown): ParseResult<CliModel> {
     : fail("invalid agent model");
 }
 
+function parseCliAgent(raw: unknown): ParseResult<CliAgent> {
+  if (!isRecord(raw) || !isCliKind(raw.kind)) return fail("invalid agent");
+  const state = parseCliState(raw.state);
+  if (!state.ok) return state;
+  const models = parseArray(raw.models, "models", parseCliModel);
+  return models.ok ? ok({ kind: raw.kind, state: state.value, models: models.value }) : models;
+}
+
 export function parseCliAgents(raw: unknown): ParseResult<readonly CliAgent[]> {
-  return parseArray(raw, "agents", (item) => {
-    if (!isRecord(item) || !isCliKind(item.kind)) return fail("invalid agent");
-    const state = parseCliState(item.state);
-    if (!state.ok) return state;
-    const models = parseArray(item.models, "models", parseCliModel);
-    return models.ok ? ok({ kind: item.kind, state: state.value, models: models.value }) : models;
-  });
+  return parseArray(raw, "agents", parseCliAgent);
+}
+
+/** Null means the file picker was cancelled. */
+export function parsePickedAgent(raw: unknown): ParseResult<CliAgent | null> {
+  return raw === null ? ok(null) : parseCliAgent(raw);
 }
 
 export function parseAgentTestResult(raw: unknown): ParseResult<AgentTestResult> {

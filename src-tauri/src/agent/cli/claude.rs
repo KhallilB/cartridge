@@ -81,12 +81,16 @@ async fn state(program: &Path, env: &Env) -> Result<AgentState, AgentState> {
     let status = process::run(launch(program, env, args.into()), LIMIT).await;
     let status = status.map_err(|_| unusable())?.text;
     let status: SignIn = serde_json::from_str(&status).map_err(|_| unusable())?;
-    // The program still says it is signed in after its sign-in has ended.
-    let ends = status.login_expires_at.as_deref().and_then(epoch_seconds);
+    // An API key has no end date. The program says it is signed in even after one has passed.
+    let ends = status.login_expires_at.as_deref().map(epoch_seconds);
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let ended = ends.is_some_and(|ends| now.is_ok_and(|now| ends <= now.as_secs()));
-    if !status.logged_in || ended {
+    let now = now.map_or(0, |now| now.as_secs());
+    if !status.logged_in || ends.flatten().is_some_and(|ends| ends <= now) {
         return Err(AgentState::SignedOut);
+    }
+    if ends == Some(None) {
+        let reason = "Cartridge can't read when this Claude Code sign-in ends.".into();
+        return Err(AgentState::Unusable { reason });
     }
     let answer = introduce(program, env).await.map_err(|_| unusable())?;
     Ok(AgentState::Ready {
@@ -103,6 +107,11 @@ fn unusable() -> AgentState {
 
 /// Seconds since 1970 of a UTC time such as `2001-02-03T04:05:06.000Z`.
 pub(super) fn epoch_seconds(utc: &str) -> Option<u64> {
+    // Only the form the program writes, so an offset or a bare date is not guessed at.
+    let shape = utc.replace(|char: char| char.is_ascii_digit(), "9");
+    if !matches!(&*shape, "9999-99-99T99:99:99Z" | "9999-99-99T99:99:99.999Z") {
+        return None;
+    }
     let mut parts = utc.split(['-', 'T', ':', '.', 'Z']);
     let mut next = || parts.next()?.parse::<u32>().ok().map(u64::from);
     let (year, month, day) = (next()?, next()?, next()?);

@@ -691,3 +691,26 @@ async fn a_usage_limit_and_an_invalid_key_are_named() {
         assert!(!message.contains("made-up"), "it repeats the reply");
     }
 }
+
+#[tokio::test]
+async fn an_end_date_that_cannot_be_read_is_not_ready() {
+    let account = json!({ "apiProvider": "firstParty" });
+    for date in [
+        "2999-02-03",
+        "",
+        "made up",
+        "2001-02-03T04:05:06+00:00",
+        "2999-02-03T04:05:06-05:00",
+        "2999-02-03T04:05:06.000",
+        "2999-02-03T04:05Z",
+    ] {
+        let state = checked(signed_in(json!(date)), account.clone()).await;
+        assert!(
+            matches!(state, AgentState::Unusable { .. }),
+            "{date:?}: {state:?}"
+        );
+    }
+    // An API key has no end date, and the program may leave the field out.
+    let unsaid = json!([{ "loggedIn": true }]);
+    assert_eq!(checked(unsaid, account).await, ready(Billing::SignIn, None));
+}

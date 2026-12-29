@@ -64,8 +64,31 @@ async fn billing(codex: Command<'_>) -> Result<Billing, AgentError> {
     }
 }
 
-pub async fn models(_program: &Path) -> Result<Vec<AgentModel>, AgentError> {
-    Err(NOT_LIMITED)
+pub async fn models(program: &Path) -> Result<Vec<AgentModel>, AgentError> {
+    models_with(&installed(program)).await
+}
+
+pub(super) async fn models_with(codex: Command<'_>) -> Result<Vec<AgentModel>, AgentError> {
+    let mut server = Server::start(codex, None).await?;
+    let mut models = server.ask_list("model/list", json!({})).await?;
+    models.retain(|model| model["hidden"] == false);
+    let settings = server.ask("config/read", json!({})).await?["config"].take();
+    if settings["model_catalog_json"].is_string() {
+        // An added model belongs to another service, and Codex doesn't say to which one.
+        let bundled = run(codex(words("debug models --bundled")), COMMAND_LIMIT).await?;
+        let bundled: Value = read(&bundled.text)?;
+        let bundled = bundled["models"].as_array().ok_or_else(unreadable)?;
+        models.retain(|model| bundled.iter().any(|own| own["slug"] == model["id"]));
+    }
+    let chosen = &settings["model"];
+    let models = models.iter().map(|model| {
+        Some(AgentModel {
+            id: model["id"].as_str()?.into(),
+            name: model["displayName"].as_str()?.into(),
+            is_default: *chosen == model["id"] || (chosen.is_null() && model["isDefault"] == true),
+        })
+    });
+    models.collect::<Option<_>>().ok_or_else(unreadable)
 }
 
 pub async fn start(options: StartOptions) -> Result<Chat, AgentError> {

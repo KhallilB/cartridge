@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use serde_json::{json, Value};
 use tokio::time::timeout;
 
-use super::codex::{check_with, start_with, Chat};
+use super::codex::{check_with, models_with, start_with, Chat};
 use super::process::Launch;
 use super::process_tests::{Script, DEADLINE};
 use super::{AgentState, Billing, CliKind, StartOptions, SERVER_NAME};
@@ -147,6 +147,51 @@ async fn refusal(change: impl FnOnce(&mut Answers)) -> Option<AgentError> {
     let mut answers = Answers::default();
     change(&mut answers);
     Codex::new(answers.steps()).start().await.err()
+}
+
+#[tokio::test]
+async fn lists_models_without_a_message() {
+    let model = |id: &str, hidden: bool, is_default: bool| json!({ "id": id, "displayName": id.to_uppercase(), "hidden": hidden, "isDefault": is_default });
+    let listed = [
+        model("elsewhere", false, true),
+        model("small", false, false),
+        model("large", false, false),
+        model("secret", true, false),
+    ];
+    let bundled = r#"{"models":[{"slug":"small"},{"slug":"large"}]}"#;
+    let list = async |settings: Value| {
+        let steps = [
+            answers(1, "initialize", json!({})),
+            answers(
+                2,
+                "model/list",
+                json!({ "data": listed, "nextCursor": null }),
+            ),
+            answers(3, "config/read", json!({ "config": settings })),
+        ];
+        let codex = Codex::new(steps.concat()).on("debug", prints(bundled));
+        let models = models_with(&|args| codex.launch(args)).await;
+        models
+            .expect("models")
+            .into_iter()
+            .map(|m| (m.id, m.is_default))
+            .collect::<Vec<_>>()
+    };
+    let named = |models: &[(&str, bool)]| -> Vec<(String, bool)> {
+        models
+            .iter()
+            .map(|&(id, is_default)| (id.into(), is_default))
+            .collect()
+    };
+
+    let models = list(json!({})).await;
+    assert_eq!(
+        models,
+        named(&[("elsewhere", true), ("small", false), ("large", false)])
+    );
+    // Models that a settings file adds belong to another service.
+    let models = list(json!({ "model": "large", "model_catalog_json": "/made/up.json" })).await;
+    assert_eq!(models, named(&[("small", false), ("large", true)]));
 }
 
 #[tokio::test]

@@ -695,7 +695,7 @@ describe("Agent settings", () => {
           finish = done;
         }),
     );
-    await button("Agent settings: made-up");
+    await button("Change agent or model: made-up");
     const dialog = within(await openSettings());
     fireEvent.click(dialog.getByRole("button", { name: /API key or a local model/ }));
     const field = await dialog.findByRole("textbox", { name: "Model" });

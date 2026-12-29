@@ -95,7 +95,6 @@ fn ours() -> Value {
 
 /// What Codex answers before the first message. By default every limit holds.
 struct Answers {
-    skills: Value,
     thread: Value,
     features: Value,
     servers: Value,
@@ -111,10 +110,7 @@ impl Default for Answers {
             feature("daemon_updates", "stable"),
             feature("old_feature", "removed"),
         ];
-        let skills = ["/made up/one/SKILL.md", "/made up/two/SKILL.md"];
-        let skills = skills.map(|path| json!({ "name": "made-up", "path": path }));
         Self {
-            skills: json!({ "data": [{ "skills": [skills[0]] }, { "skills": [skills[1]] }] }),
             thread: json!({
                 "thread": { "id": "t1", "environments": [] },
                 "approvalPolicy": "never",
@@ -126,6 +122,7 @@ impl Default for Answers {
                 "web_search": "disabled",
                 "agents": { "enabled": false, "max_depth": null },
                 "notify": [],
+                "skills": { "include_instructions": false, "bundled": null },
             }),
         }
     }
@@ -138,25 +135,21 @@ impl Answers {
             "approvalsReviewer": "user",
             "ephemeral": true,
             "environments": [],
-            "config": { "skills.config": [
-                { "path": "/made up/one/SKILL.md", "enabled": false },
-                { "path": "/made up/two/SKILL.md", "enabled": false },
-            ] },
             "sandbox": "read-only",
             "model": "made-up-model",
         });
-        let mut thread = answers(3, "thread/start", self.thread);
+        let mut thread = answers(2, "thread/start", self.thread);
         thread[0] = json!({ "expect": limits.to_string() });
         let mut hello = answers(1, "initialize", json!({}));
-        // Without this, Codex ignores `environments`.
+        // Without this, Codex refuses `environments`.
         hello[0] = json!({ "expect": "\"capabilities\":{\"experimentalApi\":true}" });
         let steps = [
             hello,
-            answers(2, "skills/list", self.skills),
+            // Asking for `skills/list` here would start a program of the person's.
             thread,
-            answers(4, "experimentalFeature/list", self.features),
-            answers(5, "mcpServerStatus/list", self.servers),
-            answers(6, "config/read", json!({ "config": self.settings })),
+            answers(3, "experimentalFeature/list", self.features),
+            answers(4, "mcpServerStatus/list", self.servers),
+            answers(5, "config/read", json!({ "config": self.settings })),
         ];
         steps.concat()
     }
@@ -249,6 +242,7 @@ async fn turns_off_every_feature_but_the_tool_link() {
         "web_search=\"disabled\"",
         "agents.enabled=false",
         "notify=[]",
+        "skills.include_instructions=false",
     ] {
         assert!(args.iter().any(|arg| arg == setting), "{setting}");
     }
@@ -293,6 +287,9 @@ async fn a_limit_that_did_not_take_hold_stops_the_chat() {
         ("agents", Value::Null),
         ("notify", json!(["made-up-program"])),
         ("notify", Value::Null),
+        ("skills", json!({ "include_instructions": true })),
+        ("skills", json!({ "include_instructions": null })),
+        ("skills", Value::Null),
     ] {
         let refused = refusal(|codex| codex.settings[setting] = value.clone()).await;
         assert_eq!(refused, Some(NOT_LIMITED), "{setting} {value}");
@@ -313,17 +310,6 @@ async fn a_chat_with_an_environment_does_not_start() {
     // What a version without the option may answer.
     let not_started = refusal(|codex| codex.thread = Value::Null);
     assert_eq!(not_started.await, Some(NOT_LIMITED));
-}
-
-#[tokio::test]
-async fn turns_off_every_skill_the_person_has() {
-    // The paths Codex must be given are in `Answers::steps`.
-    assert_eq!(refusal(|_| {}).await, None);
-    let no_path = json!({ "data": [{ "skills": [{ "name": "made-up" }] }] });
-    for unreadable in [no_path, json!({ "data": [{}] }), json!({ "data": null })] {
-        let refused = refusal(|codex| codex.skills = unreadable.clone()).await;
-        assert_eq!(refused, Some(NOT_LIMITED), "{unreadable}");
-    }
 }
 
 #[tokio::test]

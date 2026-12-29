@@ -112,7 +112,7 @@ flowchart LR
 | Agent | Turned off | Checked before anything is trusted |
 |---|---|---|
 | Claude Code | The options in `crates/agent-eval/src/outside.rs`: no built-in tools, no settings files, only our MCP server | Its opening report lists only our server and tools. It arrives after the message is sent, so a mismatch ends the process at once |
-| Codex | Every feature that `codex features list` reports as on, except the `code_mode_` group; web search; other agents; the user's `notify` program; every MCP server and skill the user has; read-only, with no environment to work in | Before the first message, from the running program: no environment, read-only, no approvals, the features still on, web search, other agents and `notify` off, and tools only from our server |
+| Codex | Every feature that `codex features list` reports as on, except the `code_mode_` group; web search; other agents; the user's `notify` program; every MCP server the user has; the list of their skills; read-only, with no environment to work in | Before the first message, from the running program: no environment, read-only, no approvals, the features still on, web search, other agents, `notify` and the list of skills off, and tools only from our server |
 | agy | Session rules that deny files, commands and web addresses, and allow only our MCP server | See below |
 
 Turning off everything except a short keep list means a feature added by a Codex update is off too. As a second guard, any report of a tool that isn't ours, from any agent, ends the chat.

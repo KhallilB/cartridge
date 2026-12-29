@@ -16,7 +16,6 @@ Cartridge's chat should work with the agents people already have. Today it asks 
 ## Non-goals
 - Installing, updating or signing in to an agent from Cartridge.
 - Giving the chat's agent files, a shell, the web or other MCP servers.
-- Choosing how hard a model thinks. The agent's own default applies. **(call)**
 - Changing the iPhone app.
 
 ## What would make this a failure
@@ -81,7 +80,8 @@ A Codex set to a model service that needs no sign-in, such as a local one, is Re
 
 ### In the chat
 - The button beside the message box reads like `Codex · GPT-6.3-Astra`. It opens a short menu: ready agents, their models, and Agent settings.
-- Switching agent or model starts a new chat, as today. If there is a conversation, Cartridge says so first. **(call)**
+- The menu also offers how hard the model thinks, its effort. It lists only the levels the agent names for that model, and nothing for a model that names none. Until the person picks one, the agent's own default applies. The owner asked for this on 2026-12-29.
+- Switching agent, model or effort starts a new chat. If there is a conversation, Cartridge says so first. **(call)**
 - If the sign-in ends mid-chat, the message returns to the box with "Sign in again" beside it.
 - If the agent's program ends, after an error or a Stop it didn't confirm, the chat says the next message starts a new conversation.
 
@@ -102,13 +102,15 @@ flowchart LR
 ### Starting an agent
 - Code lives in `src-tauri/src/agent/cli/`: one adapter per agent and one shared process module. `AgentHost` picks the API path or a CLI adapter from the saved choice.
 - An adapter can report state, list models, start a chat, send a message and stream the reply, stop a reply, and end the chat.
-- The process starts on the first message, in an empty private folder, without a shell. It ends on New chat, a change of agent or model, closing the project, or quitting. The whole process tree ends with it.
+- The process starts on the first message, in an empty private folder, without a shell. It ends on New chat, a change of agent, model or effort, closing the project, or quitting. The whole process tree ends with it.
 - `CLAUDECODE` is removed from its environment, as the agent tests already do. The rest stays.
 - **Billing:** the screen shows what this chat will use, read from the agent when it is started with the chat's own options (Claude Code's `initialize` reply names the sign-in in use). A key or cloud service set up only in Claude Code's settings files is not used, because those files are not loaded. **(call)**
 - Finding a program: `PATH`, today's folders, then the usual `mise`, `nvm`, `fnm`, `volta`, `asdf` and `pnpm` folders, newest version first. A program the user picked wins. Its folder is added to `PATH`, because Codex may need the `node` beside it.
 - On Windows only `.exe` programs are used. A `.cmd` install would need a shell, so it shows "Can't be used here yet". **(call)**
 - Chats need `mcp-stdio-shim` beside the app. Nothing builds it with the app today, so the first PR that needs it makes the dev and build commands do so.
-- Saved settings from today must still load. A saved choice names the agent and model and holds no secret.
+- Saved settings from today must still load. A saved choice names the agent, model and effort, and holds no secret.
+- **Effort:** Cartridge knows `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. Any other level is never offered, saved or sent. Codex's `ultra` is one of those, because it hands work to other agents.
+- **A saved effort the model no longer lists** doesn't stop the chat. Codex then gets no effort, so its own default applies. Claude Code uses the nearest lower level by itself. **(call)**
 
 ### Limiting an agent
 | Agent | Turned off | Checked before anything is trusted |

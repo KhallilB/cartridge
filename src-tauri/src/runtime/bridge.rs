@@ -141,13 +141,9 @@ pub async fn agent_pick_program(
     let kind = choosable(kind).map_err(|e| e.to_payload())?;
     let (send, picked) = oneshot::channel();
     let title = format!("Choose the {} program", kind.name());
-    let dialog = window.dialog().file().set_title(title);
-    // The callback form, so nothing waits on the main thread.
-    dialog.set_parent(&window).pick_file(move |file| {
-        let _ = send.send(file);
-    });
-    let file = picked.await.ok().flatten();
-    let file = file.and_then(|file| file.into_path().ok());
+    let dialog = window.dialog().file().set_title(title).set_parent(&window);
+    dialog.pick_file(move |file| drop(send.send(file)));
+    let file = picked.await.ok().flatten().and_then(|f| f.into_path().ok());
     let helper = current_connection(&server).shim_path.unwrap_or_default();
     let looked = agent.program_picked(kind, file.as_deref(), Path::new(&helper));
     looked.await.map_err(|e| e.to_payload())

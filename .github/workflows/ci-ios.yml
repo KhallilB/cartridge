@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "ios/**"
+      - ".gitmodules"
       - "third_party/**"
       - "fixtures/shared/**"
       - "fixtures/play_test/**"
@@ -20,6 +21,7 @@ on:
     branches: [main]
     paths:
       - "ios/**"
+      - ".gitmodules"
       - "third_party/**"
       - "fixtures/shared/**"
       - "fixtures/play_test/**"

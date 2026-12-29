@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
+use tempfile::TempDir;
 
 use super::*;
 use crate::adapters::gba_platform::GbaPlatformAdapter;
@@ -18,34 +19,18 @@ use crate::runtime::project::{register_project_commands_with_adapters, MAX_ROM_B
 use crate::runtime::registry::{register_core_commands, CallerKind, CommandContext};
 use crate::runtime::writer::ProjectWriter;
 
-struct TempDir(PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// One project `p1` holding the clean-room Gen 3 ROM, driven as the UI or as an MCP agent.
 struct Studio {
-    dir: TempDir,
     reg: CommandRegistry,
     ui: CommandContext,
     mcp: CommandContext,
     rom: Vec<u8>,
+    dir: TempDir,
 }
 
 impl Studio {
     async fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "cartridge-patch-cmd-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp dir");
-        let dir = TempDir(path);
+        let dir = tempfile::tempdir().expect("test directory");
 
         let (rom, adapter) = synthetic_emerald_fixture();
         let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
@@ -56,11 +41,11 @@ impl Studio {
             .expect("project");
         register_entity_commands(&mut reg, Arc::clone(&platform), catalog.clone())
             .expect("entities");
-        register_patch_commands(&mut reg, platform, catalog, dir.0.join("patches"))
+        register_patch_commands(&mut reg, platform, catalog, dir.path().join("patches"))
             .expect("patches");
 
         let events = EventBus::default();
-        let store = ProjectStore::open_unchecked(&dir.0).expect("store");
+        let store = ProjectStore::open_unchecked(dir.path()).expect("store");
         let ui = CommandContext {
             caller: CallerKind::Ui,
             active_capabilities: BTreeSet::new(),
@@ -73,7 +58,7 @@ impl Studio {
             },
             ..ui.clone()
         };
-        let source = dir.0.join("source.gba");
+        let source = dir.path().join("source.gba");
         fs::write(&source, &rom).expect("write rom");
         reg.dispatch(
             "project_import",
@@ -106,7 +91,7 @@ impl Studio {
 
     /// Writes a patch outside the project and stages it through the UI's absolute path.
     async fn import(&self, req: &str, rev: i64, patch: &[u8]) -> Result<Value, RuntimeError> {
-        let file = self.dir.0.join(format!("{}.bps", rom_sha256_hex(patch)));
+        let file = self.dir.path().join(format!("{}.bps", rom_sha256_hex(patch)));
         fs::write(&file, patch).expect("write patch");
         self.ui(
             "patch_apply_propose",
@@ -116,7 +101,7 @@ impl Studio {
     }
 
     fn files(&self, folder: &str) -> usize {
-        count_files(&self.dir.0.join(folder))
+        count_files(&self.dir.path().join(folder))
     }
 }
 
@@ -362,7 +347,7 @@ async fn a_request_id_keeps_naming_its_first_import() {
     .await
     .expect("undo");
     s.commit("undo").await.expect("commit undo");
-    let file = s.dir.0.join(format!("{}.bps", rom_sha256_hex(&patch)));
+    let file = s.dir.path().join(format!("{}.bps", rom_sha256_hex(&patch)));
     let mut params = import_params("same", 0, &file.to_string_lossy());
     params["expected_revision"] = json!(2);
     let moved = s.ui("patch_apply_propose", params).await;
@@ -372,9 +357,9 @@ async fn a_request_id_keeps_naming_its_first_import() {
 #[tokio::test]
 async fn mcp_clients_cannot_name_filesystem_paths() {
     let s = Studio::new().await;
-    let outside = s.dir.0.join("outside.bps");
+    let outside = s.dir.path().join("outside.bps");
     fs::write(&outside, create_bps(&s.rom, &s.rom)).expect("write patch");
-    let absent = s.dir.0.join("absent.bps");
+    let absent = s.dir.path().join("absent.bps");
 
     for params in [
         s.mcp(
@@ -403,7 +388,7 @@ async fn mcp_clients_cannot_name_filesystem_paths() {
 #[tokio::test]
 async fn only_a_finished_ui_export_replaces_an_existing_file() {
     let s = Studio::new().await;
-    let picked = s.dir.0.join("picked.bps");
+    let picked = s.dir.path().join("picked.bps");
     fs::write(&picked, b"old patch").expect("write old");
     let export = |base: &[u8], replace: bool| {
         let mut params = export_params(base, 0, &picked.to_string_lossy());
@@ -412,7 +397,7 @@ async fn only_a_finished_ui_export_replaces_an_existing_file() {
     };
     let assert_kept = |case: &str| {
         assert_eq!(fs::read(&picked).expect("read"), b"old patch", "{case}");
-        let mut entries = fs::read_dir(&s.dir.0).expect("list");
+        let mut entries = fs::read_dir(s.dir.path()).expect("list");
         let tmp = entries.any(|e| e.expect("entry").path().extension() == Some("tmp".as_ref()));
         assert!(!tmp, "{case} left a temporary file");
     };
@@ -425,7 +410,7 @@ async fn only_a_finished_ui_export_replaces_an_existing_file() {
     assert_eq!(wrong_base.expect_err("base").code(), "ARTIFACT_MISMATCH");
     assert_kept("wrong base");
 
-    let db = rusqlite::Connection::open(s.dir.0.join("cartridge.db")).expect("open db");
+    let db = rusqlite::Connection::open(s.dir.path().join("cartridge.db")).expect("open db");
     db.execute_batch("ALTER TABLE checkpoints RENAME TO hidden")
         .expect("break checkpoints");
     export(&s.rom, true).await.expect_err("checkpoint fails");
@@ -472,7 +457,7 @@ async fn a_patch_for_the_original_rom_imports_after_edits() {
     s.commit("edit").await.expect("commit");
     let mut hack = s.rom.clone();
     hack[0x0803] = 7;
-    let patch = s.dir.0.join("hack.bps");
+    let patch = s.dir.path().join("hack.bps");
     fs::write(&patch, create_bps(&s.rom, &hack)).expect("write patch");
 
     let mut params = import_params("hack", 0, &patch.to_string_lossy());
@@ -515,7 +500,7 @@ async fn an_import_can_repair_a_head_that_no_longer_probes() {
     .expect("propose");
     s.commit("break").await.expect("commit");
 
-    let patch = s.dir.0.join("repair.bps");
+    let patch = s.dir.path().join("repair.bps");
     fs::write(&patch, create_bps(&s.rom, &s.rom)).expect("write patch");
     let mut params = import_params("repair", 0, &patch.to_string_lossy());
     params["expected_revision"] = json!(1);
@@ -534,7 +519,7 @@ async fn a_refused_import_leaves_no_rom_behind() {
     let blobs = s.files("blobs");
     let mut edited = s.rom.clone();
     edited[0x0802] = 42;
-    let patch = s.dir.0.join("edit.bps");
+    let patch = s.dir.path().join("edit.bps");
     fs::write(&patch, create_bps(&s.rom, &edited)).expect("write patch");
 
     for (id, request_id) in [(" ", "r2"), ("p2", " "), ("prop-first", "r2")] {

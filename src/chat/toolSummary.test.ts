@@ -75,4 +75,12 @@ describe("summarizeTools", () => {
     const tools = [call("entity_get", record("1")), call("entity_get", undefined, "error")];
     expect(summarizeTools(tools, SCHEMAS)).toBe("Read 1 record in Enemies · 1 failed");
   });
+
+  it("claims nothing for a call whose end never arrived", () => {
+    const tools = [
+      call("entity_get", record("1")),
+      call("entity_batch_propose", undefined, "unconfirmed"),
+    ];
+    expect(summarizeTools(tools, SCHEMAS)).toBe("Read 1 record in Enemies · 1 unconfirmed");
+  });
 });

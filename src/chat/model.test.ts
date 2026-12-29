@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProposalSummary, StudioEvent } from "../ipc/types";
-import { buildChatTimeline, placeSuggestions, withSuggestions } from "./model";
+import { type ChatItem, buildChatTimeline, placeSuggestions, withSuggestions } from "./model";
 
 const ev = (seq: number, kind: string, payload: unknown): StudioEvent => ({
   seq,
@@ -217,6 +217,29 @@ describe("buildChatTimeline", () => {
       code: "PROVIDER_ERROR",
       message: "Overloaded",
     });
+  });
+
+  it("closes a finished turn's tools whose end never arrived, and no others", () => {
+    const call = (seq: number, turn: string, id: string, status: string) =>
+      ev(seq, "agent.tool_call", { turn_id: turn, call_id: id, tool: "entity_get", status });
+    const events = [
+      call(1, "t1", "lost", "started"),
+      call(2, "t1", "failed", "started"),
+      call(3, "t1", "failed", "error"),
+      call(4, "t2", "other", "started"),
+      ev(5, "agent.message", { turn_id: "t1", delta: "Still", done: false }),
+    ];
+    const tools = (items: readonly ChatItem[]) =>
+      items.flatMap((item) => (item.kind === "tool" ? [item.status] : []));
+
+    expect(tools(buildChatTimeline(events, []))).toEqual(["started", "error", "started"]);
+
+    const done = ev(6, "agent.message", { turn_id: "t1", content: "Done", done: true });
+    expect(tools(buildChatTimeline([...events, done], []))).toEqual([
+      "unconfirmed",
+      "error",
+      "started",
+    ]);
   });
 });
 

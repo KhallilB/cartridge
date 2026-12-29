@@ -22,10 +22,23 @@
   gap: var(--crt-space-3);
 }
 
+/* The line under the heading stays the group's description; it is only drawn higher. */
+.crt-cli-title {
+  order: -2;
+}
+
+.crt-cli-about {
+  order: -1;
+}
+
+.crt-cli-rows {
+  gap: var(--crt-space-4);
+}
+
 .crt-cli-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--crt-space-2) var(--crt-space-3);
   min-width: 0;
   margin: 0;
@@ -43,10 +56,25 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--crt-space-2);
+  min-width: 0;
 }
 
+/* As tall as the name's line, so the two read as one row. */
+.crt-cli-state {
+  display: flex;
+  align-items: center;
+  min-height: max(var(--kb-input-height-md), var(--kb-control-touch-min));
+}
+
+.crt-cli-model {
+  margin-inline-start: auto;
+}
+
+.crt-cli-code,
+.crt-cli-how,
 .crt-cli-offer > p {
   flex-basis: 100%;
+  min-width: 0;
   margin: 0;
 }
 

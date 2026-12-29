@@ -30,6 +30,19 @@ export function endsChat({ kind, payload }: StudioEvent): boolean {
   );
 }
 
+/** Puts what a reply named over the plan. Naming nothing means nothing new. */
+export function afterReply(plan: Plan | undefined, named: readonly PlanLimit[]): Plan | undefined {
+  if (named.length === 0) return plan;
+  const before = plan?.limits ?? [];
+  const limits = before.map((old) => {
+    const told = named.filter(isSame(old));
+    // Two of no known length look alike, so neither can be said to be this one.
+    return told.length === 1 && before.filter(isSame(old)).length === 1 ? (told[0] ?? old) : old;
+  });
+  const added = named.filter((limit) => !before.some(isSame(limit)));
+  return { status: "limits", limits: [...limits, ...added] };
+}
+
 const DAY = 24 * 60;
 
 function length(minutes: number): string {

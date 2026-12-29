@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { limitName, resetWhen } from "./usage";
+import { afterReply, limitName, resetWhen } from "./usage";
 
 beforeEach(() => {
   vi.stubEnv("TZ", "UTC");
@@ -33,5 +33,37 @@ describe("usage words", () => {
 
   it("says nothing of a reset it isn't told", () => {
     expect(resetWhen(null, now, "en-US")).toBeNull();
+  });
+});
+
+describe("what a reply says, over the plan read", () => {
+  const limit = (minutes: number | null, usedPercent: number, model: string | null = null) => ({
+    minutes,
+    model,
+    usedPercent,
+    resetsAt: null,
+  });
+  const plan = (...limits: ReturnType<typeof limit>[]) => ({ status: "limits" as const, limits });
+
+  it("puts a limit over the one of its length and model, and a new one last", () => {
+    const read = plan(limit(300, 40), limit(10_080, 10), limit(10_080, 20, "Made Up"));
+    const named = [limit(10_080, 25, "Made Up"), limit(1_440, 5)];
+    expect(afterReply(read, named)).toEqual(
+      plan(limit(300, 40), limit(10_080, 10), limit(10_080, 25, "Made Up"), limit(1_440, 5)),
+    );
+  });
+
+  it("changes nothing when the reply names none", () => {
+    const read = { status: "not_available" as const, limits: [limit(300, 40)] };
+    expect(afterReply(read, [])).toBe(read);
+    expect(afterReply(undefined, [])).toBeUndefined();
+  });
+
+  it("keeps limits of no known length apart, as they can't be told from each other", () => {
+    const two = [limit(null, 10), limit(null, 20)];
+    expect(afterReply(undefined, two)).toEqual(plan(...two));
+    expect(afterReply(plan(...two), [limit(null, 30)])).toEqual(plan(...two));
+    expect(afterReply(plan(limit(null, 10)), two)).toEqual(plan(limit(null, 10)));
+    expect(afterReply(plan(limit(null, 10)), [limit(null, 30)])).toEqual(plan(limit(null, 30)));
   });
 });

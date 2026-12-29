@@ -60,11 +60,12 @@ function Limits({ plan }: { readonly plan: Plan | undefined }) {
   if (!plan) return <p>Checking…</p>;
   if (plan.status === "not_available") return <p>Usage isn't available right now.</p>;
   const now = Date.now();
-  return plan.limits.map((limit) => {
+  return plan.limits.map((limit, row) => {
     const when = resetWhen(limit.resetsAt, now);
     return (
       <Progress
-        key={`${limit.minutes} ${limit.model}`}
+        // Two of no known length are told apart only by their rows, which stay put.
+        key={`${limit.minutes} ${limit.model} ${row}`}
         label={limitName(limit)}
         value={limit.usedPercent}
         valueText={[`${limit.usedPercent}% used`, when && `Resets ${when}`]

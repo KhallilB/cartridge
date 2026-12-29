@@ -229,6 +229,38 @@ describe("this chat in the picker", () => {
   });
 });
 
+describe("after a message", () => {
+  it("puts what the reply says over the plan read", async () => {
+    const reads = held();
+    const none = { limits: [], tokens: null };
+    const named = { limits: [used(FIVE_HOUR, 85)], tokens: null };
+    show({ planUsage: reads.planUsage, send: replies(named, none) });
+    await open();
+    await reads.answer(limits(FIVE_HOUR, WEEKLY));
+    await close();
+    await say();
+    await say();
+    expect(reads.planUsage).toHaveBeenCalledTimes(1);
+    await open();
+    expect(bars()).toEqual([
+      ["5-hour limit", "85% used · Resets at 3:40 PM"],
+      ["Weekly limit", "18% used · Resets Friday"],
+    ]);
+  });
+
+  it.each<[string, string, CliKind | null, number]>([
+    ["failed", "INTERNAL", "codex", 1],
+    ["was stopped", "TURN_CANCELLED", "codex", 1],
+    ["failed with an API key", "INTERNAL", null, 0],
+  ])("reads the plan again when one %s", async (_, code, cli, times) => {
+    const reads = held();
+    const send = async () => Promise.reject({ code, message: "made up" });
+    show({ planUsage: reads.planUsage, agentStatus: saved(cli), send });
+    await say();
+    expect(reads.planUsage.mock.calls).toEqual(times ? [["codex"]] : []);
+  });
+});
+
 describe("the plan in the picker", () => {
   it("reads it for the agent in use as the picker opens", async () => {
     const reads = held();

@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { CliAgentAccess } from "../ipc/client";
 import type { ChatUsage, CliKind, PlanUsage, StudioEvent } from "../ipc/types";
-import { type Plan, afterRead, endsChat } from "./usage";
+import { type Plan, afterRead, afterReply, endsChat } from "./usage";
 
 const NOT_AVAILABLE: PlanUsage = { status: "not_available" };
 
@@ -30,9 +30,10 @@ export function useUsage(
   useLayoutEffect(() => {
     if (ended !== undefined) setTokens(null);
   }, [ended]);
-  /** Takes what came with a reply. */
-  const heard = useCallback((told: ChatUsage) => {
+  /** Takes what came with a reply from this agent. */
+  const heard = useCallback((kind: CliKind | null, told: ChatUsage) => {
     if (told.tokens) setTokens(told.tokens);
+    if (kind) setPlans((prev) => ({ ...prev, [kind]: afterReply(prev[kind], told.limits) }));
   }, []);
   return { plan: used ? plans[used] : undefined, tokens, read, heard };
 }

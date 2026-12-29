@@ -357,6 +357,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     let isChecked = !picked?.attachment;
     const onSent = props.onSending?.(isChecked ? [] : changed);
     let failed = true;
+    let isAsked = false;
     setError(null);
     forgetHeard();
     setPointWarnings([]);
@@ -413,10 +414,13 @@ export function AgentChatPane(props: AgentChatPaneProps) {
         }
       }
       const prompt = withContext(text, attachments);
+      isAsked = true;
       const reply = await agent.sendMessage({ project_id: projectId, prompt });
       failed = false;
-      if (reply.usage) usage.heard(reply.usage);
+      if (reply.usage) usage.heard(used, reply.usage);
     } catch (err) {
+      // A reply that failed or was stopped has still used some of the plan, and brings no numbers.
+      if (isAsked && used) usage.read(used);
       const { code, message } = parseErrorPayload(err);
       // It comes back to be sent again once signed in.
       const signedOut = code === "AGENT_SIGNED_OUT" ? agentStatus?.cli : null;

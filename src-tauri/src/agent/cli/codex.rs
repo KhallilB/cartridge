@@ -163,8 +163,8 @@ async fn limits(codex: Command<'_>, ours: Option<&str>) -> Result<Vec<String>, A
     let off = features_off(&features).ok_or(NOT_LIMITED)?;
     let list = [words("mcp list --json"), off.clone()].concat();
     let servers: Vec<Value> = read(&read_list(list).await?).map_err(|_| NOT_LIMITED)?;
-    // Codex would add settings of theirs to ours, such as a folder.
-    if ours.is_some() && servers.iter().any(|s| s["name"] == SERVER_NAME) {
+    // Codex would add settings of theirs to ours, such as a folder. The check refuses it too.
+    if servers.iter().any(|s| s["name"] == SERVER_NAME) {
         let taken = format!("Rename the server {SERVER_NAME} in your Codex settings first.");
         return Err(stopped(&taken));
     }

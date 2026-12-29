@@ -253,11 +253,7 @@ async fn lists_models_without_a_message() {
             ),
             answers(3, "config/read", json!({ "config": settings })),
         ];
-        // A server with our name matters only to a chat.
-        let theirs = json!([{ "name": SERVER_NAME }]).to_string();
-        let codex = Codex::new(steps.concat())
-            .on("debug", prints(bundled))
-            .on("mcp", prints(&theirs));
+        let codex = Codex::new(steps.concat()).on("debug", prints(bundled));
         let models = models_with(&|args| codex.launch(args)).await;
         models
             .expect("models")
@@ -416,6 +412,20 @@ async fn turns_off_every_server_in_the_persons_settings() {
     let codex = Codex::new(Vec::new()).on("mcp", prints("not a list"));
     assert_eq!(codex.start().await.err(), Some(NOT_LIMITED));
     assert_eq!(codex.server_args(), None);
+}
+
+/// A chat would refuse to start, so the row must not say Ready first.
+#[tokio::test]
+async fn is_not_ready_while_the_person_has_a_server_with_our_name() {
+    let theirs = json!([{ "name": SERVER_NAME }]).to_string();
+    let codex = Codex::new(Vec::new())
+        .on("login", json!([{ "exit": 0 }]))
+        .on("mcp", prints(&theirs));
+
+    let state = check_with(&|args| codex.launch(args)).await;
+
+    let reason = format!("Rename the server {SERVER_NAME} in your Codex settings first.");
+    assert_eq!(state, AgentState::Unusable { reason });
 }
 
 #[tokio::test]

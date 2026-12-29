@@ -102,8 +102,6 @@ pub(super) async fn start_with(
     options: StartOptions,
 ) -> Result<Chat, AgentError> {
     let mut server = Server::start(codex, Some(&our_server(&options))).await?;
-    let skills = server.ask("skills/list", json!({})).await?;
-    let skills = skills_off(&skills).ok_or(NOT_LIMITED)?;
     let limits = json!({
         "approvalPolicy": "never",
         // The person's own settings may let another model approve things.
@@ -111,7 +109,6 @@ pub(super) async fn start_with(
         "ephemeral": true,
         // Without a place to work in, Codex can't start a program or look at a file.
         "environments": [],
-        "config": { "skills.config": skills },
         "sandbox": "read-only",
         "model": options.model,
     });
@@ -135,6 +132,7 @@ pub(super) async fn start_with(
         && settings["web_search"] == "disabled"
         && settings["agents"]["enabled"] == false
         && settings["notify"] == json!([])
+        && settings["skills"]["include_instructions"] == false
         && !features.is_empty()
         && !features.iter().any(offers_tools)
         && servers.iter().all(|s| is_ours(s) || is_off(s));
@@ -145,17 +143,6 @@ pub(super) async fn start_with(
         return Err(stopped("Codex could not reach Cartridge's tools."));
     }
     Ok(Chat { server, thread })
-}
-
-/// Turns off each skill the person has. `None` if any of them can't be read.
-fn skills_off(answer: &Value) -> Option<Vec<Value>> {
-    let mut off = Vec::new();
-    for folder in answer["data"].as_array()? {
-        for skill in folder["skills"].as_array()? {
-            off.push(json!({ "path": skill["path"].as_str()?, "enabled": false }));
-        }
-    }
-    Some(off)
 }
 
 /// Codex ignores some requests to turn a feature off, without saying so.
@@ -176,16 +163,14 @@ async fn limits(codex: Command<'_>, ours: Option<&str>) -> Result<Vec<String>, A
     let off = features_off(&features).ok_or(NOT_LIMITED)?;
     let list = [words("mcp list --json"), off.clone()].concat();
     let servers: Vec<Value> = read(&read_list(list).await?).map_err(|_| NOT_LIMITED)?;
-    // Codex can't replace a web server with a program.
-    let is_taken = |s: &Value| s["name"] == SERVER_NAME && s["transport"]["type"] != "stdio";
-    if ours.is_some() && servers.iter().any(is_taken) {
+    // Codex would add settings of theirs to ours, such as a folder.
+    if ours.is_some() && servers.iter().any(|s| s["name"] == SERVER_NAME) {
         let taken = format!("Rename the server {SERVER_NAME} in your Codex settings first.");
         return Err(stopped(&taken));
     }
-    let theirs = servers.iter().map(|server| &server["name"]);
-    let theirs = theirs.filter(|name| ours.is_none() || *name != SERVER_NAME);
     // A key with a dot or a quote works only inside a table. JSON text is also TOML text.
-    let servers = theirs.map(|name| format!("{name}={{enabled=false}}"));
+    let off_too = |server: &Value| format!("{}={{enabled=false}}", server["name"]);
+    let servers = servers.iter().map(off_too);
     let servers: Vec<_> = servers.chain(ours.map(str::to_owned)).collect();
     let settings = [
         format!("mcp_servers={{{}}}", servers.join(",")),
@@ -193,6 +178,8 @@ async fn limits(codex: Command<'_>, ours: Option<&str>) -> Result<Vec<String>, A
         // Other agents could go on after Stop, and `notify` starts a program of the person's.
         "agents.enabled=false".into(),
         "notify=[]".into(),
+        // Hides the person's skills. Listing them instead would start a program of theirs.
+        "skills.include_instructions=false".into(),
     ];
     let settings = settings.into_iter().flat_map(|value| ["-c".into(), value]);
     Ok(settings.chain(off).collect())

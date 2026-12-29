@@ -96,7 +96,7 @@ async fn models(program: &Path) -> Result<Vec<AgentModel>, AgentError>;
 async fn start(options: StartOptions) -> Result<CliChat, AgentError>;
 impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken, on_text: impl FnMut(&str)) -> Result<String, AgentError>; }
 ```
-`AgentError` gains `SignedOut` (`AGENT_SIGNED_OUT`), `NotLimited(String)` (`AGENT_NOT_LIMITED`) and `Stopped(String)` (`AGENT_STOPPED`).
+`AgentError` gains `SignedOut` (`AGENT_SIGNED_OUT`), `NotLimited(CliKind)` (`AGENT_NOT_LIMITED`) and `Stopped(String)` (`AGENT_STOPPED`).
 
 - [ ] **Step 1:** Build `scripted-agent`: reads a JSON script path from `SCRIPTED_AGENT`, and for each step waits for a matching input line, prints lines, sleeps, exits or starts a child.
 - [ ] **Step 2:** Write process tests: `reads_a_long_line_and_a_split_character_whole`, `ending_a_chat_ends_its_children`, `runs_in_an_empty_private_folder`, `puts_the_programs_own_folder_on_path`, `an_exit_mid_reply_is_agent_stopped`.
@@ -104,7 +104,7 @@ impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken
 - [ ] **Step 4:** Run `light cargo test -p cartridge --lib agent::`; the new tests fail.
 - [ ] **Step 5:** Implement `process.rs`. Ending closes stdin, waits 2 s, then ends everything it started: every process in the program's session on macOS and Linux (`setsid`, then `getsid` and `kill`, repeated until none is left), a job object on Windows (`windows-sys`). A child that starts its own session on macOS or Linux escapes. Both crates are already in `Cargo.lock`. Each `unsafe` call states why it is sound.
 - [ ] **Step 6:** Implement `SavedAgent` and the branch in `AgentHost::send_message`. The CLI branch keeps `Conversation`'s ticket, begin, finish and cancel, sends the same events, and holds the `CliChat` beside its `ChatKey`. New chat, a changed choice, project close and exit drop both. The server ties a call to the message in which it arrives, so it can't catch a program that holds a call from a stopped message and sends it during the next one: the adapter must confirm the stopped reply has ended before the next `answer`.
-- [ ] **Step 7:** Tests pass. Commit. Split the PR at Step 6 if it passes 400 lines.
+- [ ] **Step 7:** Tests pass. Commit. Three PRs: Steps 1, 2 and 5; Step 3 with the types and adapters that refuse; then Step 6. A command that ends by itself, such as `codex login status`, uses `process::run`.
 
 ### Task 4: Claude Code (CRT-140)
 

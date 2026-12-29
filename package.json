@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "build:helper": "node -e \"require('child_process').execSync('cargo build -p mcp-stdio-shim' + (process.env.TAURI_ENV_DEBUG ? '' : ' --release'), { stdio: 'inherit' })\"",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",

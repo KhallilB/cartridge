@@ -3,7 +3,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::config::{AgentConfig, AgentError, AgentStatus};
+use crate::agent::config::{AgentError, SavedAgent};
 use crate::agent::providers::ChatMessage;
 
 const MAX_TURNS: usize = 20;
@@ -26,7 +26,7 @@ struct State {
 
 struct Chat {
     project_id: String,
-    config: AgentConfig,
+    agent: SavedAgent,
     turns: VecDeque<Vec<ChatMessage>>,
 }
 
@@ -58,13 +58,13 @@ fn shorten(content: &mut String) {
 impl Conversation {
     /// Cancels any running turn, starts `turn`, and returns the messages it should replay.
     /// Fails if Stop or a clear came after `ticket`; a chat for another project or other
-    /// provider settings is dropped first.
+    /// agent settings is dropped first.
     pub fn begin(
         &self,
         ticket: Ticket,
         turn: u64,
         project_id: &str,
-        config: &AgentConfig,
+        agent: &SavedAgent,
     ) -> Result<(ActiveTurn<'_>, Vec<ChatMessage>), AgentError> {
         let mut state = self.lock();
         if state.generation != ticket.0 {
@@ -76,10 +76,10 @@ impl Conversation {
         }
         state
             .chat
-            .take_if(|c| c.project_id != project_id || c.config != *config);
+            .take_if(|c| c.project_id != project_id || c.agent != *agent);
         let chat = state.chat.get_or_insert_with(|| Chat {
             project_id: project_id.into(),
-            config: config.clone(),
+            agent: agent.clone(),
             turns: VecDeque::new(),
         });
         let history = chat.turns.iter().flatten().cloned().collect();
@@ -112,13 +112,9 @@ impl Conversation {
         self.clear_if(|c| c.project_id == project_id).is_some()
     }
 
-    /// Forgets a chat held with other provider settings, and returns its project.
-    pub fn clear_unless_using(&self, status: &AgentStatus) -> Option<String> {
-        self.clear_if(|c| {
-            status.provider != Some(c.config.provider)
-                || status.model.as_ref() != Some(&c.config.model)
-                || status.base_url != c.config.base_url
-        })
+    /// Forgets a chat held with another agent or other settings, and returns its project.
+    pub fn clear_unless_using(&self, agent: &SavedAgent) -> Option<String> {
+        self.clear_if(|c| c.agent != *agent)
     }
 
     fn clear_if(&self, stale: impl Fn(&Chat) -> bool) -> Option<String> {

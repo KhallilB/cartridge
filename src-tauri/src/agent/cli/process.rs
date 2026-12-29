@@ -2,13 +2,13 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 use std::{env, io, iter, thread};
 
 use serde_json::Value;
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, sleep_until, timeout, Instant};
@@ -112,8 +112,7 @@ impl AgentProcess {
             self.output.consume(used);
             self.give_up = None;
             if end.is_some() {
-                let line = String::from_utf8(std::mem::take(&mut self.line))
-                    .map_err(|_| AgentError::Stopped("The agent sent unreadable text".into()))?;
+                let line = readable(std::mem::take(&mut self.line))?;
                 return Ok(line.trim_end_matches(['\r', '\n']).to_owned());
             }
         }
@@ -132,6 +131,41 @@ impl AgentProcess {
         };
         let _ = timeout(GRACE, finished).await;
     }
+}
+
+/// What a single command printed. It may name an account, so don't log it.
+pub struct Answer {
+    pub success: bool,
+    pub text: String,
+}
+
+/// Runs a command that ends by itself, such as `codex login status`, with its input closed.
+pub async fn run(launch: Launch, limit: Duration) -> Result<Answer, AgentError> {
+    let mut agent = AgentProcess::start(launch).await?;
+    agent.input = None;
+    let mut text = Vec::new();
+    let mut output = agent.output.take(MAX_LINE as u64);
+    let ended = async {
+        // A child left behind would hold the output open.
+        while !agent.tree.has_exited() || agent.tree.kill() || agent.tree.kill() {
+            sleep(POLL).await;
+        }
+    };
+    let finished = async { tokio::join!(output.read_to_end(&mut text), ended).0 };
+    let read = timeout(limit, finished).await;
+    let status = agent.tree.finish();
+    if !matches!(read, Ok(Ok(length)) if length < MAX_LINE) {
+        return Err(stopped());
+    }
+    Ok(Answer {
+        success: status.is_some_and(|status| status.success()),
+        text: readable(text)?,
+    })
+}
+
+fn readable(text: Vec<u8>) -> Result<String, AgentError> {
+    String::from_utf8(text)
+        .map_err(|_| AgentError::Stopped("The agent sent unreadable text".into()))
 }
 
 fn stopped() -> AgentError {
@@ -190,6 +224,13 @@ struct Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+impl Tree {
+    /// Ends everything and removes the folder. Returns how the program ended, if it did in time.
+    fn finish(&mut self) -> Option<ExitStatus> {
         let deadline = Instant::now() + GRACE;
         let wait_until = |done: &mut dyn FnMut() -> bool| {
             while !done() && Instant::now() < deadline {
@@ -203,6 +244,7 @@ impl Drop for Tree {
         // Windows keeps a folder until the last program running in it is gone.
         let folder = self.folder.path();
         wait_until(&mut || std::fs::remove_dir_all(folder).is_ok() || !folder.exists());
+        self.child.try_wait().ok().flatten()
     }
 }
 

@@ -8,27 +8,28 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 use tokio::time::{sleep, timeout};
 
-use super::process::{AgentProcess, Launch};
+use super::process::{run, AgentProcess, Launch};
 use crate::agent::config::AgentError;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 /// Longer than `DEADLINE`, so a program that sleeps this long didn't end by itself.
 const LONG_MS: u32 = 120_000;
 
-struct Script(TempDir);
+/// Also for the tests of each agent's own file.
+pub(super) struct Script(TempDir);
 
 impl Script {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(tempfile::tempdir().expect("folder"))
     }
 
-    fn save(&self, name: &str, steps: &Value) -> PathBuf {
+    pub(super) fn save(&self, name: &str, steps: &Value) -> PathBuf {
         let path = self.0.path().join(name);
         std::fs::write(&path, steps.to_string()).expect("script");
         path
     }
 
-    fn launch(&self, steps: &Value) -> Launch {
+    pub(super) fn launch(&self, steps: &Value) -> Launch {
         let script = self.save("agent.json", steps);
         Launch {
             program: scripted_agent::PROGRAM.into(),
@@ -40,7 +41,7 @@ impl Script {
         }
     }
 
-    async fn start(&self, steps: Value) -> AgentProcess {
+    pub(super) async fn start(&self, steps: Value) -> AgentProcess {
         let started = AgentProcess::start(self.launch(&steps)).await;
         started.unwrap_or_else(|e| panic!("did not start: {e}"))
     }
@@ -362,4 +363,56 @@ async fn starts_only_a_full_path_to_a_real_program() {
         let error = AgentProcess::start(launch).await.err().expect("refused");
         assert_eq!(error.code(), "INVALID_PARAMS");
     }
+}
+
+#[tokio::test]
+async fn a_single_command_returns_what_it_printed_and_whether_it_worked() {
+    let script = Script::new();
+    for (code, success) in [(0, true), (3, false)] {
+        let steps = json!(["closed", { "write": ["signed in\nas someone"] }, { "exit": code }]);
+
+        let answer = run(script.launch(&steps), DEADLINE).await.expect("answer");
+
+        assert_eq!(answer.text, "signed in\nas someone");
+        assert_eq!(answer.success, success);
+    }
+}
+
+#[tokio::test]
+async fn a_single_command_answers_even_if_it_leaves_a_child_behind() {
+    let lifeline = Lifeline::new().await;
+    let script = Script::new();
+    // The child holds the command's output open.
+    let child = script.save("child.json", &lifeline.stubborn());
+    let steps = json!([{ "child": child }, { "print": ["signed in"] }, { "exit": 0 }]);
+
+    let answer = run(script.launch(&steps), DEADLINE).await;
+
+    let answer = answer.unwrap_or_else(|e| panic!("no answer: {e}"));
+    assert_eq!(answer.text, "signed in\n");
+    assert!(answer.success);
+}
+
+#[tokio::test]
+async fn a_single_command_that_prints_too_much_is_an_error() {
+    let script = Script::new();
+    let endless = json!({ "stream": "stdout", "bytes": 16 << 20 });
+
+    let answer = run(script.launch(&json!([{ "flood": endless }])), DEADLINE).await;
+
+    assert_eq!(answer.err().expect("too much").code(), "AGENT_STOPPED");
+}
+
+#[tokio::test]
+async fn a_single_command_that_never_finishes_is_ended() {
+    let lifeline = Lifeline::new().await;
+    let script = Script::new();
+    let launch = script.launch(&lifeline.stubborn());
+    let running = tokio::spawn(run(launch, Duration::from_secs(3)));
+    let program = lifeline.connected().await;
+
+    let error = running.await.expect("join").err().expect("no answer");
+
+    assert_eq!(error.code(), "AGENT_STOPPED");
+    assert_ends(program).await;
 }

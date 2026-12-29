@@ -1,4 +1,151 @@
+pub mod claude;
+pub mod codex;
 pub mod process;
 
 #[cfg(test)]
 mod process_tests;
+#[cfg(test)]
+mod tests;
+
+use std::env::consts::EXE_SUFFIX;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use crate::agent::config::AgentError;
+use crate::mcp::outside_agents::AgentPlaces;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliKind {
+    ClaudeCode,
+    Codex,
+    Agy,
+}
+
+impl CliKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+            Self::Agy => "agy",
+        }
+    }
+
+    pub fn program(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::Codex => "codex",
+            Self::Agy => "agy",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Billing {
+    SignIn,
+    ApiKey,
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Ready {
+        billing: Billing,
+        sign_in_ends: Option<String>,
+    },
+    SignedOut,
+    NotFound,
+    Unusable {
+        reason: String,
+    },
+    HelperMissing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentModel {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+pub struct StartOptions {
+    pub program: PathBuf,
+    /// `mcp-stdio-shim`, to be started with `--manifest` and the next path.
+    pub helper: PathBuf,
+    /// Holds the chat's key. Pass its path on, never what is in it.
+    pub manifest: PathBuf,
+    pub model: Option<String>,
+}
+
+/// One running agent program and its conversation.
+pub enum CliChat {
+    ClaudeCode(claude::Chat),
+    Codex(codex::Chat),
+}
+
+pub async fn start(cli: CliKind, options: StartOptions) -> Result<CliChat, AgentError> {
+    match cli {
+        CliKind::ClaudeCode => claude::start(options).await.map(CliChat::ClaudeCode),
+        CliKind::Codex => codex::start(options).await.map(CliChat::Codex),
+        CliKind::Agy => Err(AgentError::NotLimited(cli)),
+    }
+}
+
+impl CliChat {
+    /// Streams the reply and returns all of it. `Cancelled` promises that the stopped reply has
+    /// ended, so the chat can go on. After any other error the caller ends the program.
+    pub async fn send(
+        &mut self,
+        prompt: &str,
+        cancel: &CancellationToken,
+        on_text: impl FnMut(&str) + Send,
+    ) -> Result<String, AgentError> {
+        match self {
+            Self::ClaudeCode(chat) => chat.send(prompt, cancel, on_text).await,
+            Self::Codex(chat) => chat.send(prompt, cancel, on_text).await,
+        }
+    }
+}
+
+/// What the person would see for this agent. Sends nothing to a model.
+pub async fn check(cli: CliKind, helper: &Path) -> AgentState {
+    let places = AgentPlaces::on_this_computer().map_err(|_| AgentState::NotFound);
+    match (cli, places.and_then(|places| find(&places, cli, helper))) {
+        (_, Err(state)) => state,
+        (CliKind::ClaudeCode, Ok(program)) => claude::check(&program).await,
+        (CliKind::Codex, Ok(program)) => codex::check(&program).await,
+        (CliKind::Agy, Ok(_)) => not_yet(),
+    }
+}
+
+pub async fn models(cli: CliKind, program: &Path) -> Result<Vec<AgentModel>, AgentError> {
+    match cli {
+        CliKind::ClaudeCode => claude::models(program).await,
+        CliKind::Codex => codex::models(program).await,
+        CliKind::Agy => Err(AgentError::NotLimited(cli)),
+    }
+}
+
+fn not_yet() -> AgentState {
+    AgentState::Unusable {
+        reason: "Cartridge can't chat with this agent yet.".into(),
+    }
+}
+
+/// The program to start, or why this agent can't be used.
+fn find(places: &AgentPlaces, cli: CliKind, helper: &Path) -> Result<PathBuf, AgentState> {
+    let name = cli.program();
+    match places.find_program(&format!("{name}{EXE_SUFFIX}")) {
+        Some(_) if !helper.is_file() => Err(AgentState::HelperMissing),
+        Some(program) => Ok(program),
+        // On Windows this is a `.cmd`, which only a shell can start.
+        None if places.find_program(name).is_some() => Err(AgentState::Unusable {
+            reason: "Cartridge can only start its .exe version.".into(),
+        }),
+        None => Err(AgentState::NotFound),
+    }
+}

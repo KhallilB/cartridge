@@ -6,8 +6,10 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::agent::cli::CliKind;
 use crate::agent::config::{
-    AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, SecretString,
+    AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, SavedAgent,
+    SecretString,
 };
 use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::providers::{self, ChatMessage};
@@ -115,10 +117,22 @@ impl AgentHost {
 
     pub fn configure(&self, input: AgentConfigureInput) -> Result<AgentStatus, AgentError> {
         let status = self.config.configure(input)?;
-        if let Some(project_id) = self.conversation.clear_unless_using(&status) {
+        self.drop_other_chat()?;
+        Ok(status)
+    }
+
+    /// Saves an agent program as the chat's agent. `None` keeps the program's own default model.
+    pub fn choose_cli(&self, cli: CliKind, model: Option<String>) -> Result<(), AgentError> {
+        self.config.save(&SavedAgent::Cli { cli, model })?;
+        self.drop_other_chat()
+    }
+
+    fn drop_other_chat(&self) -> Result<(), AgentError> {
+        let saved = self.config.saved()?.ok_or(AgentError::NotConfigured)?;
+        if let Some(project_id) = self.conversation.clear_unless_using(&saved) {
             self.emit(&project_id, StudioEventKind::AgentChatCleared, json!({}));
         }
-        Ok(status)
+        Ok(())
     }
 
     pub fn status(&self) -> Result<AgentStatus, AgentError> {
@@ -154,12 +168,12 @@ impl AgentHost {
             ));
         }
         let ticket = self.conversation.ticket();
-        let (cfg, secret) = self.config.load_active()?;
+        let (agent, secret) = self.config.load_active()?;
         let turn_num = TURN_SEQ.fetch_add(1, Ordering::Relaxed);
         let turn_id = format!("turn-{turn_num}");
         let (mut turn, mut messages) =
             self.conversation
-                .begin(ticket, turn_num, &project_id, &cfg)?;
+                .begin(ticket, turn_num, &project_id, &agent)?;
         self.emit(
             &project_id,
             StudioEventKind::AgentPrompt,
@@ -168,20 +182,25 @@ impl AgentHost {
         messages.push(ChatMessage::User(format!(
             "Active Cartridge project_id: {project_id}\n\n{prompt}"
         )));
-        let res = self
-            .run_loop(
-                &project_id,
-                &turn_id,
-                &mut messages,
-                &cfg,
-                secret.as_ref(),
-                &mut turn,
-            )
-            .await
-            .and_then(|reply| {
-                let new = messages.split_off(turn.replayed_len());
-                turn.finish(new).map(|()| reply)
-            });
+        let res = match &agent {
+            SavedAgent::Api(cfg) => {
+                self.run_loop(
+                    &project_id,
+                    &turn_id,
+                    &mut messages,
+                    cfg,
+                    secret.as_ref(),
+                    &mut turn,
+                )
+                .await
+            }
+            // No agent program can be limited yet, so none is started.
+            SavedAgent::Cli { cli, .. } => Err(AgentError::NotLimited(*cli)),
+        };
+        let res = res.and_then(|reply| {
+            let new = messages.split_off(turn.replayed_len());
+            turn.finish(new).map(|()| reply)
+        });
         match &res {
             Ok(reply) => self.emit(
                 &project_id,

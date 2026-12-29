@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use serde_json::{json, Value};
+
+use crate::agent::cli::CliKind;
 use crate::agent::config::{
-    redact_secrets, AgentConfigStore, AgentConfigureInput, AgentError, ProviderKind, SecretStore,
+    redact_secrets, AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus,
+    ProviderKind, SavedAgent, SecretStore,
 };
 use crate::runtime::events::StudioEventKind;
 
@@ -82,7 +86,7 @@ fn configure_persists_secret_only_in_keychain_and_never_in_disk_status_or_debug(
     assert!(!on_disk.contains(secret));
 
     let (cfg, loaded_secret) = store.load_active().expect("load active");
-    assert_eq!(cfg.provider, ProviderKind::Anthropic);
+    assert!(matches!(cfg, SavedAgent::Api(cfg) if cfg.provider == ProviderKind::Anthropic));
     let loaded_secret = loaded_secret.expect("secret present");
     assert_eq!(loaded_secret.expose(), secret);
     assert!(!format!("{loaded_secret:?}").contains(secret));
@@ -104,6 +108,71 @@ fn configure_persists_secret_only_in_keychain_and_never_in_disk_status_or_debug(
         "Bearer [REDACTED] failed"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn todays_settings_file_still_loads() {
+    let dir = tempfile::tempdir().expect("folder");
+    let store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    let file = r#"{
+  "provider": "open_ai_compatible",
+  "model": "made-up-model",
+  "base_url": "http://127.0.0.1:11434/v1"
+}"#;
+    std::fs::write(store.config_path(), file).expect("write");
+
+    let saved = store.saved().expect("load").expect("a saved choice");
+
+    let expected = AgentConfig {
+        provider: ProviderKind::OpenAiCompatible,
+        model: "made-up-model".into(),
+        base_url: Some("http://127.0.0.1:11434/v1".into()),
+    };
+    assert_eq!(saved, SavedAgent::Api(expected));
+    // An older Cartridge must be able to read what this one writes.
+    store.save(&saved).expect("save");
+    let written = std::fs::read_to_string(store.config_path()).expect("read");
+    assert_eq!(written, file);
+}
+
+#[test]
+fn a_cli_choice_survives_a_restart_and_holds_no_secret() {
+    let dir = tempfile::tempdir().expect("folder");
+    let secrets = Arc::new(MemorySecretStore::new());
+    let store = AgentConfigStore::new(&dir, secrets.clone());
+    store
+        .configure(AgentConfigureInput {
+            provider: ProviderKind::Anthropic,
+            model: "made-up-model".into(),
+            base_url: None,
+            api_key: Some("made-up-key".into()),
+        })
+        .expect("configure");
+    for (model, file) in [
+        (
+            Some("opus"),
+            json!({ "cli": "claude_code", "model": "opus" }),
+        ),
+        (None, json!({ "cli": "claude_code" })),
+    ] {
+        let choice = SavedAgent::Cli {
+            cli: CliKind::ClaudeCode,
+            model: model.map(str::to_owned),
+        };
+        store.save(&choice).expect("save");
+
+        let restarted = AgentConfigStore::new(&dir, secrets.clone());
+        // No key goes along, so nothing can pass one on to the program.
+        assert_eq!(restarted.load_active(), Ok((choice, None)));
+        // Today's screens know only API setups. The key stays, for switching back.
+        assert_eq!(restarted.status(), Ok(AgentStatus::default()));
+        let account = ProviderKind::Anthropic.keychain_account(None);
+        let key = secrets.get_secret(&account).expect("keychain");
+        assert_eq!(key.as_deref(), Some("made-up-key"));
+        let written = std::fs::read(store.config_path()).expect("read");
+        let written: Value = serde_json::from_slice(&written).expect("JSON");
+        assert_eq!(written, file);
+    }
 }
 
 #[test]

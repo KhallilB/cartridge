@@ -137,6 +137,8 @@ describe("AgentPicker", () => {
     expect(row("Codex").getByText(reason)).toBeTruthy();
     expect(row("Codex").queryByRole("combobox")).toBeNull();
     expect(row("Codex").getByRole("button", { name: "Check Codex again" })).toBeTruthy();
+    // The program found may be the wrong one, such as an old copy.
+    expect(row("Codex").getByRole("button", { name: "Choose the Codex program…" })).toBeTruthy();
   });
 
   it("says how to build the helper only when it is missing", async () => {

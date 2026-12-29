@@ -31,7 +31,6 @@ const CHOICES = [
 ] as const;
 
 type Choice = (typeof CHOICES)[number];
-/** The last answer about an agent. */
 type Look = CliAgent | { readonly failed: string };
 
 /** What one row holds. No look yet means the first check is still out. */
@@ -269,7 +268,6 @@ function stateLine({ look, waiting }: Row): { words: string; tone?: StatusTone; 
   }
 }
 
-/** What a row offers about its state. */
 function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: AgentRowProps) {
   const { name, signIn, install } = choice;
   const { look, waiting } = row;
@@ -285,6 +283,17 @@ function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: 
       Check again
     </Button>
   );
+  const chooseProgram = (
+    <Button
+      variant="secondary"
+      size="sm"
+      loading={waiting === "pick"}
+      aria-label={`Choose the ${name} program…`}
+      onClick={onLocate}
+    >
+      Choose the program…
+    </Button>
+  );
   const signInHelp = (
     <>
       <CodeBlock title="Run this in a terminal" copyLabel={`Copy ${name} sign-in command`}>
@@ -293,10 +302,11 @@ function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: 
       {checkAgain}
     </>
   );
-  const why = (reason: ReactNode) => (
+  const why = (reason: ReactNode, more?: ReactNode) => (
     <>
       <p>{reason}</p>
       {checkAgain}
+      {more}
     </>
   );
   if ("failed" in look) return why(look.failed);
@@ -307,15 +317,7 @@ function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: 
     case "not_found":
       return (
         <>
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={waiting === "pick"}
-            aria-label={`Choose the ${name} program…`}
-            onClick={onLocate}
-          >
-            Choose the program…
-          </Button>
+          {chooseProgram}
           {/* The window can't open a browser page, so the address is there to copy. */}
           <CodeBlock
             language="text"
@@ -327,7 +329,7 @@ function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: 
         </>
       );
     case "unusable":
-      return why(state.reason);
+      return why(state.reason, chooseProgram);
     case "helper_missing":
       return null;
     case "ready":

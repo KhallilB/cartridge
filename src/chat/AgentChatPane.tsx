@@ -516,7 +516,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       case "error": {
         const said = row.message.replace(/\.?$/, ".");
         return (
-          <SlimAlert tone="danger" title="The agent couldn't finish.">
+          <SlimAlert tone="danger" isQuiet title="The agent couldn't finish.">
             {row.chatEnded && !/next message|new chat/i.test(said)
               ? `${said} ${STARTS_OVER}`
               : row.message}

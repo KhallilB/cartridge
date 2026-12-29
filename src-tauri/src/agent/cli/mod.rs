@@ -6,6 +6,8 @@ pub mod process;
 #[cfg(test)]
 mod chat_tests;
 #[cfg(test)]
+mod claude_tests;
+#[cfg(test)]
 mod process_tests;
 #[cfg(test)]
 mod tests;
@@ -114,7 +116,7 @@ pub async fn start(cli: CliKind, options: StartOptions) -> Result<CliChat, Agent
 }
 
 impl CliChat {
-    /// Streams the reply and returns all of it. `Cancelled` promises that the stopped reply has
+    /// Streams the reply and returns what follows tools. `Cancelled` promises the stopped reply has
     /// ended, so the chat can go on. After any other error the caller ends the program.
     pub async fn send(
         &mut self,

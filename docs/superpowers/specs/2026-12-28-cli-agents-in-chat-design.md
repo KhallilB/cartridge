@@ -111,7 +111,7 @@ flowchart LR
 ### Limiting an agent
 | Agent | Turned off | Checked before anything is trusted |
 |---|---|---|
-| Claude Code | The options in `crates/agent-eval/src/outside.rs`: no built-in tools, no settings files, only our MCP server | Its opening report lists only our server and tools. It arrives after the message is sent, so a mismatch ends the process at once |
+| Claude Code | No built-in tools, settings files, hooks, skills, plugins or browser; only our MCP server. No files attached by `@path`, and every `@` we send is kept apart from what follows. Messages from other sessions are held | Its opening report lists only our server and tools, and the server is connected. It arrives after the message is sent, so a mismatch ends the process at once. A reply to another session's message ends the chat |
 | Codex | Every feature that `codex features list` reports as on, except the `code_mode_` group; web search; every MCP server in the user's settings; read-only | Before the first message: the feature list could be read, and `mcpServerStatus/list` shows tools only from our server |
 | agy | Session rules that deny files, commands and web addresses, and allow only our MCP server | See below |
 

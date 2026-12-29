@@ -6,6 +6,28 @@ import type { AgentStatus, CliAgent, CliKind } from "../ipc/types";
 import { OWN_DEFAULT, modelChoices } from "./AgentPicker";
 import { BILLED, CLI_KINDS, CLI_NAMES, agentLabel } from "./agents";
 
+type Looks = Partial<Record<CliKind, CliAgent>>;
+
+/** A row for each model of each ready agent. */
+function choicesFrom(looks: Looks, status: AgentStatus | null) {
+  const used = status?.cli ?? null;
+  return CLI_KINDS.flatMap((kind) => {
+    const found = looks[kind];
+    if (found?.state.status !== "ready") return [];
+    const billed = BILLED[found.state.billing];
+    const { options, value } = modelChoices(
+      found.models,
+      kind === used ? (status?.model ?? null) : null,
+    );
+    return options.map((model) => {
+      const isListed = found.models.some(({ id }) => id === model.value);
+      const gone = !isListed && model.value !== OWN_DEFAULT && "no longer listed";
+      const words = [CLI_NAMES[kind], model.label, billed, gone].filter(Boolean).join(" · ");
+      return { kind, model, words, checked: kind === used && model.value === value };
+    });
+  });
+}
+
 export interface AgentMenuProps {
   readonly agents: CliAgentAccess;
   readonly status: AgentStatus | null;
@@ -21,7 +43,10 @@ export interface AgentMenuProps {
 /** The agent and model beside the message box, and a short way to change them. */
 export function AgentMenu(props: AgentMenuProps) {
   const { agents, status, onStatus, onSettings, onError, losesChat, busy } = props;
-  const [looks, setLooks] = useState<Partial<Record<CliKind, CliAgent>>>({});
+  const [looks, setLooks] = useState<Looks>({});
+  // Held while the menu is open, so no row moves under the pointer.
+  const [listed, setListed] = useState<Looks | null>(null);
+  if (!listed && CLI_KINDS.every((kind) => kind in looks)) setListed(looks);
   const note = useId();
   const look = useCallback(
     (kind: CliKind) =>
@@ -37,22 +62,7 @@ export function AgentMenu(props: AgentMenuProps) {
     if (used) look(used);
   }, [used, look]);
 
-  const choices = CLI_KINDS.flatMap((kind) => {
-    const found = looks[kind];
-    if (found?.state.status !== "ready") return [];
-    const billed = BILLED[found.state.billing];
-    const { options, value } = modelChoices(
-      found.models,
-      kind === used ? (status?.model ?? null) : null,
-    );
-    return options.map((model) => {
-      const isListed = found.models.some(({ id }) => id === model.value);
-      const gone = !isListed && model.value !== OWN_DEFAULT && "no longer listed";
-      const words = [CLI_NAMES[kind], model.label, billed, gone].filter(Boolean).join(" · ");
-      return { kind, model, words, checked: kind === used && model.value === value };
-    });
-  });
-  const current = choices.find(({ checked }) => checked);
+  const current = choicesFrom(looks, status).find(({ checked }) => checked);
   const shown =
     current && current.model.value !== OWN_DEFAULT
       ? `${CLI_NAMES[current.kind]} · ${current.model.label}`
@@ -67,7 +77,13 @@ export function AgentMenu(props: AgentMenuProps) {
   };
 
   return (
-    <Menu onOpenChange={(open) => open && CLI_KINDS.forEach(look)}>
+    <Menu
+      onOpenChange={(open) => {
+        if (!open) return;
+        setListed(null);
+        CLI_KINDS.forEach(look);
+      }}
+    >
       <Menu.Trigger
         render={
           <Button
@@ -92,10 +108,8 @@ export function AgentMenu(props: AgentMenuProps) {
             Switching starts a new chat.
           </p>
         )}
-        {CLI_KINDS.some((kind) => !(kind in looks)) && (
-          <Menu.Item disabled>Checking your agents…</Menu.Item>
-        )}
-        {choices.map(({ kind, model, words, checked }) => (
+        {!listed && <Menu.Item disabled>Checking your agents…</Menu.Item>}
+        {choicesFrom(listed ?? {}, status).map(({ kind, model, words, checked }) => (
           <Menu.Item
             key={`${kind} ${model.value}`}
             role="menuitemradio"

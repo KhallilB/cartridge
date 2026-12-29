@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CliAgentAccess } from "../ipc/client";
-import type { AgentStatus, CliKind, CliModel, CliState } from "../ipc/types";
+import type { AgentStatus, CliAgent, CliKind, CliModel, CliState } from "../ipc/types";
 import { AgentMenu, type AgentMenuProps } from "./AgentMenu";
 
 afterEach(cleanup);
@@ -143,5 +143,58 @@ describe("AgentMenu", () => {
     expect(other.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(other);
     expect(agents.choose).not.toHaveBeenCalled();
+  });
+
+  const signedOut = (kind: CliKind): CliAgent => ({
+    kind,
+    state: { status: "signed_out" },
+    models: [],
+  });
+  const ready = (kind: CliKind): CliAgent => ({ kind, state: READY, models: MODELS });
+  const checking = () => screen.queryByText("Checking your agents…");
+  const close = async () => {
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  };
+
+  it("lists the agents once, when all of them have answered", async () => {
+    const agents = makeAgents();
+    let answer = (_: CliAgent) => {};
+    agents.check.mockImplementation((kind) =>
+      kind === "codex"
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : Promise.resolve(ready(kind)),
+    );
+    show({ agents });
+    await open();
+    await act(async () => {});
+    expect(checking()).toBeTruthy();
+    expect(names()).toEqual([]);
+    expect(screen.getByRole("menuitem", { name: "Agent settings…" })).toBeTruthy();
+
+    await act(async () => answer(ready("codex")));
+    expect(names()).toHaveLength(4);
+    expect(checking()).toBeNull();
+  });
+
+  it("keeps the last list while open again, and shows news the next time", async () => {
+    const agents = makeAgents();
+    show({ agents });
+    await open();
+    await item("Codex · Made-up Small");
+    await close();
+
+    agents.check.mockImplementation(async (kind) => signedOut(kind));
+    await open();
+    expect(checking()).toBeNull();
+    await act(async () => {});
+    expect(names()).toHaveLength(4);
+    await close();
+
+    await open();
+    await act(async () => {});
+    expect(names()).toEqual([]);
   });
 });

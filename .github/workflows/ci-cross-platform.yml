@@ -28,7 +28,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # macOS runs only on main: GitHub often has no macOS runner free, which held up merges.
+        os: ${{ fromJSON(github.ref == 'refs/heads/main' && '["macos-latest", "windows-latest"]' || '["windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
         with:

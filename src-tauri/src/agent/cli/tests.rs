@@ -5,11 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use tokio::sync::Barrier;
 
 #[cfg(unix)]
 use super::process_tests::{assert_ends, Lifeline, Script};
-use super::{find, list, startable, AgentModel, AgentState, Billing, CliAgent, CliKind, CHOICES};
+use super::{find, look, startable, AgentModel, AgentState, Billing, CliAgent, CliKind};
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
 #[cfg(unix)]
@@ -133,48 +132,49 @@ fn model() -> AgentModel {
 }
 
 #[tokio::test]
-async fn both_agents_are_looked_at_at_the_same_time() {
-    // Neither check can finish until the other has started.
-    let both = Barrier::new(2);
-    let state = |_| async {
-        both.wait().await;
-        ready()
-    };
+async fn a_ready_agent_is_shown_with_its_models() {
+    let looked = look(
+        CliKind::Codex,
+        Duration::from_secs(5),
+        async { ready() },
+        async { Ok(vec![model()]) },
+    );
 
-    let listed = list(&CHOICES, Duration::from_secs(5), state, |_| async {
-        Ok(vec![model()])
-    });
-
-    let expected = CHOICES.map(|kind| CliAgent {
-        kind,
+    let expected = CliAgent {
+        kind: CliKind::Codex,
         state: ready(),
         models: vec![model()],
-    });
-    assert_eq!(listed.await, expected);
+    };
+    assert_eq!(looked.await, expected);
 }
 
 #[tokio::test]
-async fn an_agent_that_hangs_or_cant_list_models_hides_nothing() {
-    let state = |kind| async move {
-        if kind == CliKind::ClaudeCode {
-            std::future::pending::<()>().await;
-        }
-        ready()
-    };
-    let models = |_| async { Err(AgentError::Stopped("made up".into())) };
+async fn an_agent_that_hangs_says_so() {
+    let looked = look(
+        CliKind::ClaudeCode,
+        Duration::from_millis(100),
+        std::future::pending(),
+        async { Ok(vec![model()]) },
+    )
+    .await;
 
-    let listed = list(&CHOICES, Duration::from_millis(100), state, models).await;
+    let reason = "Claude Code took too long to answer.".into();
+    assert_eq!(looked.state, AgentState::Unusable { reason });
+    assert_eq!(looked.models, []);
+}
 
-    let slow = AgentState::Unusable {
-        reason: "Claude Code took too long to answer.".into(),
-    };
-    let expected = [(CliKind::ClaudeCode, slow), (CliKind::Codex, ready())];
-    let expected = expected.map(|(kind, state)| CliAgent {
-        kind,
-        state,
-        models: Vec::new(),
-    });
-    assert_eq!(listed, expected);
+#[tokio::test]
+async fn an_agent_that_cant_list_models_is_still_shown() {
+    let looked = look(
+        CliKind::Codex,
+        Duration::from_secs(5),
+        async { ready() },
+        async { Err(AgentError::Stopped("made up".into())) },
+    )
+    .await;
+
+    assert_eq!(looked.state, ready());
+    assert_eq!(looked.models, []);
 }
 
 /// A shell script in the folder, which may be picked as an agent.
@@ -299,7 +299,7 @@ fn each_agent_command_takes_exactly_its_known_arguments() {
     let known: [(&str, &[&str]); 10] = [
         ("agent_cancel_turn", &[]),
         ("agent_choose_cli", &["kind", "model"]),
-        ("agent_cli_list", &["kind"]),
+        ("agent_cli_check", &["kind"]),
         ("agent_configure", &["input"]),
         ("agent_find_local_models", &[]),
         ("agent_new_chat", &["project_id"]),
@@ -369,10 +369,10 @@ async fn only_a_ready_agent_is_asked_for_its_models() {
         },
     ];
     for state in not_ready {
-        let state = |_| std::future::ready(state.clone());
-        let models = |kind: CliKind| async move { panic!("asked {kind:?} for models") };
+        let models = async { panic!("asked for models") };
+        let state = std::future::ready(state);
 
-        list(&CHOICES, Duration::from_secs(5), state, models).await;
+        look(CliKind::Codex, Duration::from_secs(5), state, models).await;
     }
 }
 
@@ -406,7 +406,7 @@ fn stand_in_claude(folder: &tempfile::TempDir, name: &str) -> (PathBuf, PathBuf)
     (script(folder, name, &body), log)
 }
 
-/// What the list shows for that stand-in.
+/// What a look at that stand-in shows.
 #[cfg(unix)]
 fn ready_stand_in() -> CliAgent {
     CliAgent {
@@ -456,9 +456,9 @@ async fn the_chosen_program_serves_the_check_the_models_and_the_chat() {
         .expect("picked");
     let helper = put(&folder, "helper");
 
-    let listed = host.list_cli(Some(CliKind::ClaudeCode), &helper).await;
+    let looked = host.check_cli(CliKind::ClaudeCode, &helper).await;
 
-    assert_eq!(listed, Ok(vec![ready_stand_in()]));
+    assert_eq!(looked, Ok(ready_stand_in()));
     assert!(chat_starts_it(host, &folder, helper, &log).await);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -479,9 +479,9 @@ async fn a_damaged_list_of_programs_leaves_the_usual_search_working() {
     std::fs::write(dir.join("agent-programs.json"), "{ ").expect("damaged");
     let helper = put(&folder, "helper");
 
-    let listed = host.list_cli(Some(CliKind::ClaudeCode), &helper).await;
+    let looked = host.check_cli(CliKind::ClaudeCode, &helper).await;
 
-    assert_eq!(listed, Ok(vec![ready_stand_in()]));
+    assert_eq!(looked, Ok(ready_stand_in()));
     assert!(chat_starts_it(host, &folder, helper, &log).await);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -510,6 +510,41 @@ fn has_ended(program: tokio::net::TcpStream) -> bool {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_stuck_agent_holds_nothing_back_from_the_other() {
+    let (dir, host, ..) = setup_host("one-stuck").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let (steps, lifeline) = (Script::new(), Lifeline::new().await);
+    let agent = stuck_agent(&folder, &steps, &lifeline);
+    let places = AgentPlaces {
+        bin_dirs: vec![folder.path().into()],
+        claude_config: PathBuf::new(),
+        codex_config: PathBuf::new(),
+    };
+    let host = Arc::into_inner(host).expect("the only one");
+    let host = Arc::new(host.searching(places));
+    host.set_program(CliKind::Codex, &agent).expect("picked");
+    let helper = put(&folder, "helper");
+    let codex = {
+        let (host, helper) = (Arc::clone(&host), helper.clone());
+        tokio::spawn(async move { host.check_cli(CliKind::Codex, &helper).await })
+    };
+    let _running = lifeline.connected().await;
+
+    let claude = host.check_cli(CliKind::ClaudeCode, &helper);
+    let claude = tokio::time::timeout(Duration::from_secs(5), claude).await;
+
+    let claude = claude.expect("not held back").expect("looked");
+    assert_eq!(claude.state, AgentState::NotFound);
+    assert!(
+        !codex.is_finished(),
+        "codex answered, so nothing was tested"
+    );
+    host.shut_down().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_newer_look_ends_the_older_one_and_quitting_ends_them_all() {
     let (dir, host, ..) = setup_host("looks").await;
     let folder = tempfile::tempdir().expect("folder");
@@ -519,7 +554,7 @@ async fn a_newer_look_ends_the_older_one_and_quitting_ends_them_all() {
     let helper = put(&folder, "helper");
     let look = || {
         let (host, helper) = (Arc::clone(&host), helper.clone());
-        tokio::spawn(async move { host.list_cli(Some(CliKind::Codex), &helper).await })
+        tokio::spawn(async move { host.check_cli(CliKind::Codex, &helper).await })
     };
 
     let older = look();
@@ -532,12 +567,12 @@ async fn a_newer_look_ends_the_older_one_and_quitting_ends_them_all() {
     host.shut_down().await;
     assert!(has_ended(second), "quitting left a program running");
     assert_eq!(newer.await.expect("joined"), Err(AgentError::Cancelled));
-    let after = host.list_cli(Some(CliKind::Codex), &helper).await;
+    let after = host.check_cli(CliKind::Codex, &helper).await;
     assert_eq!(after, Err(AgentError::Cancelled));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The window refuses the whole list over one blank id or name, which would hide both agents.
+/// A blank id or name would make the window refuse everything about the agent.
 #[tokio::test]
 async fn a_model_with_a_blank_id_or_name_is_left_out() {
     let blank = |id: &str, name: &str| AgentModel {
@@ -545,22 +580,17 @@ async fn a_model_with_a_blank_id_or_name_is_left_out() {
         name: name.into(),
         is_default: false,
     };
-    let models = |_| async {
-        let listed = [blank("", "No id"), blank("no-name", " "), model()];
-        Ok(listed.into())
-    };
+    let listed = vec![blank("", "No id"), blank("no-name", " "), model()];
 
-    let listed = list(
-        &CHOICES,
+    let looked = look(
+        CliKind::Codex,
         Duration::from_secs(5),
-        |_| async { ready() },
-        models,
+        async { ready() },
+        async { Ok(listed) },
     )
     .await;
 
-    for agent in listed {
-        assert_eq!(agent.models, [model()]);
-    }
+    assert_eq!(looked.models, [model()]);
 }
 
 #[test]

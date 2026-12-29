@@ -1071,6 +1071,38 @@ async fn one_models_limit_is_never_the_whole_plans() {
     }
 }
 
+/// Reading the plan starts Codex too, so it is held to a chat's limits.
+#[tokio::test]
+async fn a_plan_is_read_with_everything_turned_off() {
+    let account = json!({ "account": { "type": "apiKey" } });
+    let steps = [
+        answers(1, "initialize", json!({})),
+        answers(2, "account/read", account),
+    ];
+    let theirs = json!([{ "name": "made-up" }]).to_string();
+    let codex = Codex::new(steps.concat()).on("mcp", prints(&theirs));
+
+    let read = plan_usage_with(&|args| codex.launch(args)).await;
+
+    assert_eq!(read, Ok(PlanUsage::NoPlanLimit));
+    let expected = [
+        "app-server",
+        "-c",
+        "mcp_servers={\"made-up\"={enabled=false}}",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "agents.enabled=false",
+        "-c",
+        "notify=[]",
+        "-c",
+        "skills.include_instructions=false",
+        "--disable=shell_tool",
+        "--disable=made_up_feature",
+    ];
+    assert_eq!(codex.server_args().expect("started"), expected);
+}
+
 fn told(limits: Value) -> Value {
     json!({ "method": "account/rateLimits/updated", "params": { "rateLimits": limits } })
 }

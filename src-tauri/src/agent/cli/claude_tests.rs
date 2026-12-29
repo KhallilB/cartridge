@@ -462,11 +462,18 @@ async fn every_start_carries_every_limit() {
         signed_in(Value::Null),
         json!({ "account": account, "models": [] }),
     ));
+    steps.extend([
+        json!({ "expect": "get_usage" }),
+        json!({ "print": [replies("usage", json!({ "rate_limits": {} }))] }),
+    ]);
     let program = script.launch(&json!(steps));
     within(check_with(&program.program, &program.env)).await;
     within(models_with(&program.program, &program.env))
         .await
         .expect("models");
+    within(plan_usage_with(&program.program, &program.env))
+        .await
+        .expect("the plan");
     let script = Script::new();
     let program = script.launch(&json!([
         record,
@@ -489,8 +496,8 @@ async fn every_start_carries_every_limit() {
         .lines()
         .map(|line| serde_json::from_str(line).expect("JSON"))
         .collect();
-    let [status, checked, listed, chatted] = &recorded[..] else {
-        panic!("four starts: {recorded:?}");
+    let [status, checked, listed, metered, chatted] = &recorded[..] else {
+        panic!("five starts: {recorded:?}");
     };
     assert_eq!(
         status["args"],
@@ -498,6 +505,7 @@ async fn every_start_carries_every_limit() {
     );
     assert_eq!(checked["args"], json!(LIMITS));
     assert_eq!(listed["args"], json!(LIMITS));
+    assert_eq!(metered["args"], json!(LIMITS));
     let mut args: Vec<String> = serde_json::from_value(chatted["args"].clone()).expect("args");
     assert_eq!(args.pop().as_deref(), Some("--model=made-up-model"));
     let server = args.pop().expect("the server");

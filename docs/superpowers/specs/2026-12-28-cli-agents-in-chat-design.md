@@ -153,7 +153,7 @@ The owner approved this on 2026-12-29: live numbers only, with nothing saved and
 - The numbers travel in the answer to the message, never in an event, because a project's events can be kept on disk. They are never logged.
 - Codex can also have limits that belong to one model. Those carry the model's name, or Codex's own name for the limit if it gives none, and are never shown as the whole plan's. During a chat, one that comes without a name is left out until its name is known.
 - A reply brings only the limits that arrived during that message, so an old number can't replace a newer read. How full the chat is stays known between messages.
-- With an API key or local model, the reply says how many tokens the chat holds if the provider counts them. OpenAI's own service and servers of its kind, such as Ollama, count only when asked, so Cartridge asks. If a server refuses the request because of that, Cartridge sends it once more without asking.
+- With an API key or local model, the reply says how many tokens the chat holds if the provider counts them. OpenAI's own service and servers of its kind, such as Ollama, count only when asked, so Cartridge asks. If OpenAI's own service refuses the request because of that, Cartridge sends it once more without asking. Other servers may not say why they refuse, so there Cartridge tries once more after any HTTP 400 or 422.
 - **Not tested:** Claude Code's real answers, because it was signed out on the Mac used. They were read from its own description of them.
 
 What people see, approved by the owner from a drawing on 2026-12-29:

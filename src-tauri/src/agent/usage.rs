@@ -73,6 +73,8 @@ pub struct Meter {
     /// The names heard during this message.
     heard: BTreeSet<String>,
     tokens: Option<ChatTokens>,
+    /// The model that `tokens` has the size of.
+    model: String,
 }
 
 impl Meter {
@@ -94,6 +96,16 @@ impl Meter {
         }
         self.limits.insert(name.into(), limit);
         self.heard.insert(name.into());
+    }
+
+    /// Another model may hold more or less, so the size known so far ends with the old one.
+    pub fn answered_by(&mut self, model: &str) {
+        if self.model != model {
+            self.model = model.into();
+            if let Some(tokens) = &mut self.tokens {
+                tokens.window = None;
+            }
+        }
     }
 
     pub fn fill(&mut self, used: u64, window: Option<u64>) {

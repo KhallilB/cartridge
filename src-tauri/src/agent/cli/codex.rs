@@ -150,11 +150,15 @@ fn plan_limits(answer: &Value) -> Vec<PlanLimit> {
     buckets.sort_by_key(|&(id, _)| id != WHOLE_PLAN);
     let limits = buckets.into_iter().flat_map(|(id, bucket)| {
         let limits = limits_in(id, bucket).into_iter();
-        limits.map(move |(_, mut limit)| {
-            if id != WHOLE_PLAN {
-                limit.model.get_or_insert_with(|| id.into());
+        limits.filter_map(move |(_, mut limit)| {
+            if id != WHOLE_PLAN && limit.model.is_none() {
+                // Without any name it would pass for the whole plan's.
+                if id.trim().is_empty() {
+                    return None;
+                }
+                limit.model = Some(id.into());
             }
-            limit
+            Some(limit)
         })
     });
     limits.collect()

@@ -481,9 +481,20 @@ async fn a_request_rejected_for_its_size_drops_the_oldest_turns_and_retries() {
         send(&host, "proj-1", "two").await;
         send(&host, "proj-1", "three").await;
         send(&host, "proj-1", "four").await;
-        assert_eq!(prompts(&script.body(2)), ["one", "two", "three"]);
-        assert_eq!(prompts(&script.body(3)), ["two", "three"], "HTTP {status}");
-        assert_eq!(prompts(&script.body(4)), ["two", "three", "four"]);
+        let mut asked: Vec<_> = {
+            let bodies = script.bodies.lock().expect("bodies");
+            bodies.iter().map(prompts).collect()
+        };
+        // Each refusal may be tried again without the token count first.
+        asked.dedup();
+        let expected = [
+            &["one"][..],
+            &["one", "two"],
+            &["one", "two", "three"],
+            &["two", "three"],
+            &["two", "three", "four"],
+        ];
+        assert_eq!(asked, expected, "HTTP {status}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

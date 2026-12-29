@@ -535,12 +535,17 @@ async fn a_server_that_refuses_to_count_tokens_is_asked_again_without() {
     // An answer can repeat the whole request before it says what is wrong.
     let late = format!("{} unknown field stream_options", "made up ".repeat(100));
     let named = "stream_options: extra inputs are not permitted";
-    for (status, says, always, requests, expected) in [
-        (400, named, false, 2, "Hi"),
-        (422, late.as_str(), false, 2, "Hi"),
-        (400, named, true, 2, "PROVIDER_ERROR"),
-        (400, "prompt is too long", false, 1, "PROVIDER_ERROR"),
-        (500, named, false, 1, "PROVIDER_ERROR"),
+    let long = "prompt is too long";
+    let (own, local) = (ProviderKind::OpenAi, ProviderKind::OpenAiCompatible);
+    for (provider, status, says, always, requests, expected) in [
+        (own, 400, named, false, 2, "Hi"),
+        (own, 422, late.as_str(), false, 2, "Hi"),
+        (own, 400, long, false, 1, "PROVIDER_ERROR"),
+        // Other servers may refuse the field without a word about it.
+        (local, 400, "bad request", false, 2, "Hi"),
+        (local, 422, "", false, 2, "Hi"),
+        (local, 400, long, true, 2, "PROVIDER_ERROR"),
+        (local, 500, named, false, 1, "PROVIDER_ERROR"),
     ] {
         let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
         let (seen, answer) = (Arc::clone(&sent), says.to_owned());
@@ -557,14 +562,14 @@ async fn a_server_that_refuses_to_count_tokens_is_asked_again_without() {
             }),
         )
         .await;
-        let cfg = cfg(ProviderKind::OpenAiCompatible, &base);
+        let cfg = cfg(provider, &base);
 
         let reply = turn(&cfg, &[], &CancellationToken::new()).await;
 
         let reply = reply.unwrap_or_else(|error| error.code().to_owned());
-        assert_eq!(reply, expected, "HTTP {status} {always}");
+        assert_eq!(reply, expected, "{provider:?} HTTP {status} {says}");
         let sent = sent.lock().expect("lock");
-        assert_eq!(sent.len(), requests, "HTTP {status} {always}");
+        assert_eq!(sent.len(), requests, "{provider:?} HTTP {status} {says}");
         if let [first, second] = &sent[..] {
             let mut same = first.clone();
             same.as_object_mut()
@@ -573,4 +578,26 @@ async fn a_server_that_refuses_to_count_tokens_is_asked_again_without() {
             assert_eq!(second, &same);
         }
     }
+}
+
+#[tokio::test]
+async fn stop_works_during_the_try_without_the_token_count() {
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let base = spawn_mock(
+        Router::new().fallback(move |Json(body): Json<Value>| async move {
+            if !body["stream_options"].is_null() {
+                return StatusCode::BAD_REQUEST;
+            }
+            stop.cancel();
+            std::future::pending().await
+        }),
+    )
+    .await;
+    let cfg = cfg(ProviderKind::OpenAiCompatible, &base);
+    let limit = std::time::Duration::from_secs(5);
+
+    let reply = tokio::time::timeout(limit, turn(&cfg, &[], &cancel)).await;
+
+    assert_eq!(reply.expect("in time"), Err(AgentError::Cancelled));
 }

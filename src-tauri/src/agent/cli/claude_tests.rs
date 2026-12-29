@@ -1123,3 +1123,47 @@ fn the_size_is_the_answering_models() {
         }
     }
 }
+
+/// Against the size of the wrong model, a nearly full chat could look almost empty.
+#[tokio::test]
+async fn a_size_is_kept_only_for_the_model_it_belongs_to() {
+    let named = |model: Value| {
+        event(json!({ "type": "message_start", "message": {
+            "model": model, "usage": { "input_tokens": 100 },
+        }}))
+    };
+    let written = event(json!({ "type": "message_delta", "usage": { "output_tokens": 1 } }));
+    let sized = json!({ "first-4": { "contextWindow": 1_000_000 } });
+    let unclear = json!({
+        "first-4": { "contextWindow": 1_000_000 },
+        "vendor/second-5": { "contextWindow": 200_000 },
+    });
+    let silent = json!({});
+    let known = Some(1_000_000);
+    for (second, totals, size) in [
+        (json!("second-5"), &unclear, None),
+        (json!("first-4"), &silent, known),
+        (Value::Null, &unclear, known),
+    ] {
+        let mut steps = Vec::new();
+        for (prompt, model, totals) in [
+            ("first", json!("first-4"), &sized),
+            ("second", second.clone(), totals),
+        ] {
+            let mut whole = done();
+            whole["modelUsage"] = totals.clone();
+            steps.push(heard(prompt));
+            steps.push(json!({ "print": [
+                limited(), named(model), wrote("Done"), written, whole,
+            ]}));
+        }
+        let script = Script::new();
+        let mut chat = chat(&script, json!(steps)).await;
+        let mut sizes = Vec::new();
+        for prompt in ["first", "second"] {
+            send(&mut chat, prompt).await.0.expect("reply");
+            sizes.push(chat.meter.usage().tokens.expect("tokens").window);
+        }
+        assert_eq!(sizes, [known, size], "{second}");
+    }
+}

@@ -111,7 +111,7 @@ impl Default for Answers {
         ];
         Self {
             thread: json!({
-                "thread": { "id": "t1" },
+                "thread": { "id": "t1", "environments": [] },
                 "approvalPolicy": "never",
                 "sandbox": { "type": "readOnly" },
             }),
@@ -127,13 +127,17 @@ impl Answers {
             "approvalPolicy": "never",
             "approvalsReviewer": "user",
             "ephemeral": true,
+            "environments": [],
             "sandbox": "read-only",
             "model": "made-up-model",
         });
         let mut thread = answers(2, "thread/start", self.thread);
         thread[0] = json!({ "expect": limits.to_string() });
+        let mut hello = answers(1, "initialize", json!({}));
+        // Without this, Codex ignores `environments`.
+        hello[0] = json!({ "expect": "\"capabilities\":{\"experimentalApi\":true}" });
         let steps = [
-            answers(1, "initialize", json!({})),
+            hello,
             thread,
             answers(3, "experimentalFeature/list", self.features),
             answers(4, "mcpServerStatus/list", self.servers),
@@ -259,6 +263,22 @@ async fn a_limit_that_did_not_take_hold_stops_the_chat() {
         let refused = refusal(|codex| codex.thread[setting] = value).await;
         assert_eq!(refused, Some(NOT_LIMITED), "{setting}");
     }
+}
+
+#[tokio::test]
+async fn a_chat_with_an_environment_does_not_start() {
+    // One is enough for a tool that edits files, or for a program from the person's settings.
+    for environments in [json!([{ "id": "local" }]), Value::Null] {
+        let refused = refusal(|codex| {
+            codex.thread["thread"]["environments"] = environments.clone();
+        });
+        assert_eq!(refused.await, Some(NOT_LIMITED), "{environments}");
+    }
+    let not_named = refusal(|codex| codex.thread["thread"] = json!({ "id": "t1" }));
+    assert_eq!(not_named.await, Some(NOT_LIMITED));
+    // What a version without the option may answer.
+    let not_started = refusal(|codex| codex.thread = Value::Null);
+    assert_eq!(not_started.await, Some(NOT_LIMITED));
 }
 
 #[tokio::test]

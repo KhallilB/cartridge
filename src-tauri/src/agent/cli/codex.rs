@@ -106,9 +106,14 @@ pub(super) async fn start_with(
         "approvalPolicy": "never",
         // The person's own settings may let another model approve things.
         "approvalsReviewer": "user",
-        "ephemeral": true, "sandbox": "read-only", "model": options.model,
+        "ephemeral": true,
+        // Without a place to work in, Codex can't start a program or look at a file.
+        "environments": [],
+        "sandbox": "read-only",
+        "model": options.model,
     });
-    let started = server.ask("thread/start", limits).await?;
+    let started = server.ask("thread/start", limits).await;
+    let started = started.map_err(|_| NOT_LIMITED)?;
     let whole = json!({ "threadId": started["thread"]["id"] });
     let features = server.ask_list("experimentalFeature/list", whole.clone());
     let features = features.await.map_err(|_| NOT_LIMITED)?;
@@ -118,7 +123,8 @@ pub(super) async fn start_with(
     let has_tools = |server: &Value| server["tools"] != json!({});
     // One that is still starting has no tools yet.
     let is_off = |server: &Value| !has_tools(server) && server["runtimeStatus"] == "disabled";
-    let is_limited = started["sandbox"]["type"] == "readOnly"
+    let is_limited = started["thread"]["environments"] == json!([])
+        && started["sandbox"]["type"] == "readOnly"
         && started["approvalPolicy"] == "never"
         && !features.is_empty()
         && !features.iter().any(offers_tools)
@@ -212,7 +218,9 @@ impl Server {
             last_id: 0,
         };
         let client = json!({ "name": "cartridge", "version": env!("CARGO_PKG_VERSION") });
-        let hello = json!({ "clientInfo": client });
+        // `environments` needs this. Codex marks both as experimental.
+        let experimental = json!({ "experimentalApi": true });
+        let hello = json!({ "clientInfo": client, "capabilities": experimental });
         server.ask("initialize", hello).await?;
         server.process.send(&json!({ "method": "initialized" }))?;
         Ok(server)

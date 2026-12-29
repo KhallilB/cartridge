@@ -406,7 +406,10 @@ describe("two reports that cross", () => {
   it("keeps a read's number over a reply that heard of it earlier", async () => {
     const reads = held();
     let end = (_: AgentTurnReply) => {};
-    const send = () => new Promise<AgentTurnReply>((resolve) => (end = resolve));
+    const send = () =>
+      new Promise<AgentTurnReply>((resolve) => {
+        end = resolve;
+      });
     show({ planUsage: reads.planUsage, send });
     await say();
     await readAs(reads, limits(used(FIVE_HOUR, 85)));

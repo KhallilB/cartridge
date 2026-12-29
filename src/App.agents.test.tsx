@@ -305,6 +305,32 @@ describe("Agent settings", () => {
     expect(await button("Agent settings: made-up-local")).toBeTruthy();
   });
 
+  it("says Saved, read out, after a change to the API setup in use", async () => {
+    const saved: AgentStatus = {
+      ...NOTHING_SAVED,
+      configured: true,
+      provider: "gemini",
+      model: "made-up",
+    };
+    const { agent } = agentApp({ saved });
+    await button("Agent settings: made-up");
+    const dialog = within(await openSettings());
+    fireEvent.click(dialog.getByRole("button", { name: /API key or a local model/ }));
+    const field = await dialog.findByRole("textbox", { name: "Model" });
+    fireEvent.change(field, { target: { value: "made-up-two" } });
+    // Read out only if the words arrive in an <output> that was already there.
+    const connect = dialog.getByRole("button", { name: "Connect" });
+    const said = connect.closest("form")?.querySelector("output");
+    expect(said?.textContent).toBe("");
+    expect(dialog.queryByText("Saved")).toBeNull();
+
+    fireEvent.click(connect);
+    await waitFor(() => expect(said?.textContent).toBe("Saved"));
+    expect(agent.configure).toHaveBeenCalledTimes(1);
+    fireEvent.change(field, { target: { value: "made-up-three" } });
+    expect(said?.textContent).toBe("");
+  });
+
   it("stays open while the API form saves", async () => {
     const { agent } = agentApp({ saved: codexSaved });
     agent.configure.mockImplementation(() => new Promise(() => {}));

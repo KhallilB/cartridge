@@ -156,13 +156,20 @@ describe("AgentMenu", () => {
   it.each<[string, CliState, string]>([
     ["signed out", { status: "signed_out" }, "Sign in again"],
     ["unusable", { status: "unusable", reason: "Too old." }, "Too old."],
-  ])("says why an agent has no models: %s", async (_, state, why) => {
+  ])("shows and announces why an agent has no models: %s", async (_, state, why) => {
     const agents = makeAgents({ codex: { state, models: [] } });
     show({ agents, status: saved({ cli: "claude_code" }) });
     await open();
     await item("Made-up Small");
+    // Only one that was there before its words changed is read out.
+    const regions = screen.getAllByRole("status");
     browse("Codex");
     expect(names()).toEqual([]);
+    const announced = regions.filter((region) => region.isConnected && region.textContent);
+    expect(announced.map((region) => region.textContent)).toEqual([expect.stringContaining(why)]);
+    browse("Claude Code");
+    expect(announced[0]?.textContent).toBe("");
+    browse("Codex");
     expect(screen.getByRole("dialog").textContent).toContain(why);
     expect(screen.getByRole("dialog").textContent).toContain("Agent settings shows what to do.");
   });

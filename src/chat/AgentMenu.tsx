@@ -188,6 +188,8 @@ export function AgentMenu(props: AgentMenuProps) {
           onPick={(value) => save({ cli: browsed, model: value === OWN_DEFAULT ? null : value })}
         />
         <Popover.Footer>
+          {/* Outside the list, which is new for each agent: only a region already there is read out. */}
+          <output className="crt-sr-only">{listed && whyNot(listed[browsed])}</output>
           {current && (
             <EffortRow
               model={current.listed}
@@ -349,22 +351,19 @@ function ModelList({ kind, looks, status, busy, search, onPick }: ModelListProps
       ) : (
         <Popover.Body id={id}>
           {!looks && <p>Checking your agents…</p>}
-          {looks && !isReady && <WhyNot found={found} />}
+          {looks && !isReady && <p>{whyNot(found)}</p>}
         </Popover.Body>
       )}
     </>
   );
 }
 
-/** Why an agent has no models to list, in the words of Agent settings. */
-function WhyNot({ found }: { readonly found: CliAgent | undefined }) {
+/** Why an agent has no models to list, in the words of Agent settings. Null when it is ready. */
+function whyNot(found: CliAgent | undefined): string | null {
+  if (found?.state.status === "ready") return null;
   const { words } = stateLine({ look: found ?? { failed: "" }, waiting: null });
-  return (
-    <p>
-      {words}. {found?.state.status === "unusable" && `${found.state.reason} `}
-      Agent settings shows what to do.
-    </p>
-  );
+  const reason = found?.state.status === "unusable" && found.state.reason;
+  return [`${words}.`, reason, "Agent settings shows what to do."].filter(Boolean).join(" ");
 }
 
 interface EffortRowProps {

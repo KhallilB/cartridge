@@ -19,6 +19,8 @@ Cartridge is a single-binary Tauri v2 + pure-Rust desktop workbench with a React
 
 ## Verification
 
+Follow the [setup and review guide](docs/contributing.md) for prerequisites, shared CPU limits and review scope.
+
 ```bash
 # Rust backend (in fresh worktrees, init third_party/mgba first)
 git submodule update --init --recursive
@@ -41,7 +43,7 @@ waveboard task check --all --allow-blocked-drafts
 ## Commits & Workflow
 
 - Use **Conventional Commits** (`feat(scope): ...`, `fix(scope): ...`, `docs(scope): ...`) with **SSH-signed commits** (`git commit -S`). Never add AI attribution trailers.
-- Track tasks in `.waveboard/tasks/` via `waveboard task pickup` / `waveboard task ac` and work in isolated worktrees cut from `origin/main`.
+- Track tasks in `.waveboard/tasks/` via `waveboard task pickup` / `waveboard task ac` in `.claude/worktrees/`. Check ownership before pickup and review against the actual parent for stacked PRs.
 - Keep PRs small, single-owner, and linked via `Closes: CRT-<id>` in `.github/PULL_REQUEST_TEMPLATE.md`.
 
 ## Code Review Rules

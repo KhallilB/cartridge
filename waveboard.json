@@ -93,7 +93,7 @@
   },
   "board": {
     "defaultRef": "origin/main",
-    "worktreePrefix": ".waveboard/worktrees",
+    "worktreePrefix": ".claude/worktrees",
     "northStars": [
       "Single-binary Tauri + pure-Rust app with zero external sidecars",
       "Immutable base ROMs + atomic SHA-256 revisions + verified BPS round-trip",

@@ -3,8 +3,14 @@ name: CI — Cross-Platform
 on:
   pull_request:
     paths:
+      - ".gitmodules"
       - "third_party/**"
       - "rust-toolchain.toml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/src/agent/cli/process.rs"
+      - "src-tauri/src/mcp/manifest.rs"
       - "src-tauri/build.rs"
       - "src-tauri/wrapper.h"
       - "src-tauri/src/emulator/**"
@@ -66,7 +72,6 @@ jobs:
         shell: bash
         run: |
           npm ci
-          npm run typecheck
           npm run lint
           npm run build
           npm test

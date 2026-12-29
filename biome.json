@@ -40,6 +40,8 @@
   },
   "files": {
     "ignore": [
+      ".claude/worktrees/**",
+      ".waveboard/worktrees/**",
       "dist/**",
       "node_modules/**",
       "target/**",

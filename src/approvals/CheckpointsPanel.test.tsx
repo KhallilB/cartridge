@@ -24,7 +24,7 @@ const NAMES = new Map([
   [3, { rev: 3, name: "Pier Ada: Level 12 to 21", byAgent: false }],
 ]);
 
-function setup(options: { fail?: string; ask?: boolean; older?: number } = {}) {
+function setup(options: { fail?: string; ask?: boolean; older?: number; rewind?: unknown } = {}) {
   const older = Array.from({ length: options.older ?? 0 }, (_, i) =>
     saved(`old-${i}`, 0, `Old ${i}`),
   );
@@ -37,7 +37,7 @@ function setup(options: { fail?: string; ask?: boolean; older?: number } = {}) {
     invokeCommand: async (name, params) => {
       calls.push([name, params]);
       if (name === options.fail) throw { code: "INTERNAL", message: "disk is full" };
-      if (name === "checkpoint_rewind") return { rev: 4 };
+      if (name === "checkpoint_rewind") return options.rewind ?? { rev: 9 };
       if (name !== "checkpoint_list") return {};
       const page = { offset: 0, limit: 50, truncated: false, next_offset: null };
       return { project_id: "p", items: items.slice(0, 50), total: items.length, ...page };
@@ -94,9 +94,15 @@ describe("CheckpointsPanel", () => {
     const { held, on, sent } = setup({ ask: true });
     fireEvent.click(await restore());
     expect(sent("checkpoint_rewind")).toEqual([]);
-    held[0]?.();
-    await waitFor(() => expect(on.committed).toHaveBeenCalledWith(4));
+    await act(async () => held[0]?.());
+    await waitFor(() => expect(on.committed).toHaveBeenCalledWith(9));
     expect(sent("checkpoint_rewind")).toEqual([{ project_id: "p", checkpoint_id: "chk-1" }]);
+  });
+
+  it.each([{}, { rev: "9" }])("falls back to the next revision for %j", async (rewind) => {
+    const { on } = setup({ rewind });
+    fireEvent.click(await restore());
+    await waitFor(() => expect(on.committed).toHaveBeenCalledWith(4));
   });
 
   it("keeps the typed name when saving fails", async () => {

@@ -441,11 +441,13 @@ describe("in the chat", () => {
     expect(log.textContent).not.toContain("next message");
   });
 
-  it("says it only once when the error already does", async () => {
-    const said = "This chat is too long. Your next message starts over.";
+  it.each([
+    "This chat is too long. Your next message starts over.",
+    "This chat is too long for the model. Start a new chat.",
+  ])("adds nothing when the error already says what to do: %s", async (said) => {
     const log = await failed("AGENT_STOPPED", said);
     await waitFor(() => expect(log.textContent).toContain(said));
-    expect(log.textContent?.match(/next message/g)).toHaveLength(1);
+    expect(log.textContent).not.toContain(NEXT);
   });
 
   it.each([

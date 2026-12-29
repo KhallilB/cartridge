@@ -1,6 +1,7 @@
 //! One chat with an agent program, from its first message until the chat ends.
 
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::time::Duration;
 
@@ -21,6 +22,8 @@ pub struct ProgramChat {
     ended: CancellationToken,
     /// Held for a whole message, so the next one waits until a stopped reply has ended.
     running: Mutex<Option<Running>>,
+    /// What the last start ran, links followed.
+    started: std::sync::Mutex<Option<PathBuf>>,
 }
 
 /// The fields drop in this order: the program first, then its key.
@@ -41,6 +44,18 @@ impl ProgramChat {
     /// Ends the program even in the middle of a reply.
     pub fn end(&self) {
         self.ended.cancel();
+    }
+
+    /// Call before starting it, so a pick made meanwhile is compared with it.
+    pub fn starting(&self, program: &Path) {
+        let program = resolved(program);
+        *self.started.lock().unwrap_or_else(|e| e.into_inner()) = Some(program);
+    }
+
+    /// False until a start.
+    pub fn runs(&self, program: &Path) -> bool {
+        let started = self.started.lock().unwrap_or_else(|e| e.into_inner());
+        *started == Some(resolved(program))
     }
 
     /// Returns the whole reply and how many tools it called. The program is kept only after a
@@ -74,6 +89,10 @@ impl ProgramChat {
         }
         answer.unwrap_or(Err(AgentError::Cancelled))
     }
+}
+
+fn resolved(program: &Path) -> PathBuf {
+    std::fs::canonicalize(program).unwrap_or_else(|_| program.to_owned())
 }
 
 impl Running {

@@ -299,7 +299,7 @@ impl Chat {
                         reply.extend(text.map(str::to_owned));
                     }
                 }
-                // Held by the setting above, so this program may not keep to it.
+                // The hold setting above is the real guard; this rule is only the second one.
                 Some("result") if message["origin"]["kind"] == "peer" => {
                     let why = "Another program sent Claude Code a message, so this chat ended.";
                     return Err(stopped(why));

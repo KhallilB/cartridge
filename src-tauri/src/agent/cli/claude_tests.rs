@@ -516,7 +516,8 @@ async fn a_message_from_another_program_ends_the_chat() {
         json!([
             { "connect": lifeline.address },
             heard("first"),
-            { "print": [limited(), delta("made up"), answered] },
+            // A whole reply, so that nothing but its origin is wrong with it.
+            { "print": [limited(), delta("made up"), wrote("made up"), answered] },
             { "sleep_ms": LONG_MS },
         ]),
     )
@@ -525,7 +526,8 @@ async fn a_message_from_another_program_ends_the_chat() {
 
     let (reply, _) = send(&mut chat, "first").await;
 
-    assert!(matches!(reply, Err(AgentError::Stopped(_))), "{reply:?}");
+    let outside = "Another program sent Claude Code a message, so this chat ended.";
+    assert_eq!(reply, Err(AgentError::Stopped(outside.into())));
     assert_ends(program).await;
 }
 

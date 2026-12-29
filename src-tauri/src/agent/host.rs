@@ -19,7 +19,7 @@ use crate::agent::config::{
 };
 use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::providers::{self, ChatMessage};
-use crate::agent::usage::{ChatUsage, PlanUsage};
+use crate::agent::usage::{ChatTokens, ChatUsage, PlanUsage};
 use crate::mcp::chat_key::ChatKey;
 use crate::mcp::outside_agents::AgentPlaces;
 use crate::mcp::McpError;
@@ -528,7 +528,7 @@ impl AgentHost {
             if words_only {
                 messages.push(ChatMessage::User(OUT_OF_ROUNDS.into()));
             }
-            let (text, calls) = loop {
+            let (text, calls, tokens) = loop {
                 let on_delta = |text: &str| self.emit_text(project_id, turn_id, text);
                 let (client, tools) = (&self.client, &tools);
                 let res = if words_only {
@@ -566,7 +566,10 @@ impl AgentHost {
                     turn_id: turn_id.into(),
                     content: text,
                     tool_calls,
-                    usage: ChatUsage::default(),
+                    usage: ChatUsage {
+                        limits: Vec::new(),
+                        tokens: tokens.map(|used| ChatTokens { used, window: None }),
+                    },
                 });
             }
 

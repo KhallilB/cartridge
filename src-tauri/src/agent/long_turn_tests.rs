@@ -4,6 +4,7 @@ use crate::agent::config::{AgentError, ProviderKind};
 use crate::agent::conversation_tests::{configure, say, send, Script};
 use crate::agent::host::{AgentSendInput, MAX_TOOL_ROUNDS, TOO_MANY_ROUNDS};
 use crate::agent::host_tests::setup_host;
+use crate::agent::usage::{ChatTokens, ChatUsage};
 
 const LOCAL: ProviderKind = ProviderKind::OpenAiCompatible;
 
@@ -117,4 +118,39 @@ async fn a_tool_call_after_the_limit_never_runs() {
         AgentError::Provider(TOO_MANY_ROUNDS.into()).to_string()
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The last request holds the whole chat, so its count is how full the chat is.
+#[tokio::test]
+async fn a_reply_says_how_many_tokens_the_provider_counted() {
+    let counted = |provider: ProviderKind, tokens: u64| match provider {
+        ProviderKind::Anthropic => vec![
+            json!({"type": "message_start", "message": {"usage": {"input_tokens": tokens - 7, "output_tokens": 1}}}),
+            json!({"type": "message_delta", "delta": {}, "usage": {"output_tokens": 7}}),
+        ],
+        ProviderKind::Gemini => vec![json!({"usageMetadata": {"totalTokenCount": tokens}})],
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => {
+            vec![json!({"choices": [], "usage": {"total_tokens": tokens}})]
+        }
+    };
+    for provider in [ProviderKind::Anthropic, ProviderKind::Gemini, LOCAL] {
+        let (dir, host, _writer, _events) = setup_host("counted").await;
+        let first = [call(provider), counted(provider, 100)].concat();
+        let last = [answer(provider, "Done."), counted(provider, 150)].concat();
+        let silent = answer(provider, "Again.");
+        let (_script, base_url) = Script::serve(vec![first, last, silent]).await;
+        configure(&host, provider, "m", &base_url);
+
+        for used in [Some(150), None] {
+            let input = AgentSendInput {
+                project_id: "proj-1".into(),
+                prompt: "Raise HP".into(),
+            };
+            let reply = host.send_message(input).await.expect("reply");
+            let tokens = used.map(|used| ChatTokens { used, window: None });
+            let limits = Vec::new();
+            assert_eq!(reply.usage, ChatUsage { limits, tokens }, "{provider:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

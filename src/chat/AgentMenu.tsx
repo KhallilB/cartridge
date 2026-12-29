@@ -50,6 +50,9 @@ export function AgentMenu(props: AgentMenuProps) {
   const [listed, setListed] = useState<Looks | null>(null);
   if (!listed && CLI_KINDS.every((kind) => kind in looks)) setListed(looks);
   const note = useId();
+  const said = busy
+    ? "You can switch once the reply ends."
+    : losesChat && "Switching starts a new chat.";
   const look = useCallback(
     (kind: CliKind) =>
       void agents.check(kind).then(
@@ -105,11 +108,11 @@ export function AgentMenu(props: AgentMenuProps) {
         align="start"
         className="crt-agent-menu crt-voice-reads"
         data-theme="dark"
-        aria-describedby={losesChat ? note : undefined}
+        aria-describedby={said ? note : undefined}
       >
-        {losesChat && (
+        {said && (
           <p id={note} className="crt-agent-menu-note">
-            Switching starts a new chat.
+            {said}
           </p>
         )}
         {!listed && <Menu.Item disabled>Checking your agents…</Menu.Item>}

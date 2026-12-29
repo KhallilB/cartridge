@@ -464,6 +464,17 @@ describe("in the chat", () => {
     expect((await within(log).findByText(/^Stopped/)).textContent).toBe(said);
   });
 
+  it("lets no agent be picked while a reply is coming, and says why", async () => {
+    const app = agentApp({ saved: codexSaved });
+    await button("Change agent or model: Codex · made-up-model");
+    app.agent.sendMessage.mockImplementation(() => new Promise(() => {}));
+    await say("Who is the hardest enemy?");
+    await openMenu();
+    const choice = await screen.findByRole("menuitemradio", { name: /^Claude Code/ });
+    expect(choice.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("menu").textContent).toContain("You can switch once the reply ends.");
+  });
+
   it("closes the menu on Escape without stopping the reply", async () => {
     const app = agentApp({ saved: codexSaved });
     await button("Change agent or model: Codex · made-up-model");

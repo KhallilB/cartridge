@@ -145,6 +145,17 @@ describe("AgentMenu", () => {
     expect(agents.choose).not.toHaveBeenCalled();
   });
 
+  it.each<[Partial<AgentMenuProps>, string]>([
+    [{ losesChat: true }, "Switching starts a new chat."],
+    [{ losesChat: true, busy: true }, "You can switch once the reply ends."],
+    [{ busy: true }, "You can switch once the reply ends."],
+  ])("describes the menu with what a pick would do: %o", async (props, said) => {
+    show(props);
+    await open();
+    const about = screen.getByRole("menu").getAttribute("aria-describedby");
+    expect(document.getElementById(about ?? "")?.textContent).toBe(said);
+  });
+
   const signedOut = (kind: CliKind): CliAgent => ({
     kind,
     state: { status: "signed_out" },

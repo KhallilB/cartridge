@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use super::process::{self, AgentProcess, Launch};
 use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
-use crate::agent::usage::{AnthropicTokens, ChatTokens, ChatUsage, PlanLimit, PlanUsage};
+use crate::agent::usage::{AnthropicTokens, Meter, PlanLimit, PlanUsage};
 
 /// How long a command, or the program's introduction, may take.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -55,7 +55,7 @@ pub struct Chat {
     limited: bool,
     /// The tools that report named.
     tools: Vec<Value>,
-    pub(super) usage: ChatUsage,
+    pub(super) meter: Meter,
 }
 
 pub async fn check(program: &Path) -> AgentState {
@@ -290,7 +290,7 @@ pub(super) async fn start_with(options: StartOptions, env: &Env) -> Result<Chat,
         program: Some(program),
         limited: false,
         tools: Vec::new(),
-        usage: ChatUsage::default(),
+        meter: Meter::default(),
     })
 }
 
@@ -349,13 +349,14 @@ impl Chat {
         mut on_text: impl FnMut(&str) + Send,
     ) -> Result<String, AgentError> {
         let program = self.program.as_mut().ok_or_else(unreadable)?;
+        self.meter.begin();
         let message = json!({ "role": "user", "content": defused(prompt) });
         program.send(&json!({ "type": "user", "message": message }))?;
         // Streamed pieces can be cut off or repeated, so the reply is what was finished.
         let (mut reply, mut shown, mut used_tool) = (Vec::new(), false, false);
         // What has reached the screen of the part now being written.
         let mut streamed = String::new();
-        let mut tokens = AnthropicTokens::default();
+        let (mut tokens, mut model) = (AnthropicTokens::default(), String::new());
         // A stopped reply has ended once both of these have arrived.
         let (mut stopping, mut stop_answered, mut ended) = (false, false, false);
         loop {
@@ -378,6 +379,7 @@ impl Chat {
                         return Err(stopped("Claude Code could not reach Cartridge."));
                     }
                     self.limited = true;
+                    self.meter.begin();
                     self.tools = message["tools"].as_array().cloned().unwrap_or_default();
                 }
                 // Nothing counts until a report has confirmed the limits.
@@ -399,12 +401,14 @@ impl Chat {
                         shown = true;
                     }
                     streamed.push_str(event["delta"]["text"].as_str().unwrap_or_default());
+                    if let Some(name) = event["message"]["model"].as_str() {
+                        name.clone_into(&mut model);
+                    }
                     if let Some(used) = tokens.count(event) {
-                        let window = self.usage.tokens.as_ref().and_then(|old| old.window);
-                        self.usage.tokens = Some(ChatTokens { used, window });
+                        self.meter.fill(used, None);
                     }
                 }
-                Some("rate_limit_event") => note_limits(&mut self.usage, &message),
+                Some("rate_limit_event") => note_limits(&mut self.meter, &message),
                 Some("assistant") => {
                     let content = message["message"]["content"].as_array();
                     for block in content.into_iter().flatten() {
@@ -459,9 +463,7 @@ impl Chat {
                     if !self.limited {
                         return Err(NOT_LIMITED);
                     }
-                    if let Some(tokens) = &mut self.usage.tokens {
-                        tokens.window = only_window(&message).or(tokens.window);
-                    }
+                    self.meter.set_window(window_of(&model, &message));
                     let reply = reply.join("\n\n");
                     // As in an API chat, a turn that used a tool may end without words.
                     if reply.trim().is_empty() && !used_tool {
@@ -480,7 +482,7 @@ impl Chat {
 }
 
 /// Here a share is part of 1, not of 100 as in `get_usage`.
-fn note_limits(usage: &mut ChatUsage, message: &Value) {
+fn note_limits(meter: &mut Meter, message: &Value) {
     let info = &message["rate_limit_info"];
     for (name, minutes) in [SESSION, WEEK] {
         let window = &info["unifiedWindows"][name];
@@ -490,16 +492,36 @@ fn note_limits(usage: &mut ChatUsage, message: &Value) {
         let used = window["utilization"].as_f64().map(|used| used * 100.0);
         let limit = |used| PlanLimit::new(Some(minutes), used, window["resetsAt"].as_u64());
         if let Some(limit) = used.and_then(limit) {
-            usage.note(limit);
+            meter.note(name, limit);
         }
     }
 }
 
-/// How much the model can hold. `None` if several models worked, as it isn't clear which one.
-fn only_window(result: &Value) -> Option<u64> {
+/// How much the model that answered can hold. `None` if it isn't clear which one that was.
+pub(super) fn window_of(model: &str, result: &Value) -> Option<u64> {
     let models = result["modelUsage"].as_object()?;
-    let model = models.values().next().filter(|_| models.len() == 1)?;
-    model["contextWindow"].as_u64()
+    let is_it = |(name, listed): &(&String, &Value)| {
+        let canonical = listed["canonicalModel"].as_str();
+        is_same_model(name, model) || canonical.is_some_and(|name| is_same_model(name, model))
+    };
+    let mut named = models.iter().filter(is_it);
+    let one = match (named.next(), named.next()) {
+        (Some((_, one)), None) => one,
+        (None, _) if models.len() == 1 => models.values().next()?,
+        _ => return None,
+    };
+    one["contextWindow"].as_u64()
+}
+
+/// The service may add a date to the name, and Claude Code a size such as `[1m]`.
+fn is_same_model(listed: &str, answering: &str) -> bool {
+    let listed = listed.split('[').next().unwrap_or_default();
+    let rest = answering.strip_prefix(listed);
+    rest.is_some_and(|rest| {
+        let date = rest.strip_prefix('-').unwrap_or_default();
+        let is_date = date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit());
+        rest.is_empty() || is_date
+    })
 }
 
 fn control(id: &str, subtype: &str) -> Value {

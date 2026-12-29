@@ -211,12 +211,12 @@ impl CliChat {
     }
 
     /// The newest numbers the program gave by itself.
-    pub fn usage(&self) -> &ChatUsage {
+    pub fn usage(&self) -> ChatUsage {
         match self {
-            Self::ClaudeCode(chat) => &chat.usage,
-            Self::Codex(chat) => &chat.usage,
+            Self::ClaudeCode(chat) => chat.meter.usage(),
+            Self::Codex(chat) => chat.meter.usage(),
             #[cfg(test)]
-            Self::Scripted(chat) => &chat.1,
+            Self::Scripted(chat) => chat.1.usage(),
         }
     }
 }

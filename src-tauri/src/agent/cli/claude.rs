@@ -355,17 +355,15 @@ fn unreadable() -> AgentError {
 fn failure(result: &Value) -> AgentError {
     let said = result["result"].as_str().unwrap_or_default();
     let says = |words: &str| result["is_error"] == true && said.contains(words);
-    let status = result["api_error_status"].as_u64();
-    if says("/login") || says("log in again") {
-        return AgentError::SignedOut;
-    }
-    // A 403 also says it failed to authenticate, and signing in again won't change it.
-    let why = if status == Some(403) {
-        "Your Claude account isn't allowed to do this."
-    } else if says("Failed to authenticate") {
-        return AgentError::SignedOut;
-    } else {
-        "Claude Code could not answer this message."
+    let why = match result["api_error_status"].as_u64() {
+        // A limit's own message may offer `/login`, so it is looked at first.
+        Some(429) => "Claude Code has reached a usage limit. Try again later.",
+        _ if says("/login") || says("log in again") => return AgentError::SignedOut,
+        _ if says("Invalid API key") => "Claude Code's API key is not valid.",
+        // A 403 also says it failed to authenticate, and signing in again won't change it.
+        Some(403) => "Your Claude account isn't allowed to do this.",
+        _ if says("Failed to authenticate") => return AgentError::SignedOut,
+        _ => "Claude Code could not answer this message.",
     };
     AgentError::Stopped(why.into())
 }

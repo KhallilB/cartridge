@@ -663,3 +663,31 @@ async fn a_refusal_that_signing_in_cannot_fix_is_not_signed_out() {
     let revoked = "Failed to authenticate: OAuth token revoked. Please log in again.";
     assert_eq!(refused(json!(403), revoked).await, AgentError::SignedOut);
 }
+
+#[tokio::test]
+async fn a_usage_limit_and_an_invalid_key_are_named() {
+    for (status, said, named) in [
+        (
+            429,
+            "You've hit your made-up limit · resets 7pm",
+            "usage limit",
+        ),
+        (
+            429,
+            "API Error: Request rejected (429) · made-up",
+            "usage limit",
+        ),
+        (
+            401,
+            "Invalid API key · Fix external API key",
+            "API key is not valid",
+        ),
+    ] {
+        let error = refused(json!(status), said).await;
+
+        assert_eq!(error.code(), "AGENT_STOPPED", "{said}");
+        let message = error.to_string();
+        assert!(message.contains(named), "{said}: {message}");
+        assert!(!message.contains("made-up"), "it repeats the reply");
+    }
+}

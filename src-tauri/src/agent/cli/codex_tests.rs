@@ -465,9 +465,11 @@ async fn streams_a_reply() {
         delta("another", "x", "not this reply"),
         // Not every model streams its text.
         whole("b", "It has two maps."),
-        // Codex's own, which asks each server that is on. The screen doesn't show it.
+        // Codex's own ways to list and read what a server has. The screen shows neither.
         tool("one", "codex", "list_mcp_resources"),
         whole("c", "One is a cave."),
+        tool("one", SERVER_NAME, "read_mcp_resource"),
+        whole("d", "It is dark."),
         completed("one"),
     ]))
     .await;
@@ -476,9 +478,9 @@ async fn streams_a_reply() {
     let reply = send(&mut chat, |text| shown.push(text.to_owned())).await;
 
     // The screen already keeps the words before a tool call as a message of their own.
-    assert_eq!(reply.as_deref(), Ok("It has two maps.\n\nOne is a cave."));
-    let expected = ["I will ", "look.", "It has two maps.", "\n\nOne is a cave."];
-    assert_eq!(shown, expected);
+    let after = ["It has two maps.", "\n\nOne is a cave.", "\n\nIt is dark."];
+    assert_eq!(reply.as_deref(), Ok(after.concat().as_str()));
+    assert_eq!(shown, [&["I will ", "look."], &after[..]].concat());
 }
 
 #[tokio::test]

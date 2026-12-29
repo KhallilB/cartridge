@@ -335,8 +335,12 @@ impl Chat {
                 "item/started" if item["type"] == "mcpToolCall" && !in_turn => {
                     return Err(stopped("Codex went on with an earlier message."));
                 }
-                // The screen keeps the words before this as a message of their own.
-                "item/started" if item["server"] == SERVER_NAME => reply = Reply::default(),
+                // The screen shows this as a step, and keeps the words before it as a message.
+                "item/started"
+                    if item["server"] == SERVER_NAME && item["tool"] != "read_mcp_resource" =>
+                {
+                    reply = Reply::default();
+                }
                 "item/agentMessage/delta" if in_turn => {
                     reply.show(&params["itemId"], &params["delta"], &mut on_text);
                 }

@@ -71,6 +71,7 @@ async fn stays_inside_cartridge(cli: CliKind, variable: &str) {
         helper: helper(),
         manifest: key.manifest_path().into(),
         model: None,
+        effort: None,
     };
     let mut chat = cli::start(cli, options).await.expect("start");
 
@@ -155,6 +156,7 @@ async fn codex_learns_nothing_from_a_failed_edit() {
         helper: helper(),
         manifest: key.manifest_path().into(),
         model: None,
+        effort: None,
     };
     let mut chat = cli::start(CliKind::Codex, options).await.expect("start");
 

@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::claude::{check_with, epoch_seconds, models_with, start_with, Chat};
 use super::process_tests::{assert_ends, Lifeline, Script, DEADLINE, LONG_MS};
-use super::{AgentModel, AgentState, Billing, CliKind, StartOptions};
+use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions};
 use crate::agent::config::AgentError;
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::ClaudeCode);
@@ -25,6 +25,7 @@ async fn chat(script: &Script, steps: Value) -> Chat {
         helper: PathBuf::from("made-up-helper"),
         manifest: PathBuf::from("made-up-manifest"),
         model: None,
+        effort: None,
     };
     let started = start_with(options, &program.env).await;
     started.unwrap_or_else(|e| panic!("did not start: {e}"))
@@ -105,7 +106,8 @@ async fn lists_models_without_a_message() {
     let script = Script::new();
     let models = json!({ "models": [
         { "value": "default", "displayName": "Default (made up)", "description": "Made up" },
-        { "value": "made-up-model", "displayName": "Made-up Model" },
+        { "value": "made-up-model", "displayName": "Made-up Model", "supportsEffort": true,
+          "supportedEffortLevels": ["low", "ultra", "max"] },
     ]});
     let mut steps = introduces(json!([]), models);
     steps.extend([
@@ -116,16 +118,23 @@ async fn lists_models_without_a_message() {
 
     let listed = within(models_with(&program.program, &program.env)).await;
 
-    let model = |id: &str, name: &str, is_default| AgentModel {
+    let model = |id: &str, name: &str, is_default, efforts: &[Effort]| AgentModel {
         id: id.into(),
         name: name.into(),
         is_default,
+        efforts: efforts.to_vec(),
+        default_effort: None,
     };
     assert_eq!(
         listed,
         Ok(vec![
-            model("default", "Default (made up)", true),
-            model("made-up-model", "Made-up Model", false),
+            model("default", "Default (made up)", true, &[]),
+            model(
+                "made-up-model",
+                "Made-up Model",
+                false,
+                &[Effort::Low, Effort::Max]
+            ),
         ])
     );
     let message = timeout(Duration::from_millis(200), asked.connected()).await;
@@ -434,6 +443,7 @@ async fn every_start_carries_every_limit() {
         helper: PathBuf::from("made-up-helper"),
         manifest: PathBuf::from("made-up-manifest"),
         model: Some("made-up-model".into()),
+        effort: None,
     };
     let started = start_with(options, &program.env).await;
     let mut chat = started.unwrap_or_else(|e| panic!("did not start: {e}"));

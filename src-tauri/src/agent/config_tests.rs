@@ -3,7 +3,7 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use serde_json::{json, Value};
 
-use crate::agent::cli::CliKind;
+use crate::agent::cli::{CliKind, Effort};
 use crate::agent::config::{
     redact_secrets, AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, ProviderKind,
     SavedAgent, SecretStore,
@@ -148,16 +148,24 @@ fn a_cli_choice_survives_a_restart_and_holds_no_secret() {
             api_key: Some("made-up-key".into()),
         })
         .expect("configure");
-    for (model, file) in [
+    for (model, effort, file) in [
         (
             Some("opus"),
+            Some(Effort::Off),
+            json!({ "cli": "claude_code", "model": "opus", "effort": "none" }),
+        ),
+        // Files from before efforts look like these two.
+        (
+            Some("opus"),
+            None,
             json!({ "cli": "claude_code", "model": "opus" }),
         ),
-        (None, json!({ "cli": "claude_code" })),
+        (None, None, json!({ "cli": "claude_code" })),
     ] {
         let choice = SavedAgent::Cli {
             cli: CliKind::ClaudeCode,
             model: model.map(str::to_owned),
+            effort,
         };
         store.save(&choice).expect("save");
 
@@ -167,7 +175,7 @@ fn a_cli_choice_survives_a_restart_and_holds_no_secret() {
         let status = restarted.status().expect("status");
         assert!(status.configured && !status.has_key);
         assert_eq!(status.cli, Some(CliKind::ClaudeCode));
-        assert_eq!(status.model.as_deref(), model);
+        assert_eq!((status.model.as_deref(), status.effort), (model, effort));
         // The key stays, for switching back.
         let account = ProviderKind::Anthropic.keychain_account(None);
         let key = secrets.get_secret(&account).expect("keychain");

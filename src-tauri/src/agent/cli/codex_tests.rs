@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::codex::{check_with, models_with, start_with, Chat};
 use super::process::Launch;
 use super::process_tests::{Script, DEADLINE};
-use super::{AgentState, Billing, CliKind, StartOptions, SERVER_NAME};
+use super::{AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::Codex);
@@ -55,11 +55,16 @@ impl Codex {
     }
 
     async fn start(&self) -> Result<Chat, AgentError> {
+        self.start_at(None).await
+    }
+
+    async fn start_at(&self, effort: Option<Effort>) -> Result<Chat, AgentError> {
         let options = StartOptions {
             program: PathBuf::new(),
             helper: "made up/helper".into(),
             manifest: "made up/chat.json".into(),
             model: Some("made-up-model".into()),
+            effort,
         };
         let launch = |args| self.launch(args);
         let started = start_with(&launch, options);
@@ -118,6 +123,7 @@ impl Default for Answers {
         Self {
             thread: json!({
                 "thread": { "id": "t1", "environments": [] },
+                "model": "made-up-model",
                 "approvalPolicy": "never",
                 "sandbox": { "type": "readOnly" },
             }),
@@ -281,6 +287,94 @@ async fn lists_models_without_a_message() {
     // Models that a settings file adds belong to another service.
     let models = list(json!({ "model": "large", "model_catalog_json": "/made/up.json" })).await;
     assert_eq!(models, named(&[("small", false), ("large", true)]));
+}
+
+#[tokio::test]
+async fn lists_the_efforts_cartridge_knows() {
+    let level = |level: &str| json!({ "reasoningEffort": level, "description": "Made up" });
+    let model = |id: &str, default: &str, levels: &[&str]| {
+        json!({
+            "id": id, "displayName": id, "hidden": false, "isDefault": false,
+            "defaultReasoningEffort": default,
+            "supportedReasoningEfforts": levels.iter().map(|&l| level(l)).collect::<Vec<_>>(),
+        })
+    };
+    let listed = json!([
+        model("some", "low", &["none", "low", "ultra", "persistent"]),
+        model("handing-on", "ultra", &["ultra"]),
+        { "id": "silent", "displayName": "silent", "hidden": false },
+    ]);
+    let list = async |settings: Value| {
+        let account = json!({ "account": { "type": "chatgpt" } });
+        let steps = [
+            answers(1, "initialize", json!({})),
+            answers(2, "model/list", json!({ "data": listed })),
+            answers(3, "config/read", json!({ "config": settings })),
+            answers(4, "account/read", account),
+        ];
+        let codex = Codex::new(steps.concat());
+        let models = models_with(&|args| codex.launch(args)).await;
+        let models = models.expect("models").into_iter();
+        models
+            .map(|m| (m.efforts, m.default_effort))
+            .collect::<Vec<_>>()
+    };
+
+    let known = vec![Effort::Off, Effort::Low];
+    assert_eq!(
+        list(json!({})).await,
+        [
+            (known.clone(), Some(Effort::Low)),
+            (vec![], None),
+            (vec![], None)
+        ]
+    );
+    // With nothing passed, Codex uses the person's own setting before the model's.
+    for (own, default) in [("none", Some(Effort::Off)), ("ultra", None)] {
+        let models = list(json!({ "model_reasoning_effort": own })).await;
+        assert_eq!(models[0], (known.clone(), default));
+    }
+}
+
+/// How a message is sent at this effort, once Codex has answered `model/list` with this.
+async fn sent_at(effort: Effort, listed: Value, sent: Value) -> Result<String, AgentError> {
+    let mut message = begins(7, "one");
+    let mut params = json!({
+        "threadId": "t1", "input": [{ "type": "text", "text": "made-up question" }],
+    });
+    if !sent.is_null() {
+        params["effort"] = sent;
+    }
+    // Whole, so that a level nobody expects fails it too.
+    let request = json!({ "id": 7, "method": "turn/start", "params": params });
+    message[0] = json!({ "expect": request.to_string() });
+    message.push(json!({ "print": [whole("a", "Done"), completed("one")] }));
+    let steps = [
+        Answers::default().steps(),
+        answers(6, "model/list", listed),
+        message,
+    ];
+    let codex = Codex::new(steps.concat());
+    let mut chat = codex.start_at(Some(effort)).await.expect("start");
+    send(&mut chat, |_| {}).await
+}
+
+#[tokio::test]
+async fn passes_an_effort_only_while_the_model_lists_it() {
+    let lists = |id: &str| {
+        let levels = json!([{ "reasoningEffort": "high" }, { "reasoningEffort": "low" }]);
+        json!({ "data": [{ "id": id, "supportedReasoningEfforts": levels }] })
+    };
+    for (effort, listed, sent) in [
+        (Effort::High, lists("made-up-model"), json!("high")),
+        (Effort::Max, lists("made-up-model"), Value::Null),
+        (Effort::High, lists("another-model"), Value::Null),
+        // What an error looks like: the chat goes on at Codex's own default.
+        (Effort::High, Value::Null, Value::Null),
+    ] {
+        let reply = sent_at(effort, listed.clone(), sent).await;
+        assert_eq!(reply.as_deref(), Ok("Done"), "{effort:?} {listed}");
+    }
 }
 
 #[tokio::test]

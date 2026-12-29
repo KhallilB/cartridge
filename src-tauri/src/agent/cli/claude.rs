@@ -11,7 +11,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use super::process::{self, AgentProcess, Launch};
-use super::{AgentModel, AgentState, Billing, CliKind, StartOptions, SERVER_NAME};
+use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
 
 /// How long a command, or the program's introduction, may take.
@@ -143,16 +143,27 @@ fn billing(account: &Value) -> Result<Billing, AgentState> {
 struct Listed {
     value: String,
     display_name: String,
+    #[serde(default)]
+    supported_effort_levels: Value,
 }
 
 pub(super) async fn models_with(program: &Path, env: &Env) -> Result<Vec<AgentModel>, AgentError> {
     let mut answer = introduce(program, env).await?;
     let listed: Vec<Listed> =
         serde_json::from_value(answer["models"].take()).map_err(|_| unreadable())?;
-    let model = |listed: Listed| AgentModel {
-        is_default: listed.value == "default",
-        id: listed.value,
-        name: listed.display_name,
+    let model = |listed: Listed| {
+        let levels = listed.supported_effort_levels.as_array();
+        AgentModel {
+            is_default: listed.value == "default",
+            id: listed.value,
+            name: listed.display_name,
+            efforts: levels
+                .into_iter()
+                .flatten()
+                .filter_map(Effort::known)
+                .collect(),
+            default_effort: None,
+        }
     };
     Ok(listed.into_iter().map(model).collect())
 }
@@ -180,7 +191,11 @@ pub(super) async fn start_with(options: StartOptions, env: &Env) -> Result<Chat,
     let server = json!({ "type": "stdio", "command": helper, "args": ["--manifest", manifest] });
     let servers = json!({ "mcpServers": { SERVER_NAME: server } });
     let model = options.model.map(|model| format!("--model={model}"));
-    let args = chat_args(iter::once(format!("--mcp-config={servers}")).chain(model));
+    // For a level the model lacks, Claude Code itself uses the nearest lower one.
+    let effort = json!(options.effort);
+    let effort = effort.as_str().map(|effort| format!("--effort={effort}"));
+    let server = iter::once(format!("--mcp-config={servers}"));
+    let args = chat_args(server.chain(model).chain(effort));
     let program = AgentProcess::start(launch(&options.program, env, args)).await?;
     Ok(Chat {
         program: Some(program),

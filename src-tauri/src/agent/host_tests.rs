@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
-use crate::agent::cli::CliKind;
+use crate::agent::cli::{CliKind, Effort};
 use crate::agent::config::{
     AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, ProviderKind, SecretStore,
     AGENT_CONFIG_FILENAME,
@@ -590,7 +590,7 @@ async fn agy_is_never_the_chats_agent() {
     let (dir, host, ..) = setup_host("no-agy").await;
     let refused = Some(AgentError::NotLimited(CliKind::Agy));
 
-    assert_eq!(host.choose_cli(CliKind::Agy, None).err(), refused);
+    assert_eq!(host.choose_cli(CliKind::Agy, None, None).err(), refused);
     let no_helper = std::path::Path::new("missing");
     let looked = host.check_cli(CliKind::Agy, no_helper).await;
     assert_eq!(looked.err(), refused);
@@ -606,8 +606,9 @@ async fn first_use_saves_its_pick_only_over_nothing() {
 
     let first = host.choose_first_cli(CliKind::Codex).expect("first");
     assert_eq!((first.cli, first.model), (Some(CliKind::Codex), None));
+    assert_eq!(first.effort, None);
 
-    host.choose_cli(CliKind::ClaudeCode, Some("made-up-model".into()))
+    host.choose_cli(CliKind::ClaudeCode, Some("made-up-model".into()), None)
         .expect("chosen");
     let kept = host.choose_first_cli(CliKind::Codex).expect("kept");
     assert_eq!(kept.cli, Some(CliKind::ClaudeCode));
@@ -642,7 +643,7 @@ async fn first_use_never_overwrites_a_setup_saved_at_the_same_time() {
     let by_hand: [(ByHand, Option<CliKind>); 2] = [
         (|host| host.configure(local_model()), None),
         (
-            |host| host.choose_cli(CliKind::ClaudeCode, None),
+            |host| host.choose_cli(CliKind::ClaudeCode, None, None),
             Some(CliKind::ClaudeCode),
         ),
     ];
@@ -686,24 +687,31 @@ async fn an_agent_program_that_cannot_be_limited_never_answers() {
 }
 
 #[tokio::test]
-async fn choosing_another_agent_or_model_starts_a_new_chat() {
+async fn choosing_another_agent_model_or_effort_starts_a_new_chat() {
     let (dir, host, _writer, events) = setup_host("choice").await;
-    let chat_is_with = |model: Option<&str>| {
-        host.choose_cli(CliKind::Codex, model.map(str::to_owned))
-            .expect("choose");
+    let choose = |model: Option<&str>, effort| {
+        let status = host.choose_cli(CliKind::Codex, model.map(str::to_owned), effort);
+        assert_eq!(status.expect("choose").effort, effort);
     };
-    chat_is_with(None);
-    let _ = host
-        .send_message(AgentSendInput {
+    let begin_chat = || {
+        host.send_message(AgentSendInput {
             project_id: "proj-1".into(),
             prompt: "hello".into(),
         })
-        .await;
+    };
+    choose(None, None);
+    let _ = begin_chat().await;
     let mut rx = events.subscribe();
 
-    chat_is_with(None);
+    choose(None, None);
     assert!(rx.try_recv().is_err(), "the same choice keeps the chat");
-    chat_is_with(Some("made-up-model"));
+    choose(Some("made-up-model"), None);
+    let cleared = rx.try_recv().expect("event");
+    assert_eq!(cleared.kind, StudioEventKind::AgentChatCleared);
+
+    let _ = begin_chat().await;
+    let mut rx = events.subscribe();
+    choose(Some("made-up-model"), Some(Effort::High));
     let cleared = rx.try_recv().expect("event");
     assert_eq!(cleared.kind, StudioEventKind::AgentChatCleared);
     let _ = std::fs::remove_dir_all(&dir);

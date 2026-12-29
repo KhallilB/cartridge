@@ -37,9 +37,15 @@ export function shareChecks(agents: CliAgentAccess): SharedChecks {
     if (found) for (const hear of hearers) hear(found);
     return found;
   };
+  let pickedByHand = false;
   return {
     ...agents,
-    answerNext: (found) => void next.set(found.kind, found),
+    choose(kind, model) {
+      pickedByHand = true;
+      return agents.choose(kind, model);
+    },
+    // Whoever picked by hand had a menu already, so a kept answer would be heard late.
+    answerNext: (found) => void (pickedByHand || next.set(found.kind, found)),
     onAnswer(hear) {
       hearers.add(hear);
       return () => void hearers.delete(hear);

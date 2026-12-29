@@ -200,6 +200,32 @@ describe("first use", () => {
     expect(cliAgents.check).toHaveBeenCalledTimes(4);
   });
 
+  it("forgets the answer it kept once you have picked by hand", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await waitFor(() => expect(checks.held.size).toBe(2));
+    // Codex has answered and Claude Code hasn't, so first use is still waiting.
+    await checks.answer({ codex: READY });
+    const dialog = within(await openSettings());
+    await checks.answer({ codex: READY });
+    fireEvent.click(await dialog.findByRole("radio", { name: "Codex" }));
+    await settle();
+    await checks.answer({ codex: READY });
+    await checks.answer({ claude_code: SIGNED_OUT });
+    expect(app.cliAgents.chooseFirst.mock.calls).toEqual([["codex"]]);
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    app.cliAgents.check.mockImplementation(async (kind) => ({
+      kind,
+      state: SIGNED_OUT,
+      models: [],
+    }));
+    const again = within(await openSettings());
+    await settle();
+    expect(again.getByRole("group", { name: "Codex" }).textContent).toContain("Sign in again");
+  });
+
   it("sends nothing until you send a message", async () => {
     const { agent } = agentApp();
     await button("Change agent or model: Claude Code");

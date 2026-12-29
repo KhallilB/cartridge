@@ -97,8 +97,10 @@ struct Look: CustomTestStringConvertible {
 
   func picture() -> ControllerRenderer.Picture {
     let layout = screen.layout()
+    var hole = isAttached ? layout.attachedGameFrame : layout.gameFrame
+    if !layout.isSideways && !isAttached { hole = CGRect(x: hole.minX, y: 0, width: hole.width, height: hole.maxY) }
     return .init(
-      layout: layout, size: screen.size, hole: isAttached ? layout.attachedGameFrame : layout.gameFrame, pose: pose(),
+      layout: layout, size: screen.size, hole: hole, pose: pose(),
       scheme: scheme, isCalm: false)
   }
 }
@@ -282,6 +284,19 @@ final class Easel {
       Double(across.reduce(0) { $0 + Int(drawing.bytes[(row * drawing.width + $1) * 4]) }) / Double(across.count)
     }
     #expect(average(edge) > average(edge + 1) + 12, "\(average(edge)) vs \(average(edge + 1))")
+  }
+
+  /// Upright with on-screen keys, the bezel absorbs the notch/Dynamic Island in pure black from y = 0.
+  @Test func uprightBezelAbsorbsTopSafeAreaInBlack() throws {
+    let look = Look.all[0]
+    let drawing = try draw(look)
+    let topRows = 0..<Int(look.screen.layout().gameFrame.minY)
+    for y in [topRows.lowerBound, topRows.upperBound / 2, topRows.upperBound - 1] {
+      for x in [0, drawing.width / 2, drawing.width - 1] {
+        let i = (y * drawing.width + x) * 4
+        #expect(drawing.bytes[i] == 0 && drawing.bytes[i + 1] == 0 && drawing.bytes[i + 2] == 0, "(\(x), \(y))")
+      }
+    }
   }
 
   /// A smaller frame stretched to the screen lines up with a full one instead of shifting off-centre.

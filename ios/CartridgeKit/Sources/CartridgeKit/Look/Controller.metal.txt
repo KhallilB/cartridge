@@ -303,8 +303,12 @@ float3 underGame(float3 c, float2 at, constant Look &u) {
 fragment float4 controller(float4 place [[position]], constant Look &u [[buffer(0)]],
                            constant Key *keys [[buffer(1)]], constant Trace *trace [[buffer(2)]],
                            texture2d<float> marks [[texture(0)]]) {
-  // A point inside its edge, so that no black shows beside the game when this is drawn small.
-  if (all(place.xy > u.hole.xy + u.point) && all(place.xy < u.hole.zw - u.point)) return float4(0, 0, 0, 1);
+  // Inset interior edges by 1 pt so no black fringe shows when drawn small; flush screen edges stay pure black.
+  float2 holeMin = float2(u.hole.x > 0.5 ? u.hole.x + u.point : 0, u.hole.y > 0.5 ? u.hole.y + u.point : 0);
+  float2 holeMax = float2(
+    u.hole.z < u.size.x - 0.5 ? u.hole.z - u.point : u.size.x,
+    u.hole.w < u.size.y - 0.5 ? u.hole.w - u.point : u.size.y);
+  if (all(place.xy >= holeMin) && all(place.xy <= holeMax)) return float4(0, 0, 0, 1);
   // Metal counts rows from the top.
   float2 px = float2(place.x, u.size.y - place.y);
   float2 at = (px + u.jitter - u.origin) / u.unit, uv = 2 * px / u.size - 1;

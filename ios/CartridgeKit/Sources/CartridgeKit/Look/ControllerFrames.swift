@@ -207,8 +207,11 @@ public struct ControllerFrames: Sendable {
 
   private func picture(_ pose: ControllerPose) -> ControllerRenderer.Picture {
     let game = areKeysDown ? stage.layout.attachedGameFrame : stage.layout.gameFrame
-    let hole = GameRenderer.pixels(in: game, scale: stage.ratio)
+    var hole = GameRenderer.pixels(in: game, scale: stage.ratio)
       .applying(CGAffineTransform(scaleX: 1 / stage.ratio, y: 1 / stage.ratio))
+    if !stage.layout.isSideways && !areKeysDown {
+      hole = CGRect(x: hole.minX, y: 0, width: hole.width, height: hole.maxY)
+    }
     var picture = ControllerRenderer.Picture(
       layout: stage.layout, size: stage.size, hole: hole, pose: pose, scheme: stage.scheme, isCalm: stage.isCalm)
     picture.dock = Self.dock(pose, in: stage, isMoved: areKeysDown)

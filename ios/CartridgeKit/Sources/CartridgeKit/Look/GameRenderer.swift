@@ -38,13 +38,10 @@ public final class GameRenderer {
     guard pictures.count == 3 else { throw Failure.noGraphics }
   }
 
-  /// Where the picture goes in `frame`, in the screen's pixels: 3:2, and as large as fits.
-  /// Every pixel of the game gets the same size when that costs at most a twentieth of the width.
+  /// Where the picture goes in `frame`, in the screen's pixels: exact 3:2, filling the full width.
   public static func pixels(in frame: CGRect, scale: CGFloat) -> CGRect {
     // In thirds, so the height is whole too. The small extra is for widths that were divided and multiplied.
-    let widest = (min(frame.width, frame.height * 1.5) * scale / 3 + 0.01).rounded(.down) * 3
-    let even = (widest / 240).rounded(.down) * 240
-    let width = even >= widest * 0.95 ? even : widest
+    let width = (min(frame.width, frame.height * 1.5) * scale / 3 + 0.01).rounded(.down) * 3
     let size = CGSize(width: width, height: width / 1.5)
     return CGRect(
       x: (frame.midX * scale - size.width / 2).rounded(), y: (frame.midY * scale - size.height / 2).rounded(),

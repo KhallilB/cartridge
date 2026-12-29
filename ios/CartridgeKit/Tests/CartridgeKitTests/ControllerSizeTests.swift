@@ -54,7 +54,7 @@ import Testing
 
   /// Only the scene says where these five are drawn. The numbers are the approved places, in points.
   @Test(arguments: [
-    (Screen.approved, [[149, 658.6], [43, 658.6], [96, 609.8], [96, 707.4], [196.5, 520.7]]),
+    (Screen.approved, [[149, 658.6], [43, 658.6], [96, 609.8], [96, 707.4], [196.5, 510.7]]),
     (.approvedSideways, [[114.1, 316.5], [28.9, 316.5], [71.5, 277.3], [71.5, 355.7], [784, 116.7]]),
   ] as [(Screen, [[Double]])])
   func theArrowsAndTheRoundKeyAreWhereTheyWereApproved(screen: Screen, middles: [[Double]]) {
@@ -97,11 +97,11 @@ import Testing
   /// Sideways the mock-up lets Up, Down, Right and Select cross. Here they run a few points lower or higher.
   @Test(arguments: [
     (
-      Screen.approved, dock: 414.6,
+      Screen.approved, dock: 404.6,
       [
-        [348, 616.9, 432.6, 233.9], [268, 652.9, 437.8, 217.3], [165.5, 783.8, 445.6, 200.7],
-        [227.5, 783.8, 440.4, 209], [150.9, 641.8, 443, 192.3], [36.1, 641.8, 432.6, 159.1],
-        [92, 593, 437.8, 175.7], [105, 690.7, 440.4, 184], [309, 477.3, 435.2, 225.6], [72.9, 477.3, 435.2, 167.4],
+        [348, 616.9, 422.6, 233.9], [268, 652.9, 427.8, 217.3], [165.5, 783.8, 435.6, 200.7],
+        [227.5, 783.8, 430.4, 209], [150.9, 641.8, 433, 192.3], [36.1, 641.8, 422.6, 159.1],
+        [92, 593, 427.8, 175.7], [105, 690.7, 430.4, 184], [309, 467.3, 425.2, 225.6], [72.9, 467.3, 425.2, 167.4],
       ]
     ),
     (

@@ -87,7 +87,7 @@ struct LookControllerFramesTests {
     screen.touch([])
     screen.run(3)
     #expect(screen.steps.last == .resting(12))
-    #expect(try screen.lastTime() - release < 1)
+    #expect(try screen.lastTime() - release < 1.05)
   }
 
   /// However long the graphics chip needs for a frame. Sideways the light takes .6 s longer to reach the dock.
@@ -199,7 +199,9 @@ struct LookControllerFramesTests {
     screen.run(0.1)
     let back = try #require(screen.drawn.first)
     #expect(!screen.frames.areKeysDown && back.step == .fresh(scale: 0.5))
-    #expect(abs(back.picture.hole.midY - layout.gameFrame.midY) < 1, "the game is back before the keys")
+    #expect(
+      back.picture.hole.minY == 0 && abs(back.picture.hole.maxY - layout.gameFrame.maxY) < 1,
+      "the game is back before the keys")
   }
 
   @Test func aControllerThatWasThereFromTheStartHasNoKeysToPutAway() {

@@ -1,5 +1,5 @@
 import { Button, CopyableText, Status } from "@kb.ui/react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { McpAccess } from "../ipc/client";
 import { type OutsideAgent, parseErrorPayload } from "../ipc/contracts";
 import { SlimAlert } from "../ui/SlimAlert";
@@ -73,7 +73,7 @@ function stateWords({ installed, registration }: OutsideAgent, canConnect: boole
   if (!installed) return "Not found on this computer";
   switch (registration) {
     case "outdated":
-      return "Set up for another copy of Cartridge";
+      return "Needs connecting again";
     case "disabled":
       return "Turned off in its settings";
     case "unreadable":
@@ -98,6 +98,11 @@ function AgentLine({ access, agent, canConnect }: AgentLineProps) {
   const offer =
     canConnect && installed && registration !== "current" && registration !== "unreadable";
   const words = added ? `Connected. Restart ${name} to use it.` : stateWords(shown, canConnect);
+  const row = useRef<HTMLLIElement>(null);
+  useLayoutEffect(() => {
+    // Connect is gone now, so the focus it had goes to its row.
+    if (added && document.activeElement?.contains(row.current)) row.current?.focus();
+  }, [added]);
 
   const connect = async () => {
     setBusy(true);
@@ -113,18 +118,20 @@ function AgentLine({ access, agent, canConnect }: AgentLineProps) {
   };
 
   return (
-    <li>
+    <li ref={row} tabIndex={-1} aria-label={name}>
       <div className="mcp-actions">
         <span className="mcp-agent-name">{name}</span>
-        {words && (
-          <Status
-            live={added}
-            tone={registration === "current" ? "success" : "neutral"}
-            icon={registration === "current" ? "✓" : undefined}
-          >
-            {words}
-          </Status>
-        )}
+        {/* Always here, so that a change in it is read out. */}
+        <output>
+          {words && (
+            <Status
+              tone={registration === "current" ? "success" : "neutral"}
+              icon={registration === "current" ? "✓" : undefined}
+            >
+              {words}
+            </Status>
+          )}
+        </output>
         {offer && (
           <Button
             variant="secondary"

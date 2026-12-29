@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { McpAccess } from "../ipc/client";
 import type { OutsideAgent } from "../ipc/contracts";
@@ -36,7 +36,7 @@ describe("Use Cartridge from your terminal", () => {
   it.each<[OutsideAgent, string | null, boolean]>([
     [found("claude", "current"), "Connected", false],
     [found("claude", "none"), null, true],
-    [found("claude", "outdated"), "Set up for another copy of Cartridge", true],
+    [found("claude", "outdated"), "Needs connecting again", true],
     [found("claude", "disabled"), "Turned off in its settings", true],
     [found("claude", "unreadable"), "Its settings can't be read", false],
     [found("claude", "none", false), "Not found on this computer", false],
@@ -56,6 +56,47 @@ describe("Use Cartridge from your terminal", () => {
     expect(await screen.findByText("Connected. Restart agy to use it.")).toBeTruthy();
     expect(access.connectAgent).toHaveBeenCalledWith("agy");
     expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
+  });
+
+  const output = async (name: string) =>
+    (await screen.findByText(name, { exact: true })).closest("li")?.querySelector("output");
+
+  it("says Not connected when the helper is missing", async () => {
+    const connection = vi.fn(async () => ({ ...CONNECTION, shimPath: null }));
+    render(<TerminalAgents access={makeAccess([found("claude", "none")], { connection })} />);
+    expect((await line("Claude Code")).getByText("Not connected")).toBeTruthy();
+  });
+
+  it("shows it is busy, announces the outcome and keeps the focus in the row", async () => {
+    let connected: (agent: OutsideAgent) => void = () => {};
+    const connectAgent = vi.fn(
+      () => new Promise<OutsideAgent>((resolve) => void (connected = resolve)),
+    );
+    render(<TerminalAgents access={makeAccess([found("codex", "none")], { connectAgent })} />);
+    // Read out only if the text changes in an <output> that was already there.
+    const said = await output("Codex");
+    expect(said?.textContent).toBe("");
+    const button = screen.getByRole("button", { name: "Connect Codex" });
+    button.focus();
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+
+    connected(found("codex", "current"));
+    await waitFor(() => expect(said?.textContent).toContain("Restart Codex to use it."));
+    expect(document.activeElement).toBe(said?.closest("li"));
+  });
+
+  it("clears the last failure when connecting is tried again", async () => {
+    const connectAgent = vi
+      .fn()
+      .mockRejectedValueOnce({ code: "CONFIG_CHANGED", message: "made up" })
+      .mockReturnValue(new Promise(() => {}));
+    render(<TerminalAgents access={makeAccess([found("codex", "none")], { connectAgent })} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Codex" }));
+    await screen.findByRole("alert");
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect Codex" }));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("says why connecting failed and offers it again", async () => {

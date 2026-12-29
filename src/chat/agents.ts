@@ -1,5 +1,5 @@
 import type { CliAgentAccess } from "../ipc/client";
-import type { AgentStatus, CliAgent, CliKind, Effort } from "../ipc/types";
+import type { AgentStatus, CliAgent, CliKind, CliModel, Effort } from "../ipc/types";
 
 export const CLI_NAMES = { claude_code: "Claude Code", codex: "Codex" } as const;
 /** What the person runs, since Cartridge never signs in for them. */
@@ -21,9 +21,17 @@ export function agentLabel(status: AgentStatus | null): string | null {
   return [name, status?.model].filter(Boolean).join(" · ") || null;
 }
 
-/** The saved effort, if it was chosen for this agent. */
-export const effortFor = (status: AgentStatus | null, kind: CliKind): Effort | null =>
-  status?.cli === kind ? status.effort : null;
+/** The saved effort, if it was chosen for this agent and the model lists it. */
+export function effortFor(
+  status: AgentStatus | null,
+  kind: CliKind,
+  models: readonly CliModel[],
+  model: string | null,
+): Effort | null {
+  if (status?.cli !== kind || !status.effort) return null;
+  const next = models.find(({ id, isDefault }) => (model === null ? isDefault : id === model));
+  return next?.efforts.includes(status.effort) ? status.effort : null;
+}
 
 export interface SharedChecks extends CliAgentAccess {
   /** The next check of this agent takes this answer and starts nothing. */

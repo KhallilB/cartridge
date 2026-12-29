@@ -84,11 +84,11 @@ export function AgentMenu(props: AgentMenuProps) {
     });
   };
 
-  const choose = async (kind: CliKind, model: string) => {
+  const choose = async (kind: CliKind, value: string) => {
+    const model = value === OWN_DEFAULT ? null : value;
+    const effort = effortFor(status, kind, listed?.[kind]?.models ?? [], model);
     try {
-      onStatus(
-        await agents.choose(kind, model === OWN_DEFAULT ? null : model, effortFor(status, kind)),
-      );
+      onStatus(await agents.choose(kind, model, effort));
     } catch (err) {
       onError(parseErrorPayload(err).message);
     }

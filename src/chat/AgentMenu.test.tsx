@@ -25,7 +25,13 @@ const saved = (more: Partial<AgentStatus>): AgentStatus => ({
 const READY: CliState = { status: "ready", billing: "sign_in", signInEnds: null };
 const MODELS: CliModel[] = [
   { id: "made-large", name: "Made-up Large", isDefault: true, efforts: [], defaultEffort: null },
-  { id: "made-small", name: "Made-up Small", isDefault: false, efforts: [], defaultEffort: null },
+  {
+    id: "made-small",
+    name: "Made-up Small",
+    isDefault: false,
+    efforts: ["high"],
+    defaultEffort: null,
+  },
 ];
 
 type Looks = Partial<Record<CliKind, { state?: CliState; models?: CliModel[] }>>;

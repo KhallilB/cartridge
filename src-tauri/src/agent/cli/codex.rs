@@ -370,7 +370,7 @@ fn is_allowed(item: &Value) -> bool {
     }
 }
 
-/// The messages since the last tool call. Codex may send one again, so only finished ones are the reply.
+/// The messages since the last tool call. Codex may send one again, so only finished ones count.
 #[derive(Default)]
 struct Reply {
     finished: Vec<(Value, String)>,

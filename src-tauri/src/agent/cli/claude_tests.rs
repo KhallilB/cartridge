@@ -585,6 +585,46 @@ async fn text_that_was_never_streamed_is_shown_once_and_in_order() {
     assert_eq!(shown.concat(), "Looking.\n\nStill looking.\n\nFound.");
 }
 
+#[tokio::test]
+async fn a_part_cut_off_mid_stream_loses_nothing_on_screen() {
+    let tool = json!({ "type": "tool_use", "name": "mcp__cartridge_chat__entity_names" });
+    let called = [
+        block("tool_use", "mcp__cartridge_chat__entity_names"),
+        part(tool),
+    ];
+    // Each begins with a part whose stream stops early, ahead of a tool call.
+    for (rest, expected) in [
+        (
+            [
+                vec![wrote("Looking.")],
+                called.to_vec(),
+                vec![wrote("Found.")],
+            ]
+            .concat(),
+            "Looking.\n\nFound.",
+        ),
+        // The cut part is never finished, and the next one is never streamed.
+        (
+            [called.to_vec(), vec![wrote("Look again.")]].concat(),
+            "Loo\n\nLook again.",
+        ),
+        // A part streamed again from its start isn't written a third time.
+        (
+            [vec![delta("Looking."), wrote("Looking.")], called.to_vec()].concat(),
+            "LooLooking.",
+        ),
+    ] {
+        let script = Script::new();
+        let began = vec![limited(), block("text", ""), delta("Loo")];
+        let lines = [began, rest, vec![done()]].concat();
+        let mut chat = chat(&script, json!([heard("first"), { "print": lines }])).await;
+
+        let (_, shown) = send(&mut chat, "first").await;
+
+        assert_eq!(shown.concat(), expected);
+    }
+}
+
 /// Claude Code turns that call down itself, so no step splits the words on screen.
 #[tokio::test]
 async fn words_before_a_tool_cartridge_does_not_have_stay_in_the_reply() {

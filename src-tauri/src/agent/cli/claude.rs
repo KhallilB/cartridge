@@ -248,8 +248,8 @@ impl Chat {
         program.send(&json!({ "type": "user", "message": message }))?;
         // Streamed pieces can be cut off or repeated, so the reply is what was finished.
         let (mut reply, mut shown, mut used_tool) = (Vec::new(), false, false);
-        // Whether any of the part now being written has reached the screen.
-        let mut streamed = false;
+        // What has reached the screen of the part now being written.
+        let mut streamed = String::new();
         // A stopped reply has ended once both of these have arrived.
         let (mut stopping, mut stop_answered, mut ended) = (false, false, false);
         loop {
@@ -282,14 +282,17 @@ impl Chat {
                     if foreign(block) {
                         return Err(NOT_LIMITED);
                     }
+                    if event["type"] == "content_block_start" {
+                        streamed.clear();
+                    }
                     // Text on each side of a tool call would otherwise run together.
                     let new_part = block["type"] == "text" && shown;
                     let text = new_part.then_some("\n\n");
                     if let Some(text) = text.or_else(|| event["delta"]["text"].as_str()) {
                         on_text(text);
                         shown = true;
-                        streamed |= event["delta"]["text"].is_string();
                     }
+                    streamed.push_str(event["delta"]["text"].as_str().unwrap_or_default());
                 }
                 Some("assistant") => {
                     let content = message["message"]["content"].as_array();
@@ -308,8 +311,19 @@ impl Chat {
                         let own = message["error"].is_null();
                         if let Some(text) = block["text"].as_str().filter(|_| own) {
                             // Words before a tool are in no final reply, so this is their only way.
-                            if !std::mem::take(&mut streamed) && !text.trim().is_empty() {
-                                on_text(&format!("{}{text}", if shown { "\n\n" } else { "" }));
+                            let began = std::mem::take(&mut streamed);
+                            let gap = if shown { "\n\n" } else { "" };
+                            let missing = match text.strip_prefix(&began) {
+                                // The stream can stop early, leaving a part half shown.
+                                Some(rest) if !began.is_empty() => rest.to_owned(),
+                                // Nothing to add, or the stream started the part over and finished it.
+                                _ if text.trim().is_empty() || began.ends_with(text) => {
+                                    String::new()
+                                }
+                                _ => format!("{gap}{text}"),
+                            };
+                            if !missing.is_empty() {
+                                on_text(&missing);
                                 shown = true;
                             }
                             reply.push(text.to_owned());

@@ -51,17 +51,25 @@ pub(super) async fn check_with(codex: Command<'_>) -> AgentState {
 
 async fn billing(codex: Command<'_>) -> Result<Billing, AgentError> {
     let status = run(codex(words("login status")), COMMAND_LIMIT).await?;
+    let mut server = Server::start(codex, None).await?;
+    let answer = server.ask("account/read", json!({})).await?;
+    if needs_no_sign_in(&answer) {
+        return Ok(Billing::Other("no sign-in".into()));
+    }
     if !status.success {
         return Err(AgentError::SignedOut);
     }
-    let mut server = Server::start(codex, None).await?;
-    let answer = server.ask("account/read", json!({})).await?;
     match answer["account"]["type"].as_str() {
         Some("chatgpt") => Ok(Billing::SignIn),
         Some("apiKey") => Ok(Billing::ApiKey),
         Some(other) => Ok(Billing::Other(other.into())),
         None => Err(AgentError::SignedOut),
     }
+}
+
+/// A local model, or a service with its own key, answers without a Codex sign-in.
+fn needs_no_sign_in(account: &Value) -> bool {
+    account["account"].is_null() && account["requiresOpenaiAuth"] == false
 }
 
 pub async fn models(program: &Path) -> Result<Vec<AgentModel>, AgentError> {
@@ -73,6 +81,10 @@ pub(super) async fn models_with(codex: Command<'_>) -> Result<Vec<AgentModel>, A
     let mut models = server.ask_list("model/list", json!({})).await?;
     models.retain(|model| model["hidden"] == false);
     let settings = server.ask("config/read", json!({})).await?["config"].take();
+    // The listed models are OpenAI's, which need a sign-in; the default is the person's own.
+    if needs_no_sign_in(&server.ask("account/read", json!({})).await?) {
+        return Ok(Vec::new());
+    }
     if settings["model_catalog_json"].is_string() {
         // An added model belongs to another service, and Codex doesn't say to which one.
         let bundled = run(codex(words("debug models --bundled")), COMMAND_LIMIT).await?;

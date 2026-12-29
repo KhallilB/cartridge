@@ -252,6 +252,11 @@ async fn lists_models_without_a_message() {
                 json!({ "data": listed, "nextCursor": null }),
             ),
             answers(3, "config/read", json!({ "config": settings })),
+            answers(
+                4,
+                "account/read",
+                json!({ "account": { "type": "chatgpt" } }),
+            ),
         ];
         let codex = Codex::new(steps.concat()).on("debug", prints(bundled));
         let models = models_with(&|args| codex.launch(args)).await;
@@ -298,6 +303,42 @@ async fn reads_sign_in() {
         let codex = Codex::new(steps.concat()).on("login", json!([{ "exit": exit }]));
         assert_eq!(check_with(&|args| codex.launch(args)).await, expected);
     }
+}
+
+/// A local model, or a service with its own key, works without a Codex sign-in.
+#[tokio::test]
+async fn needs_no_sign_in_when_the_model_service_asks_for_none() {
+    let nobody = |requires: bool| json!({ "account": null, "requiresOpenaiAuth": requires });
+    let check = async |requires: bool| {
+        let steps = [
+            answers(1, "initialize", json!({})),
+            answers(2, "account/read", nobody(requires)),
+        ];
+        let codex = Codex::new(steps.concat()).on("login", json!([{ "exit": 1 }]));
+        check_with(&|args| codex.launch(args)).await
+    };
+    let ready = AgentState::Ready {
+        billing: Billing::Other("no sign-in".into()),
+        sign_in_ends: None,
+    };
+    assert_eq!(check(false).await, ready);
+    assert_eq!(check(true).await, AgentState::SignedOut);
+
+    // The listed models are OpenAI's, so only the person's own default is offered.
+    let listed = [json!({ "id": "made-up", "displayName": "Made Up", "hidden": false })];
+    let steps = [
+        answers(1, "initialize", json!({})),
+        answers(
+            2,
+            "model/list",
+            json!({ "data": listed, "nextCursor": null }),
+        ),
+        answers(3, "config/read", json!({ "config": {} })),
+        answers(4, "account/read", nobody(false)),
+    ];
+    let codex = Codex::new(steps.concat());
+    let models = models_with(&|args| codex.launch(args)).await;
+    assert_eq!(models.expect("models"), []);
 }
 
 #[tokio::test]

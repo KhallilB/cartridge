@@ -326,3 +326,29 @@ async fn a_newer_look_ends_the_older_one_and_quitting_ends_them_all() {
     assert_eq!(after, Err(AgentError::Cancelled));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The window refuses the whole list over one blank id or name, which would hide both agents.
+#[tokio::test]
+async fn a_model_with_a_blank_id_or_name_is_left_out() {
+    let blank = |id: &str, name: &str| AgentModel {
+        id: id.into(),
+        name: name.into(),
+        is_default: false,
+    };
+    let models = |_| async {
+        let listed = [blank("", "No id"), blank("no-name", " "), model()];
+        Ok(listed.into())
+    };
+
+    let listed = list(
+        &CHOICES,
+        Duration::from_secs(5),
+        |_| async { ready() },
+        models,
+    )
+    .await;
+
+    for agent in listed {
+        assert_eq!(agent.models, [model()]);
+    }
+}

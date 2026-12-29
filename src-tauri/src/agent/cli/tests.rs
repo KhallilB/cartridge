@@ -1,8 +1,11 @@
 use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use super::{find, AgentState, CliKind};
+use tokio::sync::Barrier;
+
+use super::{find, list, AgentModel, AgentState, Billing, CliAgent, CliKind, CHOICES};
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
 use crate::agent::host_tests::setup_host;
@@ -100,4 +103,64 @@ async fn only_a_program_that_starts_without_a_shell_can_be_chosen() {
     );
     assert_eq!(restarted.program(CliKind::Codex), Some(good));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn ready() -> AgentState {
+    AgentState::Ready {
+        billing: Billing::SignIn,
+        sign_in_ends: None,
+    }
+}
+
+fn model() -> AgentModel {
+    AgentModel {
+        id: "made-up".into(),
+        name: "Made Up".into(),
+        is_default: true,
+    }
+}
+
+#[tokio::test]
+async fn both_agents_are_looked_at_at_the_same_time() {
+    // Neither check can finish until the other has started.
+    let both = Barrier::new(2);
+    let state = |_| async {
+        both.wait().await;
+        ready()
+    };
+
+    let listed = list(&CHOICES, Duration::from_secs(5), state, |_| async {
+        Ok(vec![model()])
+    });
+
+    let expected = CHOICES.map(|kind| CliAgent {
+        kind,
+        state: ready(),
+        models: vec![model()],
+    });
+    assert_eq!(listed.await, expected);
+}
+
+#[tokio::test]
+async fn an_agent_that_hangs_or_cant_list_models_hides_nothing() {
+    let state = |kind| async move {
+        if kind == CliKind::ClaudeCode {
+            std::future::pending::<()>().await;
+        }
+        ready()
+    };
+    let models = |_| async { Err(AgentError::Stopped("made up".into())) };
+
+    let listed = list(&CHOICES, Duration::from_millis(100), state, models).await;
+
+    let slow = AgentState::Unusable {
+        reason: "Claude Code took too long to answer.".into(),
+    };
+    let expected = [(CliKind::ClaudeCode, slow), (CliKind::Codex, ready())];
+    let expected = expected.map(|(kind, state)| CliAgent {
+        kind,
+        state,
+        models: Vec::new(),
+    });
+    assert_eq!(listed, expected);
 }

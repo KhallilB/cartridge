@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::time::timeout;
 
 use crate::agent::cli::chat::{Question, Running};
-use crate::agent::cli::{self, CliKind, StartOptions};
+use crate::agent::cli::{self, CliAgent, CliKind, StartOptions};
 use crate::agent::config::{
     AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, SavedAgent,
     SecretString,
@@ -31,6 +31,8 @@ pub const TOO_MANY_ROUNDS: &str = "exceeded maximum tool call rounds";
 pub(crate) const OUT_OF_ROUNDS: &str = "You have no tool calls left for this request. Tell the person what you did, whether a change waits for their approval, and what is left to do. Don't say anything was done if a tool didn't confirm it.";
 /// Quitting must not hang on a program that can't be ended.
 const QUIT_LIMIT: Duration = Duration::from_secs(8);
+/// How long one agent may take to say whether it is ready, or to list its models.
+const LOOK_LIMIT: Duration = Duration::from_secs(45);
 static TURN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// A chat in the app may only read or suggest.
@@ -152,6 +154,26 @@ impl AgentHost {
         let cli = cli::choosable(cli)?;
         self.config.save(&SavedAgent::Cli { cli, model })?;
         self.drop_other_chat()
+    }
+
+    /// What each agent a chat may use would show, or only one of them. Sends nothing to a model.
+    pub async fn list_cli(
+        &self,
+        only: Option<CliKind>,
+        helper: &Path,
+    ) -> Result<Vec<CliAgent>, AgentError> {
+        let kinds = match only {
+            Some(kind) => vec![cli::choosable(kind)?],
+            None => cli::CHOICES.into(),
+        };
+        let state = |kind| async move {
+            cli::check(kind, helper, self.config.program(kind).as_deref()).await
+        };
+        let models = |kind| async move {
+            let program = cli::program(kind, helper, self.config.program(kind).as_deref())?;
+            cli::models(kind, &program).await
+        };
+        Ok(cli::list(&kinds, LOOK_LIMIT, state, models).await)
     }
 
     /// Keeps where the person says an agent's program is, for when the search misses it.

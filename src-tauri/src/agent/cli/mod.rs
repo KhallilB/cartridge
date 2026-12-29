@@ -16,10 +16,14 @@ mod tests;
 
 use std::env::consts::EXE_SUFFIX;
 use std::fs::File;
+use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::AgentError;
@@ -95,6 +99,56 @@ pub fn choosable(cli: CliKind) -> Result<CliKind, AgentError> {
     match cli {
         CliKind::Agy => Err(AgentError::NotLimited(cli)),
         _ => Ok(cli),
+    }
+}
+
+/// The agents a chat may use.
+pub const CHOICES: [CliKind; 2] = [CliKind::ClaudeCode, CliKind::Codex];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CliAgent {
+    pub kind: CliKind,
+    pub state: AgentState,
+    /// Empty still leaves the agent's default model.
+    pub models: Vec<AgentModel>,
+}
+
+/// Looks at the agents at the same time, so one that hangs or fails holds nothing back.
+pub async fn list<S, M>(
+    kinds: &[CliKind],
+    limit: Duration,
+    state: impl Fn(CliKind) -> S,
+    models: impl Fn(CliKind) -> M,
+) -> Vec<CliAgent>
+where
+    S: Future<Output = AgentState>,
+    M: Future<Output = Result<Vec<AgentModel>, AgentError>>,
+{
+    let looks = kinds
+        .iter()
+        .map(|&kind| look(kind, limit, state(kind), models(kind)));
+    join_all(looks).await
+}
+
+async fn look(
+    kind: CliKind,
+    limit: Duration,
+    state: impl Future<Output = AgentState>,
+    models: impl Future<Output = Result<Vec<AgentModel>, AgentError>>,
+) -> CliAgent {
+    let state = timeout(limit, state).await;
+    let state = state.unwrap_or_else(|_| AgentState::Unusable {
+        reason: format!("{} took too long to answer.", kind.name()),
+    });
+    // Asking starts the program again, which only a ready agent is worth.
+    let models = match state {
+        AgentState::Ready { .. } => timeout(limit, models).await.ok().and_then(Result::ok),
+        _ => None,
+    };
+    CliAgent {
+        kind,
+        state,
+        models: models.unwrap_or_default(),
     }
 }
 

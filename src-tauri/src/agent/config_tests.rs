@@ -338,24 +338,41 @@ fn a_damaged_settings_file_is_named_in_plain_words() {
 }
 
 #[test]
-fn a_damaged_list_of_programs_is_an_error_and_stays_as_it_was() {
+fn a_damaged_list_of_programs_is_set_aside_by_the_next_pick() {
     let dir = tempfile::tempdir().expect("folder");
     let store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
     let file = dir.path().join("agent-programs.json");
-    let why = "Cartridge can't read its list of agent programs (agent-programs.json).";
-    let pick = || store.save_program(CliKind::Codex, dir.path());
+    let aside = dir.path().join("agent-programs.damaged.json");
 
+    for damaged in ["{ ", "[ "] {
+        std::fs::write(&file, damaged).expect("write");
+        assert_eq!(store.program(CliKind::Codex), None);
+        assert_eq!(std::fs::read_to_string(&file).expect("untouched"), damaged);
+
+        store
+            .save_program(CliKind::Codex, dir.path())
+            .expect("saved");
+        assert_eq!(store.program(CliKind::Codex).as_deref(), Some(dir.path()));
+        // The newer damaged list replaces the older one.
+        assert_eq!(std::fs::read_to_string(&aside).expect("kept"), damaged);
+    }
+}
+
+#[test]
+fn a_damaged_list_that_cant_be_set_aside_is_left_alone() {
+    let dir = tempfile::tempdir().expect("folder");
+    let store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    let file = dir.path().join("agent-programs.json");
     std::fs::write(&file, "{ ").expect("write");
-    let read = store.program(CliKind::Codex).expect_err("damaged");
-    assert_eq!(read.to_string(), why);
-    assert_eq!(pick().expect_err("damaged").to_string(), why);
+    // A file can't be renamed onto a folder.
+    std::fs::create_dir_all(dir.path().join("agent-programs.damaged.json/in-the-way"))
+        .expect("folder");
+
+    let error = store.save_program(CliKind::Codex, dir.path());
+
+    assert_eq!(
+        error.expect_err("not saved").to_string(),
+        "Cartridge can't read its list of agent programs (agent-programs.json)."
+    );
     assert_eq!(std::fs::read_to_string(&file).expect("kept"), "{ ");
-
-    // Not a file at all, so it can't be read.
-    std::fs::remove_file(&file).expect("removed");
-    std::fs::create_dir(&file).expect("folder");
-    assert_eq!(pick().expect_err("unreadable").to_string(), why);
-
-    std::fs::remove_dir(&file).expect("removed");
-    assert_eq!(store.program(CliKind::Codex), Ok(None));
 }

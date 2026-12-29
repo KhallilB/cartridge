@@ -218,16 +218,16 @@ impl AgentHost {
         let looked = async {
             let _turn = turn.lock().await;
             let places = &self.places();
-            let chosen = &self.config.program(kind)?;
+            let chosen = &self.config.program(kind);
             let state =
                 |kind| async move { cli::check(places, kind, helper, chosen.as_deref()).await };
             let models = |kind| async move {
                 let program = cli::program(places, kind, helper, chosen.as_deref())?;
                 cli::models(kind, &program).await
             };
-            Ok(cli::list(&[kind], LOOK_LIMIT, state, models).await)
+            cli::list(&[kind], LOOK_LIMIT, state, models).await
         };
-        self.running(&stop, looked).await?
+        self.running(&stop, looked).await
     }
 
     fn newest_look(
@@ -289,7 +289,15 @@ impl AgentHost {
             let why = "Choose the agent's program file.";
             return Err(AgentError::InvalidParams(why.into()));
         }
-        self.config.save_program(cli, path)
+        let changed = self.config.program(cli).as_deref() != Some(path);
+        self.config.save_program(cli, path)?;
+        // A running chat would keep talking to the program it started.
+        if changed {
+            if let Some(project_id) = self.conversation.clear_program(cli) {
+                self.emit(&project_id, StudioEventKind::AgentChatCleared, json!({}));
+            }
+        }
+        Ok(())
     }
 
     fn drop_other_chat(&self) -> Result<(), AgentError> {
@@ -427,7 +435,7 @@ impl AgentHost {
         }
         let (key, helper) =
             open_key(project_id, cli.program()).map_err(|e| AgentError::Internal(e.to_string()))?;
-        let chosen = self.config.program(cli)?;
+        let chosen = self.config.program(cli);
         let options = StartOptions {
             program: cli::program(&self.places(), cli, &helper, chosen.as_deref())?,
             helper,

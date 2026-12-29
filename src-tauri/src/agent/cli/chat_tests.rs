@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::env::consts::EXE_SUFFIX;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -344,6 +345,36 @@ async fn the_message_after_stop_waits_until_the_stopped_reply_has_ended() {
         .collect();
     assert_eq!(errors, [(&turn, &json!("TURN_CANCELLED"))]);
     assert!(!shown.iter().any(|e| e.payload["delta"] == "late"));
+}
+
+#[tokio::test]
+async fn picking_another_program_for_the_chats_agent_ends_its_chat() {
+    let program = Lifeline::new().await;
+    let mut app = App::new(json!([
+        { "connect": program.address },
+        { "expect": "say" }, text("One"), { "print": ["done"] },
+        { "expect": "say" }, text("Two"), { "print": ["done"] },
+    ]))
+    .await;
+    let first = PathBuf::from(scripted_agent::PROGRAM);
+    let second = app.folder.path().join(format!("other{EXE_SUFFIX}"));
+    std::fs::copy(&first, &second).expect("copy");
+    let pick = |app: &App, cli, path| app.host.set_program(cli, path).expect("picked");
+
+    pick(&app, CliKind::Scripted, &first);
+    assert_eq!(answer(app.send("a")).await.as_deref(), Ok("One"));
+    let running = program.connected().await;
+
+    pick(&app, CliKind::Scripted, &first);
+    pick(&app, CliKind::Codex, &second);
+    assert_eq!(answer(app.send("b")).await.as_deref(), Ok("Two"));
+    let cleared = |e: &StudioEvent| e.kind == StudioEventKind::AgentChatCleared;
+    assert!(!app.seen_so_far().iter().any(cleared));
+
+    pick(&app, CliKind::Scripted, &second);
+    assert_ends(running).await;
+    assert!(app.seen_so_far().iter().any(cleared));
+    assert_eq!(answer(app.send("c")).await.as_deref(), Ok("One"));
 }
 
 #[tokio::test]

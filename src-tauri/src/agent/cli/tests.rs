@@ -13,7 +13,7 @@ use super::{find, list, startable, AgentModel, AgentState, Billing, CliAgent, Cl
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
 #[cfg(unix)]
-use crate::agent::host::AgentSendInput;
+use crate::agent::host::{AgentHost, AgentSendInput};
 use crate::agent::host_tests::setup_host;
 #[cfg(unix)]
 use crate::mcp::chat_key::ChatKeys;
@@ -110,10 +110,10 @@ async fn only_a_program_that_starts_without_a_shell_can_be_chosen() {
 
     let restarted = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
     assert_eq!(
-        restarted.program(CliKind::ClaudeCode),
-        Ok(Some(built.into()))
+        restarted.program(CliKind::ClaudeCode).as_deref(),
+        Some(built)
     );
-    assert_eq!(restarted.program(CliKind::Codex), Ok(Some(good)));
+    assert_eq!(restarted.program(CliKind::Codex), Some(good));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -205,7 +205,7 @@ async fn a_picked_program_is_kept_and_its_agent_looked_at_again() {
     assert_eq!(cancelled.await, Ok(None));
     let refused = host.program_picked(CliKind::Codex, Some(folder.path()), &no_helper);
     assert!(matches!(refused.await, Err(AgentError::InvalidParams(_))));
-    assert_eq!(saved().program(CliKind::Codex), Ok(None));
+    assert_eq!(saved().program(CliKind::Codex), None);
 
     let looked = host.program_picked(CliKind::Codex, Some(&picked), &no_helper);
     let expected = CliAgent {
@@ -214,7 +214,7 @@ async fn a_picked_program_is_kept_and_its_agent_looked_at_again() {
         models: Vec::new(),
     };
     assert_eq!(looked.await, Ok(Some(expected)));
-    assert_eq!(saved().program(CliKind::Codex), Ok(Some(picked)));
+    assert_eq!(saved().program(CliKind::Codex), Some(picked));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -243,8 +243,8 @@ async fn a_program_that_is_not_that_agent_is_never_saved() {
     }
 
     let saved = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
-    assert_eq!(saved.program(CliKind::ClaudeCode), Ok(Some(claude)));
-    assert_eq!(saved.program(CliKind::Codex), Ok(Some(codex)));
+    assert_eq!(saved.program(CliKind::ClaudeCode), Some(claude));
+    assert_eq!(saved.program(CliKind::Codex), Some(codex));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -271,7 +271,7 @@ async fn an_npm_link_is_kept_when_the_picker_gives_what_it_leads_to() {
     picked.await.expect("picked");
 
     let saved = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
-    assert_eq!(saved.program(CliKind::Codex), Ok(Some(link)));
+    assert_eq!(saved.program(CliKind::Codex), Some(link));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -388,11 +388,9 @@ fn only_a_full_path_can_be_started() {
     assert!(!startable(&relative));
 }
 
+/// A signed-in stand-in for Claude Code with one model, which notes how it was started.
 #[cfg(unix)]
-#[tokio::test]
-async fn the_chosen_program_serves_the_check_the_models_and_the_chat() {
-    let (dir, host, ..) = setup_host("chosen-used").await;
-    let folder = tempfile::tempdir().expect("folder");
+fn stand_in_claude(folder: &tempfile::TempDir, name: &str) -> (PathBuf, PathBuf) {
     let log = folder.path().join("asked");
     let introduction = json!({ "type": "control_response", "response": {
         "subtype": "success", "request_id": "initialize", "response": {
@@ -405,14 +403,13 @@ async fn the_chosen_program_serves_the_check_the_models_and_the_chat() {
          *) read -r line; echo '{introduction}' ;;\nesac",
         log.display()
     );
-    let chosen = script(&folder, "chosen", &body);
-    host.set_program(CliKind::ClaudeCode, &chosen)
-        .expect("picked");
-    let helper = put(&folder, "helper");
+    (script(folder, name, &body), log)
+}
 
-    let listed = host.list_cli(Some(CliKind::ClaudeCode), &helper).await;
-
-    let expected = CliAgent {
+/// What the list shows for that stand-in.
+#[cfg(unix)]
+fn ready_stand_in() -> CliAgent {
+    CliAgent {
         kind: CliKind::ClaudeCode,
         state: AgentState::Ready {
             billing: Billing::ApiKey,
@@ -423,9 +420,17 @@ async fn the_chosen_program_serves_the_check_the_models_and_the_chat() {
             name: "Made Up".into(),
             is_default: false,
         }],
-    };
-    assert_eq!(listed, Ok(vec![expected]));
+    }
+}
 
+/// Whether a chat started the stand-in. It ends without a reply.
+#[cfg(unix)]
+async fn chat_starts_it(
+    host: Arc<AgentHost>,
+    folder: &tempfile::TempDir,
+    helper: PathBuf,
+    log: &Path,
+) -> bool {
     let (keys, key_folder) = (ChatKeys::default(), folder.path().to_owned());
     let host = Arc::into_inner(host).expect("the only one");
     let host = host.with_programs(move |project, agent| {
@@ -436,11 +441,48 @@ async fn the_chosen_program_serves_the_check_the_models_and_the_chat() {
         project_id: "proj-1".into(),
         prompt: "made up".into(),
     };
-    // The stand-in ends without a reply.
     host.send_message(question).await.expect_err("no reply");
+    let asked = std::fs::read_to_string(log).expect("log");
+    asked.lines().any(|line| line.contains("--mcp-config="))
+}
 
-    let asked = std::fs::read_to_string(&log).expect("log");
-    assert!(asked.lines().any(|line| line.contains("--mcp-config=")));
+#[cfg(unix)]
+#[tokio::test]
+async fn the_chosen_program_serves_the_check_the_models_and_the_chat() {
+    let (dir, host, ..) = setup_host("chosen-used").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let (chosen, log) = stand_in_claude(&folder, "chosen");
+    host.set_program(CliKind::ClaudeCode, &chosen)
+        .expect("picked");
+    let helper = put(&folder, "helper");
+
+    let listed = host.list_cli(Some(CliKind::ClaudeCode), &helper).await;
+
+    assert_eq!(listed, Ok(vec![ready_stand_in()]));
+    assert!(chat_starts_it(host, &folder, helper, &log).await);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_damaged_list_of_programs_leaves_the_usual_search_working() {
+    let (dir, host, ..) = setup_host("damaged-list").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let (_, log) = stand_in_claude(&folder, "claude");
+    let places = AgentPlaces {
+        bin_dirs: vec![folder.path().into()],
+        claude_config: PathBuf::new(),
+        codex_config: PathBuf::new(),
+    };
+    let host = Arc::into_inner(host).expect("the only one");
+    let host = Arc::new(host.searching(places));
+    std::fs::write(dir.join("agent-programs.json"), "{ ").expect("damaged");
+    let helper = put(&folder, "helper");
+
+    let listed = host.list_cli(Some(CliKind::ClaudeCode), &helper).await;
+
+    assert_eq!(listed, Ok(vec![ready_stand_in()]));
+    assert!(chat_starts_it(host, &folder, helper, &log).await);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

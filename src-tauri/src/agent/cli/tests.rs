@@ -1,20 +1,30 @@
+use std::collections::BTreeMap;
 use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::json;
 use tokio::sync::Barrier;
 
-use super::{find, list, AgentModel, AgentState, Billing, CliAgent, CliKind, CHOICES};
+#[cfg(unix)]
+use super::process_tests::{assert_ends, Lifeline, Script};
+use super::{find, list, startable, AgentModel, AgentState, Billing, CliAgent, CliKind, CHOICES};
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
+#[cfg(unix)]
+use crate::agent::host::AgentSendInput;
 use crate::agent::host_tests::setup_host;
+#[cfg(unix)]
+use crate::mcp::chat_key::ChatKeys;
 use crate::mcp::outside_agents::AgentPlaces;
 
 /// A file that can be started, as far as finding it goes.
 fn put(folder: &tempfile::TempDir, name: &str) -> PathBuf {
     let path = folder.path().join(name);
-    std::fs::write(&path, "#!/bin/sh\n").expect("file");
+    // Windows starts a `.exe`, which begins with `MZ`.
+    let header = if cfg!(windows) { "MZ" } else { "#!/bin/sh\n" };
+    std::fs::write(&path, header).expect("file");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -61,6 +71,8 @@ fn a_program_chosen_by_hand_serves_while_it_is_there() {
     let find = || find(&places, CliKind::Codex, &helper, Some(&chosen));
 
     assert_eq!(find(), Ok(chosen.clone()));
+    std::fs::write(&chosen, "echo made-up\n").expect("replaced, with no header");
+    assert_eq!(find(), Err(AgentState::NotFound));
     std::fs::remove_file(&chosen).expect("removed, as by an update");
     assert_eq!(find(), Err(AgentState::NotFound));
 }
@@ -100,10 +112,10 @@ async fn only_a_program_that_starts_without_a_shell_can_be_chosen() {
 
     let restarted = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
     assert_eq!(
-        restarted.program(CliKind::ClaudeCode).as_deref(),
-        Some(built)
+        restarted.program(CliKind::ClaudeCode),
+        Ok(Some(built.into()))
     );
-    assert_eq!(restarted.program(CliKind::Codex), Some(good));
+    assert_eq!(restarted.program(CliKind::Codex), Ok(Some(good)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -167,12 +179,27 @@ async fn an_agent_that_hangs_or_cant_list_models_hides_nothing() {
     assert_eq!(listed, expected);
 }
 
+/// A shell script in the folder, which may be picked as an agent.
+#[cfg(unix)]
+fn script(folder: &tempfile::TempDir, name: &str, body: &str) -> PathBuf {
+    let path = put(folder, name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script");
+    path
+}
+
+/// A stand-in that only says its version, as each agent words it.
+#[cfg(unix)]
+fn says(folder: &tempfile::TempDir, name: &str, version: &str) -> PathBuf {
+    script(folder, name, &format!("echo '{version}'"))
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn a_picked_program_is_kept_and_its_agent_looked_at_again() {
     let (dir, host, ..) = setup_host("picked-program").await;
     let folder = tempfile::tempdir().expect("folder");
-    let picked = put(&folder, &format!("made-up{EXE_SUFFIX}"));
-    // With no helper beside the app, no agent program is started.
+    let picked = says(&folder, "made-up", "codex-cli 1.0.0");
+    // With no helper beside the app, no agent is checked.
     let no_helper = folder.path().join("missing");
     let saved = || AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
 
@@ -180,7 +207,7 @@ async fn a_picked_program_is_kept_and_its_agent_looked_at_again() {
     assert_eq!(cancelled.await, Ok(None));
     let refused = host.program_picked(CliKind::Codex, Some(folder.path()), &no_helper);
     assert!(matches!(refused.await, Err(AgentError::InvalidParams(_))));
-    assert_eq!(saved().program(CliKind::Codex), None);
+    assert_eq!(saved().program(CliKind::Codex), Ok(None));
 
     let looked = host.program_picked(CliKind::Codex, Some(&picked), &no_helper);
     let expected = CliAgent {
@@ -189,17 +216,328 @@ async fn a_picked_program_is_kept_and_its_agent_looked_at_again() {
         models: Vec::new(),
     };
     assert_eq!(looked.await, Ok(Some(expected)));
-    assert_eq!(saved().program(CliKind::Codex), Some(picked));
+    assert_eq!(saved().program(CliKind::Codex), Ok(Some(picked)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The window may ask for the file picker, but never names what Cartridge will run.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_program_that_is_not_that_agent_is_never_saved() {
+    let (dir, host, ..) = setup_host("wrong-pick").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let no_helper = folder.path().join("missing");
+    let claude = says(&folder, "claude", "1.0.0 (Claude Code)");
+    let codex = says(&folder, "codex", "codex-cli 1.0.0");
+    let other = says(&folder, "other", "made-up 1.0.0");
+    let failing = script(&folder, "failing", "echo 'codex-cli 1.0.0'; exit 1");
+    let pick = |kind, path| host.program_picked(kind, Some(path), &no_helper);
+
+    pick(CliKind::ClaudeCode, &claude).await.expect("claude");
+    pick(CliKind::Codex, &codex).await.expect("codex");
+    for (kind, wrong, why) in [
+        (CliKind::Codex, &other, "That isn't Codex."),
+        (CliKind::Codex, &claude, "That isn't Codex."),
+        (CliKind::Codex, &failing, "That isn't Codex."),
+        (CliKind::ClaudeCode, &codex, "That isn't Claude Code."),
+    ] {
+        let refused = pick(kind, wrong).await;
+        assert_eq!(refused, Err(AgentError::InvalidParams(why.into())));
+    }
+
+    let saved = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    assert_eq!(saved.program(CliKind::ClaudeCode), Ok(Some(claude)));
+    assert_eq!(saved.program(CliKind::Codex), Ok(Some(codex)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The file picker may follow npm's link, and `node` is beside the link only.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_npm_link_is_kept_when_the_picker_gives_what_it_leads_to() {
+    let (dir, host, ..) = setup_host("npm-pick").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let prefix = folder.path();
+    let package = prefix.join("lib/node_modules/@made-up/codex/bin");
+    std::fs::create_dir_all(&package).expect("package");
+    std::fs::create_dir(prefix.join("bin")).expect("bin");
+    let node = says(&folder, "made-up-node", "codex-cli 1.0.0");
+    std::fs::rename(node, prefix.join("bin/made-up-node")).expect("node");
+    let target = package.join("codex.js");
+    std::fs::rename(put(&folder, "codex.js"), &target).expect("target");
+    std::fs::write(&target, "#!/usr/bin/env made-up-node\n").expect("target");
+    let link = prefix.join("bin/codex");
+    std::os::unix::fs::symlink(&target, &link).expect("link");
+
+    let no_helper = prefix.join("missing");
+    let picked = host.program_picked(CliKind::Codex, Some(&target), &no_helper);
+    picked.await.expect("picked");
+
+    let saved = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    assert_eq!(saved.program(CliKind::Codex), Ok(Some(link)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the window may send each command. A path or program from it must never be run.
 #[test]
-fn no_agent_command_takes_a_path_from_the_window() {
+fn each_agent_command_takes_exactly_its_known_arguments() {
     let bridge = include_str!("../../runtime/bridge.rs");
     let commands = bridge.split("#[tauri::command]").skip(1);
     let signatures = commands.filter_map(|command| command.split_once('{'));
-    for (signature, _) in signatures.filter(|(s, _)| s.contains("fn agent_")) {
-        assert!(!signature.to_lowercase().contains("path"), "{signature}");
+    let taken: BTreeMap<&str, Vec<&str>> = signatures
+        .filter_map(|(signature, _)| signature.split_once("fn "))
+        .filter_map(|(_, signature)| signature.split_once('('))
+        .filter(|(name, _)| name.starts_with("agent_"))
+        .map(|(name, arguments)| {
+            let parts: Vec<&str> = arguments.split(": ").collect();
+            // Tauri fills these two in itself.
+            let sent = parts.windows(2).filter(|pair| {
+                !pair[1].starts_with("State<") && !pair[1].starts_with("WebviewWindow")
+            });
+            let names = sent.filter_map(|pair| pair[0].split_whitespace().last());
+            (name, names.collect())
+        })
+        .collect();
+
+    let known: [(&str, &[&str]); 10] = [
+        ("agent_cancel_turn", &[]),
+        ("agent_choose_cli", &["kind", "model"]),
+        ("agent_cli_list", &["kind"]),
+        ("agent_configure", &["input"]),
+        ("agent_find_local_models", &[]),
+        ("agent_new_chat", &["project_id"]),
+        ("agent_pick_program", &["kind"]),
+        ("agent_send_message", &["input"]),
+        ("agent_status", &[]),
+        ("agent_test_connection", &["input"]),
+    ];
+    let known = known.map(|(name, names)| (name, names.to_vec()));
+    assert_eq!(taken, BTreeMap::from(known));
+}
+
+#[test]
+fn an_agent_reaches_the_window_in_the_shape_it_reads() {
+    let ready = |billing, ends: Option<&str>| AgentState::Ready {
+        billing,
+        sign_in_ends: ends.map(str::to_owned),
+    };
+    let unusable = AgentState::Unusable {
+        reason: "made up".into(),
+    };
+    let day = "2027-01-02T03:04:05Z";
+    let states = [
+        (
+            ready(Billing::SignIn, Some(day)),
+            json!({ "status": "ready", "billing": "sign_in", "sign_in_ends": day }),
+        ),
+        (
+            ready(Billing::ApiKey, None),
+            json!({ "status": "ready", "billing": "api_key", "sign_in_ends": null }),
+        ),
+        (
+            ready(Billing::Other("made-up".into()), None),
+            json!({ "status": "ready", "billing": { "other": "made-up" }, "sign_in_ends": null }),
+        ),
+        (AgentState::SignedOut, json!({ "status": "signed_out" })),
+        (AgentState::NotFound, json!({ "status": "not_found" })),
+        (
+            AgentState::HelperMissing,
+            json!({ "status": "helper_missing" }),
+        ),
+        (
+            unusable,
+            json!({ "status": "unusable", "reason": "made up" }),
+        ),
+    ];
+    for (state, shape) in states {
+        let agent = CliAgent {
+            kind: CliKind::ClaudeCode,
+            state,
+            models: vec![model()],
+        };
+        let models = json!([{ "id": "made-up", "name": "Made Up", "is_default": true }]);
+        let shape = json!({ "kind": "claude_code", "state": shape, "models": models });
+        assert_eq!(serde_json::to_value(agent).expect("json"), shape);
+    }
+}
+
+#[tokio::test]
+async fn only_a_ready_agent_is_asked_for_its_models() {
+    let not_ready = [
+        AgentState::SignedOut,
+        AgentState::NotFound,
+        AgentState::HelperMissing,
+        AgentState::Unusable {
+            reason: "made up".into(),
+        },
+    ];
+    for state in not_ready {
+        let state = |_| std::future::ready(state.clone());
+        let models = |kind: CliKind| async move { panic!("asked {kind:?} for models") };
+
+        list(&CHOICES, Duration::from_secs(5), state, models).await;
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_a_full_path_can_be_started() {
+    let here = std::env::current_dir().expect("folder");
+    let up: PathBuf = here.ancestors().skip(1).map(|_| "..").collect();
+    let relative = up.join(scripted_agent::PROGRAM.trim_start_matches('/'));
+
+    assert!(relative.is_file(), "the same program, by a relative path");
+    assert!(startable(Path::new(scripted_agent::PROGRAM)));
+    assert!(!startable(&relative));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_chosen_program_serves_the_check_the_models_and_the_chat() {
+    let (dir, host, ..) = setup_host("chosen-used").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let log = folder.path().join("asked");
+    let introduction = json!({ "type": "control_response", "response": {
+        "subtype": "success", "request_id": "initialize", "response": {
+            "account": { "apiProvider": "firstParty", "apiKeySource": "made-up" },
+            "models": [{ "value": "made-up", "displayName": "Made Up" }],
+        },
+    }});
+    let body = format!(
+        "echo \"$*\" >> '{}'\ncase \"$*\" in\n*'auth status'*) echo '{{\"loggedIn\":true}}' ;;\n\
+         *) read -r line; echo '{introduction}' ;;\nesac",
+        log.display()
+    );
+    let chosen = script(&folder, "chosen", &body);
+    host.set_program(CliKind::ClaudeCode, &chosen)
+        .expect("picked");
+    let helper = put(&folder, "helper");
+
+    let listed = host.list_cli(Some(CliKind::ClaudeCode), &helper).await;
+
+    let expected = CliAgent {
+        kind: CliKind::ClaudeCode,
+        state: AgentState::Ready {
+            billing: Billing::ApiKey,
+            sign_in_ends: None,
+        },
+        models: vec![AgentModel {
+            id: "made-up".into(),
+            name: "Made Up".into(),
+            is_default: false,
+        }],
+    };
+    assert_eq!(listed, Ok(vec![expected]));
+
+    let (keys, key_folder) = (ChatKeys::default(), folder.path().to_owned());
+    let host = Arc::into_inner(host).expect("the only one");
+    let host = host.with_programs(move |project, agent| {
+        Ok((keys.open(&key_folder, 1, project, agent)?, helper.clone()))
+    });
+    host.choose_cli(CliKind::ClaudeCode, None).expect("chosen");
+    let question = AgentSendInput {
+        project_id: "proj-1".into(),
+        prompt: "made up".into(),
+    };
+    // The stand-in ends without a reply.
+    host.send_message(question).await.expect_err("no reply");
+
+    let asked = std::fs::read_to_string(&log).expect("log");
+    assert!(asked.lines().any(|line| line.contains("--mcp-config=")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stand-in agent that can be picked like a real one: it never answers, and shows when it ends.
+#[cfg(unix)]
+fn stuck_agent(folder: &tempfile::TempDir, steps: &Script, lifeline: &Lifeline) -> PathBuf {
+    let steps = steps.save("stuck.json", &lifeline.stubborn());
+    let agent = put(folder, "stuck");
+    let run = format!(
+        "#!/bin/sh\nSCRIPTED_AGENT='{}' exec '{}'\n",
+        steps.display(),
+        scripted_agent::PROGRAM
+    );
+    std::fs::write(&agent, run).expect("script");
+    agent
+}
+
+/// Read without waiting, so nothing else gets to run first.
+#[cfg(unix)]
+fn has_ended(program: tokio::net::TcpStream) -> bool {
+    use std::io::Read;
+    let mut program = program.into_std().expect("socket");
+    matches!(program.read(&mut [0]), Ok(0))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_newer_look_ends_the_older_one_and_quitting_ends_them_all() {
+    let (dir, host, ..) = setup_host("looks").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let (steps, lifeline) = (Script::new(), Lifeline::new().await);
+    let agent = stuck_agent(&folder, &steps, &lifeline);
+    host.set_program(CliKind::Codex, &agent).expect("picked");
+    let helper = put(&folder, "helper");
+    let look = || {
+        let (host, helper) = (Arc::clone(&host), helper.clone());
+        tokio::spawn(async move { host.list_cli(Some(CliKind::Codex), &helper).await })
+    };
+
+    let older = look();
+    let first = lifeline.connected().await;
+    let newer = look();
+    assert_ends(first).await;
+    assert_eq!(older.await.expect("joined"), Err(AgentError::Cancelled));
+
+    let second = lifeline.connected().await;
+    host.shut_down().await;
+    assert!(has_ended(second), "quitting left a program running");
+    assert_eq!(newer.await.expect("joined"), Err(AgentError::Cancelled));
+    let after = host.list_cli(Some(CliKind::Codex), &helper).await;
+    assert_eq!(after, Err(AgentError::Cancelled));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The window refuses the whole list over one blank id or name, which would hide both agents.
+#[tokio::test]
+async fn a_model_with_a_blank_id_or_name_is_left_out() {
+    let blank = |id: &str, name: &str| AgentModel {
+        id: id.into(),
+        name: name.into(),
+        is_default: false,
+    };
+    let models = |_| async {
+        let listed = [blank("", "No id"), blank("no-name", " "), model()];
+        Ok(listed.into())
+    };
+
+    let listed = list(
+        &CHOICES,
+        Duration::from_secs(5),
+        |_| async { ready() },
+        models,
+    )
+    .await;
+
+    for agent in listed {
+        assert_eq!(agent.models, [model()]);
+    }
+}
+
+#[test]
+fn only_this_systems_kind_of_program_can_be_started() {
+    let folder = tempfile::tempdir().expect("folder");
+    let mac = cfg!(target_os = "macos");
+    let headers: [(&[u8], bool); 6] = [
+        (b"#!/bin/sh\n", !cfg!(windows)),
+        (b"\x7fELF", cfg!(unix) && !mac),
+        (b"\xcf\xfa\xed\xfe", mac),
+        (b"\xce\xfa\xed\xfe", mac),
+        (b"\xca\xfe\xba\xbe", mac),
+        (b"MZ\x90\x00", cfg!(windows)),
+    ];
+    for (header, here) in headers {
+        let program = put(&folder, &format!("made-up{EXE_SUFFIX}"));
+        std::fs::write(&program, header).expect("file");
+        assert_eq!(startable(&program), here, "{header:?}");
     }
 }

@@ -74,7 +74,7 @@ The last line became its own part of this screen (CRT-142): "Use Cartridge from 
 | Sign-in ends within 7 days **(call)** | Ready · sign-in ends Jan 27 | Show me how |
 | Signed out or expired | Sign in again | The command to copy, and Check again |
 | Not found | Not found on this computer | Choose the program…, and a link to its install page |
-| Too old or not limitable | Can't be used here yet | One line saying why |
+| Too old or not limitable | Can't be used here yet | One line saying why, and Check again |
 | Cartridge's own helper is missing | Cartridge's helper is missing | How to build it, as today |
 
 ### In the chat

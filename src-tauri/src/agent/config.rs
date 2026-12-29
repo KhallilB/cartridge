@@ -82,6 +82,8 @@ pub enum AgentError {
     NotConfigured,
     /// `agent-config.json` is there but can't be understood.
     DamagedSettings,
+    /// The same for `agent-programs.json`.
+    DamagedPrograms,
     Cancelled,
     Provider(String),
     /// HTTP 400 or 413: the provider refused this request, often for its size.
@@ -100,7 +102,7 @@ impl AgentError {
         match self {
             Self::InvalidParams(_) => "INVALID_PARAMS",
             Self::NotConfigured => "AGENT_NOT_CONFIGURED",
-            Self::DamagedSettings => "AGENT_SETTINGS_DAMAGED",
+            Self::DamagedSettings | Self::DamagedPrograms => "AGENT_SETTINGS_DAMAGED",
             Self::Cancelled => "TURN_CANCELLED",
             Self::Provider(_) | Self::Rejected(_) => "PROVIDER_ERROR",
             Self::Stopped(_) => "AGENT_STOPPED",
@@ -125,6 +127,10 @@ impl fmt::Display for AgentError {
             Self::NotConfigured => f.write_str("agent provider is not configured"),
             Self::DamagedSettings => f.write_str(
                 "Cartridge can't read its saved agent settings. Set up your agent again.",
+            ),
+            Self::DamagedPrograms => write!(
+                f,
+                "Cartridge can't read its list of agent programs ({AGENT_PROGRAMS_FILENAME})."
             ),
             Self::Cancelled => f.write_str("agent turn cancelled"),
             Self::SignedOut => f.write_str("Your agent is signed out. Sign in again."),
@@ -297,23 +303,25 @@ impl AgentConfigStore {
     }
 
     /// Where the person said this agent's program is.
-    pub fn program(&self, cli: CliKind) -> Option<PathBuf> {
-        self.programs().remove(&cli)
+    pub fn program(&self, cli: CliKind) -> Result<Option<PathBuf>, AgentError> {
+        Ok(self.programs()?.remove(&cli))
     }
 
     pub fn save_program(&self, cli: CliKind, path: &Path) -> Result<(), AgentError> {
-        let mut programs = self.programs();
+        let mut programs = self.programs()?;
         programs.insert(cli, path.to_owned());
         let file = self.config_path.with_file_name(AGENT_PROGRAMS_FILENAME);
         write_json_atomic(&file, &programs)
     }
 
-    /// A damaged file counts as empty: the agents are then searched for as usual.
-    fn programs(&self) -> BTreeMap<CliKind, PathBuf> {
+    /// Only a missing file is empty, so that the next pick can't erase one it couldn't read.
+    fn programs(&self) -> Result<BTreeMap<CliKind, PathBuf>, AgentError> {
         let file = self.config_path.with_file_name(AGENT_PROGRAMS_FILENAME);
-        let bytes = fs::read(file).ok();
-        let saved = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        saved.unwrap_or_default()
+        match fs::read(file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| AgentError::DamagedPrograms),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(_) => Err(AgentError::DamagedPrograms),
+        }
     }
 
     /// Reads settings without saving them; a missing key falls back to the endpoint's saved one.

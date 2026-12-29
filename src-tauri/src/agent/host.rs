@@ -18,6 +18,7 @@ use crate::agent::config::{
 use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::providers::{self, ChatMessage};
 use crate::mcp::chat_key::ChatKey;
+use crate::mcp::outside_agents::AgentPlaces;
 use crate::mcp::McpError;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::{
@@ -108,6 +109,8 @@ pub struct AgentHost {
     client: Client,
     conversation: Conversation,
     open_key: Option<Box<OpenKey>>,
+    /// Where to search for agent programs, if not on this computer.
+    places: Option<AgentPlaces>,
     /// Each running program holds this open until it has ended.
     programs: Arc<tokio::sync::RwLock<()>>,
 }
@@ -130,6 +133,7 @@ impl AgentHost {
             client,
             conversation: Conversation::default(),
             open_key: None,
+            places: None,
             programs: Arc::default(),
         })
     }
@@ -141,6 +145,24 @@ impl AgentHost {
     ) -> Self {
         self.open_key = Some(Box::new(open_key));
         self
+    }
+
+    /// Tests give their own places, so that none starts a real agent.
+    #[cfg(test)]
+    pub(super) fn searching(mut self, places: AgentPlaces) -> Self {
+        self.places = Some(places);
+        self
+    }
+
+    fn places(&self) -> AgentPlaces {
+        let here = || AgentPlaces::on_this_computer().ok();
+        let places = self.places.clone().or_else(here);
+        // Without a home folder there is nowhere to search.
+        places.unwrap_or_else(|| AgentPlaces {
+            bin_dirs: Vec::new(),
+            claude_config: PathBuf::new(),
+            codex_config: PathBuf::new(),
+        })
     }
 
     pub fn configure(&self, input: AgentConfigureInput) -> Result<AgentStatus, AgentError> {
@@ -171,11 +193,13 @@ impl AgentHost {
             Some(kind) => vec![cli::choosable(kind)?],
             None => cli::CHOICES.into(),
         };
+        let places = &self.places();
         let state = |kind| async move {
-            cli::check(kind, helper, self.config.program(kind).as_deref()).await
+            cli::check(places, kind, helper, self.config.program(kind).as_deref()).await
         };
         let models = |kind| async move {
-            let program = cli::program(kind, helper, self.config.program(kind).as_deref())?;
+            let chosen = self.config.program(kind);
+            let program = cli::program(places, kind, helper, chosen.as_deref())?;
             cli::models(kind, &program).await
         };
         Ok(cli::list(&kinds, LOOK_LIMIT, state, models).await)
@@ -340,8 +364,9 @@ impl AgentHost {
         }
         let (key, helper) =
             open_key(project_id, cli.program()).map_err(|e| AgentError::Internal(e.to_string()))?;
+        let chosen = self.config.program(cli);
         let options = StartOptions {
-            program: cli::program(cli, &helper, self.config.program(cli).as_deref())?,
+            program: cli::program(&self.places(), cli, &helper, chosen.as_deref())?,
             helper,
             manifest: key.manifest_path().to_owned(),
             model,

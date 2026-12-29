@@ -200,8 +200,13 @@ impl CliChat {
 }
 
 /// What the person would see for this agent. Sends nothing to a model.
-pub async fn check(cli: CliKind, helper: &Path, chosen: Option<&Path>) -> AgentState {
-    match (cli, installed(cli, helper, chosen)) {
+pub async fn check(
+    places: &AgentPlaces,
+    cli: CliKind,
+    helper: &Path,
+    chosen: Option<&Path>,
+) -> AgentState {
+    match (cli, find(places, cli, helper, chosen)) {
         (_, Err(state)) => state,
         (CliKind::ClaudeCode, Ok(program)) => claude::check(&program).await,
         (CliKind::Codex, Ok(program)) => codex::check(&program).await,
@@ -228,23 +233,23 @@ fn not_yet() -> AgentState {
 }
 
 /// The program to start for a chat.
-pub fn program(cli: CliKind, helper: &Path, chosen: Option<&Path>) -> Result<PathBuf, AgentError> {
+pub fn program(
+    places: &AgentPlaces,
+    cli: CliKind,
+    helper: &Path,
+    chosen: Option<&Path>,
+) -> Result<PathBuf, AgentError> {
     #[cfg(test)]
     if cli == CliKind::Scripted {
         return Ok(scripted_agent::PROGRAM.into());
     }
-    installed(cli, helper, chosen).map_err(|state| {
+    find(places, cli, helper, chosen).map_err(|state| {
         AgentError::Stopped(match state {
             AgentState::Unusable { reason } => reason,
             AgentState::HelperMissing => "Cartridge's helper is missing.".into(),
             _ => format!("{} was not found on this computer.", cli.name()),
         })
     })
-}
-
-fn installed(cli: CliKind, helper: &Path, chosen: Option<&Path>) -> Result<PathBuf, AgentState> {
-    let places = AgentPlaces::on_this_computer().map_err(|_| AgentState::NotFound)?;
-    find(&places, cli, helper, chosen)
 }
 
 /// Whether the system starts this file itself. One with no header would be handed to `/bin/sh`.

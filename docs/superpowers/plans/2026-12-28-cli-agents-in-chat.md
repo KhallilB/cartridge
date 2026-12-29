@@ -123,6 +123,10 @@ impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken
 
 **Interfaces:** Consumes Task 3. Runs `codex app-server` over stdin and stdout.
 
+**Two PRs:** first start Codex, confirm every limit, list models and check sign-in, with messages still refused. Then messages, replies and Stop.
+
+**Found while building:** turning features off is not enough. `thread/start` also needs `environments: []` (behind `experimentalApi`), or the edit tool stays and gives away what is in a file. Skills are turned off through `skills.config`. The running program must then confirm its environments, features, servers, web search, other agents and `notify`. Billing comes from `account/read`, because `login status` only says whether someone is signed in.
+
 - [ ] **Step 1:** Write tests: `lists_models_without_a_message` (`model/list`, hidden ones left out), `reads_sign_in` (`login status` exit code), `turns_off_every_feature_but_the_tool_link` (from a sample `features list`: everything on is disabled except names starting `code_mode_`; an unreadable list is `NotLimited`), `turns_off_every_server_in_the_persons_settings` (including one named `cartridge` and one with a quoted name), `another_servers_tools_stop_the_chat_before_the_first_message` (`mcpServerStatus/list`), `streams_a_reply`, `stop_keeps_the_conversation` (`turn/interrupt`), `declines_every_request_it_does_not_know`.
 - [ ] **Step 2:** They fail. **Step 3:** Implement: `thread/start` with `sandbox: "read-only"`, `approvalPolicy: "never"`, `ephemeral: true`. **Step 4:** They pass.
 - [ ] **Step 5:** By hand: the break-out test, and one message with an Ollama model from the list. If that model fails, leave out models whose service isn't the sign-in's, and say so in the ticket.

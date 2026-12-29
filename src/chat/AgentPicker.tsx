@@ -1,5 +1,4 @@
-import { Button, CopyableText, Disclosure, Link, RadioGroup, Select, Status } from "@kb.ui/react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { Button, CopyableText, Disclosure, RadioGroup, Select, Status } from "@kb.ui/react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import type { AgentAccess, CliAgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
@@ -78,13 +77,10 @@ export function AgentPicker(props: AgentPickerProps) {
   };
   const choose = (kind: CliKind, model: string | null) =>
     attempt(async () => onStatus(await agents.choose(kind, model)));
-  const locate = ({ kind, name }: Choice) =>
+  const locate = (kind: CliKind) =>
     attempt(async () => {
-      const title = `Choose the ${name} program`;
-      const path = await open({ title, multiple: false, directory: false });
-      if (typeof path !== "string") return;
-      await agents.setProgram(kind, path);
-      await check(kind);
+      const found = await agents.pickProgram(kind);
+      if (found) setLooks((prev) => ({ ...prev, [kind]: found }));
     });
 
   const helperMissing = Object.values(looks).some(
@@ -111,7 +107,7 @@ export function AgentPicker(props: AgentPickerProps) {
             savedModel={status?.cli === choice.kind ? status.model : null}
             onModel={(model) => void choose(choice.kind, model)}
             onCheck={() => void check(choice.kind)}
-            onLocate={() => void locate(choice)}
+            onLocate={() => void locate(choice.kind)}
           />
         ))}
       </RadioGroup>
@@ -229,9 +225,14 @@ function AgentOffer({ choice, look, savedModel, onModel, onCheck, onLocate }: Ag
           >
             Choose the program…
           </Button>
-          <Link href={install} target="_blank" rel="noreferrer noopener">
-            How to install {name}
-          </Link>
+          {/* The window can't open a browser page, so the address is there to copy. */}
+          <CopyableText
+            label={`How to install ${name}`}
+            value={install}
+            format="text"
+            linkify={false}
+            copyLabel={`Copy ${name} install address`}
+          />
         </>
       );
     case "unusable":

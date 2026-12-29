@@ -1,12 +1,9 @@
 // @vitest-environment jsdom
-import { open } from "@tauri-apps/plugin-dialog";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentAccess, CliAgentAccess } from "../ipc/client";
 import type { AgentStatus, CliAgent, CliKind, CliModel, CliState } from "../ipc/types";
 import { AgentPicker } from "./AgentPicker";
-
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 afterEach(() => {
   cleanup();
@@ -52,7 +49,7 @@ function makeAgents(looks: Looks = {}): CliAgentAccess {
       cli,
       model: chosen,
     })),
-    setProgram: vi.fn(async () => {}),
+    pickProgram: vi.fn(async () => null),
   };
 }
 
@@ -97,11 +94,12 @@ describe("AgentPicker", () => {
     expect((radio(name) as HTMLElement).getAttribute("aria-disabled")).toBe("true");
   });
 
-  it("links to the install page of an agent that isn't found", async () => {
+  it("gives the install address to copy, since the window can't open a page", async () => {
     show(makeAgents({ codex: { state: { status: "not_found" } } }));
     expect(await row("Codex").findByText("Not found on this computer")).toBeTruthy();
-    const link = row("Codex").getByRole("link", { name: "How to install Codex" });
-    expect(link.getAttribute("href")).toBe("https://developers.openai.com/codex/cli");
+    expect(row("Codex").getByText("https://developers.openai.com/codex/cli")).toBeTruthy();
+    expect(row("Codex").getByRole("button", { name: "Copy Codex install address" })).toBeTruthy();
+    expect(row("Codex").queryByRole("link")).toBeNull();
   });
 
   it("says why an agent can't be used", async () => {
@@ -197,18 +195,24 @@ describe("AgentPicker", () => {
     expect(vi.mocked(agents.list).mock.calls).toEqual([["codex"]]);
   });
 
-  it("saves a program chosen by hand, then checks that agent", async () => {
-    const looks: Looks = { codex: { state: { status: "not_found" } } };
-    const agents = makeAgents(looks);
-    vi.mocked(open).mockResolvedValue("/made-up/codex");
-    vi.mocked(agents.setProgram).mockImplementation(async () => {
-      looks.codex = {};
-    });
+  it("shows what the desktop found once a program is chosen", async () => {
+    const agents = makeAgents({ codex: { state: { status: "not_found" } } });
     show(agents);
+    const choose = () => row("Codex").getByRole("button", { name: "Choose the Codex program…" });
+    await row("Codex").findByRole("button", { name: "Choose the Codex program…" });
 
-    fireEvent.click(await row("Codex").findByRole("button", { name: "Choose the Codex program…" }));
+    // Cancelled first: nothing changes.
+    fireEvent.click(choose());
+    await waitFor(() => expect(agents.pickProgram).toHaveBeenCalledWith("codex"));
+    expect(row("Codex").getByText("Not found on this computer")).toBeTruthy();
+
+    vi.mocked(agents.pickProgram).mockResolvedValueOnce({
+      kind: "codex",
+      state: ready(),
+      models: [],
+    });
+    fireEvent.click(choose());
     expect(await row("Codex").findByText("Ready")).toBeTruthy();
-    expect(agents.setProgram).toHaveBeenCalledWith("codex", "/made-up/codex");
   });
 
   it("shows one agent while the other is still being checked", async () => {

@@ -231,4 +231,22 @@ describe("AgentMenu", () => {
     await act(async () => {});
     expect(names()).toHaveLength(4);
   });
+
+  it("ignores what an earlier opening heard", async () => {
+    const agents = makeAgents();
+    let answer = (_: CliAgent) => {};
+    const slow = new Promise<CliAgent>((resolve) => {
+      answer = resolve;
+    });
+    agents.check.mockImplementation(async (kind) => (kind === "codex" ? slow : signedOut(kind)));
+    show({ agents });
+    await open();
+    await act(async () => {});
+    await close();
+
+    agents.check.mockImplementation(async (kind) => (kind === "codex" ? slow : ready(kind)));
+    await open();
+    await act(async () => answer(ready("codex")));
+    expect(names()).toHaveLength(4);
+  });
 });

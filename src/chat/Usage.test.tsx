@@ -295,7 +295,8 @@ describe("a reset time that passes", () => {
     await wait(1);
     expect(reads.planUsage).toHaveBeenCalledTimes(2);
     await reads.answer(limits(past));
-    await wait(HOUR);
+    // Long enough to see a loop, and short enough for one to end the test rather than hang it.
+    await wait(100);
     expect(reads.planUsage).toHaveBeenCalledTimes(2);
   });
 });

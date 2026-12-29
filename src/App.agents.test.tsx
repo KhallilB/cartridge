@@ -450,6 +450,12 @@ describe("in the chat", () => {
     expect(log.textContent).not.toContain(NEXT);
   });
 
+  it("leaves the failure in the log to the log to announce", async () => {
+    const log = await failed("INTERNAL", "made up");
+    await waitFor(() => expect(log.textContent).toContain("The agent couldn't finish."));
+    expect(within(log).queryByRole("alert")).toBeNull();
+  });
+
   it.each([
     [true, `Stopped. ${NEXT}`],
     [false, "Stopped"],

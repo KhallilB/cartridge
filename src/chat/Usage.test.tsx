@@ -3,7 +3,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAccess, CliAgentAccess, StudioClient } from "../ipc/client";
-import type { AgentStatus, CliKind, CliModel, PlanLimit, PlanUsage } from "../ipc/types";
+import type {
+  AgentStatus,
+  AgentTurnReply,
+  CliKind,
+  CliModel,
+  PlanLimit,
+  PlanUsage,
+  StudioEvent,
+} from "../ipc/types";
 import { AgentChatPane, type AgentChatPaneProps } from "./AgentChatPane";
 import { shareChecks } from "./agents";
 
@@ -147,6 +155,78 @@ const bars = () =>
       document.getElementById(bar.getAttribute("aria-labelledby") ?? "")?.textContent,
       plain(bar.getAttribute("aria-valuetext")),
     ]);
+
+async function say(text = "Made up") {
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: text } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  });
+}
+/** Answers each message with the next of these. */
+function replies(...each: AgentTurnReply["usage"][]): AgentAccess["sendMessage"] {
+  return async () => ({ turn_id: "t1", content: "Done", tool_calls: 0, usage: each.shift() });
+}
+const held54k = (window: number | null, held = 54_000) => ({
+  limits: [],
+  tokens: { used: held, window },
+});
+const event = (seq: number, kind: string, payload: unknown = {}): StudioEvent => ({
+  seq,
+  project_id: "proj-1",
+  kind,
+  payload,
+  timestamp_ms: seq,
+});
+
+describe("this chat in the picker", () => {
+  it("says how full it is from the newest reply, and nothing before one", async () => {
+    show({ send: replies(held54k(200_000), undefined, held54k(200_000, 208_000)) });
+    await open();
+    expect(usage()).not.toContain("This chat");
+    await close();
+
+    await say();
+    await open();
+    const full = ["This chat", "27% full · 54,000 of 200,000 tokens"];
+    expect(bars()).toEqual([full]);
+    await close();
+
+    // A reply that says nothing of its size leaves the last one.
+    await say();
+    await open();
+    expect(bars()).toEqual([full]);
+    await close();
+
+    await say();
+    await open();
+    expect(bars()).toEqual([["This chat", "104% full · 208,000 of 200,000 tokens"]]);
+  });
+
+  it.each<[string, AgentStatus]>([
+    ["a model of unknown size", saved("codex")],
+    ["an API key", saved(null, { provider: "anthropic", model: "made-up", has_key: true })],
+  ])("counts the tokens with no bar for %s", async (_, agentStatus) => {
+    const reads = held();
+    show({ agentStatus, planUsage: reads.planUsage, send: replies(held54k(null)) });
+    await say();
+    await open();
+    expect(usage()).toContain("This chat 54,000 tokens used");
+    expect(bars()).toEqual([]);
+    expect(reads.planUsage).toHaveBeenCalledTimes(agentStatus.cli ? 1 : 0);
+  });
+
+  it.each<[string, StudioEvent, boolean]>([
+    ["a new chat", event(2, "agent.chat_cleared"), false],
+    ["a chat that ended", event(2, "agent.error", { chat_ended: true }), false],
+    ["a failure the chat survives", event(2, "agent.error", { chat_ended: false }), true],
+  ])("forgets its size only when the chat is gone: %s", async (_, next, kept) => {
+    const { change } = show({ send: replies(held54k(200_000)) });
+    await say();
+    change({ activity: [next] });
+    await open();
+    expect(bars()).toHaveLength(kept ? 1 : 0);
+  });
+});
 
 describe("the plan in the picker", () => {
   it("reads it for the agent in use as the picker opens", async () => {

@@ -1,4 +1,4 @@
-import type { PlanLimit, PlanUsage } from "../ipc/types";
+import type { PlanLimit, PlanUsage, StudioEvent } from "../ipc/types";
 
 /** The newest known of one agent's plan. Held in memory only. */
 export interface Plan {
@@ -20,6 +20,14 @@ export function afterRead(plan: Plan | undefined, found: PlanUsage): Plan {
     return at < 0 ? before.length : at;
   };
   return { status: found.status, limits: [...found.limits].sort((a, b) => row(a) - row(b)) };
+}
+
+/** A new chat, or a failure that took the chat with it. */
+export function endsChat({ kind, payload }: StudioEvent): boolean {
+  if (kind === "agent.chat_cleared") return true;
+  return (
+    kind === "agent.error" && (payload as { chat_ended?: unknown } | null)?.chat_ended === true
+  );
 }
 
 const DAY = 24 * 60;

@@ -1,5 +1,5 @@
 import { Progress } from "@kb.ui/react";
-import type { CliKind } from "../ipc/types";
+import type { ChatUsage, CliKind } from "../ipc/types";
 import { type Plan, limitName, resetWhen } from "./usage";
 
 const PLAN_NAMES: Readonly<Record<CliKind, string>> = { claude_code: "Claude", codex: "Codex" };
@@ -11,23 +11,46 @@ export interface UsageSectionProps {
   readonly plan: Plan | undefined;
   /** Keeps room for two limits, so that no row moves when they arrive. */
   readonly room: boolean;
+  /** Null until a reply says how much the chat holds. */
+  readonly tokens: ChatUsage["tokens"];
 }
 
-/** How much of the plan is used. */
-export function UsageSection({ kind, plan, room }: UsageSectionProps) {
+/** How much of the plan and of this chat is used. */
+export function UsageSection({ kind, plan, room, tokens }: UsageSectionProps) {
   const shown = plan?.status === "no_plan_limit" ? null : kind;
-  if (!shown && !room) return null;
+  if (!shown && !room && !tokens) return null;
   return (
     <section className="crt-usage" aria-label="Usage">
-      <div className="crt-usage-plan" data-room={room || undefined}>
-        {shown && (
-          <>
-            <p className="wb-palette-meta">Your {PLAN_NAMES[shown]} plan</p>
-            <Limits plan={plan} />
-          </>
-        )}
-      </div>
+      {(shown || room) && (
+        <div className="crt-usage-plan" data-room={room || undefined}>
+          {shown && (
+            <>
+              <p className="wb-palette-meta">Your {PLAN_NAMES[shown]} plan</p>
+              <Limits plan={plan} />
+            </>
+          )}
+        </div>
+      )}
+      {tokens && <ChatSize {...tokens} />}
     </section>
+  );
+}
+
+function ChatSize({ used, window: size }: NonNullable<ChatUsage["tokens"]>) {
+  if (!size) {
+    return (
+      <p>
+        <span>This chat</span> <span>{used.toLocaleString()} tokens used</span>
+      </p>
+    );
+  }
+  const percent = Math.round((used / size) * 100);
+  return (
+    <Progress
+      label="This chat"
+      value={percent}
+      valueText={`${percent}% full · ${used.toLocaleString()} of ${size.toLocaleString()} tokens`}
+    />
   );
 }
 
@@ -41,7 +64,7 @@ function Limits({ plan }: { readonly plan: Plan | undefined }) {
       <Progress
         key={`${limit.minutes} ${limit.model}`}
         label={limitName(limit)}
-        value={Math.min(limit.usedPercent, 100)}
+        value={limit.usedPercent}
         valueText={[`${limit.usedPercent}% used`, when && `Resets ${when}`]
           .filter(Boolean)
           .join(" · ")}

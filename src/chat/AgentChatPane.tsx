@@ -54,7 +54,7 @@ import {
 } from "./model";
 import { checkPoints, pointToSend } from "./points";
 import type { ToolItem } from "./toolSummary";
-import { usePlanUsage } from "./usePlanUsage";
+import { useUsage } from "./useUsage";
 import "./chat.css";
 
 const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
@@ -227,7 +227,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const { onBeforeCommit = (run: () => void) => run() } = props;
   const agent = client.agent;
   const used = agentStatus?.cli ?? null;
-  const usage = usePlanUsage(props.cliAgents, used);
+  const usage = useUsage(props.cliAgents, used, activity);
   const [own] = useState(createDraftStore);
   const message = props.message ?? own;
   const { get: getDraft, set: setDraft, subscribe: onDraft, box: inputRef } = message;
@@ -412,8 +412,10 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           attachments = rest;
         }
       }
-      await agent.sendMessage({ project_id: projectId, prompt: withContext(text, attachments) });
+      const prompt = withContext(text, attachments);
+      const reply = await agent.sendMessage({ project_id: projectId, prompt });
       failed = false;
+      if (reply.usage) usage.heard(reply.usage);
     } catch (err) {
       const { code, message } = parseErrorPayload(err);
       // It comes back to be sent again once signed in.

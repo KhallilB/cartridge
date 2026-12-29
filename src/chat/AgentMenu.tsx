@@ -18,7 +18,7 @@ import { Glide } from "../ui/Glide";
 import { OWN_DEFAULT, modelChoices, stateLine } from "./AgentPicker";
 import { UsageSection } from "./UsageSection";
 import { BILLED, CLI_KINDS, CLI_NAMES, EFFORT_NAMES, agentLabel, effortFor } from "./agents";
-import type { usePlanUsage } from "./usePlanUsage";
+import type { useUsage } from "./useUsage";
 
 type Looks = Partial<Record<CliKind, CliAgent>>;
 
@@ -54,8 +54,8 @@ export interface AgentMenuProps {
   readonly losesChat?: boolean;
   /** A reply is coming, which a switch would cut off. */
   readonly busy?: boolean;
-  /** How much of the plan of the agent in use is used. */
-  readonly usage?: ReturnType<typeof usePlanUsage>;
+  /** How much of the plan and of this chat is used. */
+  readonly usage?: ReturnType<typeof useUsage>;
 }
 
 /** The agent, model and effort beside the message box, and a short way to change them. */
@@ -215,7 +215,9 @@ export function AgentMenu(props: AgentMenuProps) {
           )}
           <output className="wb-palette-meta">{lostEffort && "Effort is back to Default."}</output>
           {said && <Popover.Description className="wb-palette-meta">{said}</Popover.Description>}
-          {usage && <UsageSection kind={used} plan={usage.plan} room={room} />}
+          {usage && (
+            <UsageSection kind={used} plan={usage.plan} room={room} tokens={usage.tokens} />
+          )}
           <Popover.Close
             render={<Button type="button" variant="ghost" size="sm" />}
             onClick={onSettings}

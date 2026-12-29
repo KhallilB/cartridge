@@ -40,6 +40,7 @@ function stubLayout() {
 
 beforeEach(() => {
   window.innerWidth = 1440;
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.stubGlobal("localStorage", window.sessionStorage);
   localStorage.clear();
   localStorage.setItem("cartridge.ui.motion", "reduced");

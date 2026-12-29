@@ -9,6 +9,7 @@ import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
 
 beforeEach(() => {
   window.innerWidth = 1440;
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   stubStageSize(400, 300);
 });
 afterEach(() => {

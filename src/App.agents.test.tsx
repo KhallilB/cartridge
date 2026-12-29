@@ -680,6 +680,35 @@ describe("Agent settings", () => {
     expect(said?.textContent).toBe("");
   });
 
+  it("doesn't say Saved about what was typed while it saved", async () => {
+    const saved: AgentStatus = {
+      ...NOTHING_SAVED,
+      configured: true,
+      provider: "gemini",
+      model: "made-up",
+    };
+    const { agent } = agentApp({ saved });
+    let finish = (_: AgentStatus) => {};
+    agent.configure.mockImplementation(
+      () =>
+        new Promise((done) => {
+          finish = done;
+        }),
+    );
+    await button("Agent settings: made-up");
+    const dialog = within(await openSettings());
+    fireEvent.click(dialog.getByRole("button", { name: /API key or a local model/ }));
+    const field = await dialog.findByRole("textbox", { name: "Model" });
+    const connect = dialog.getByRole("button", { name: "Connect" });
+    fireEvent.click(connect);
+    await waitFor(() => expect(agent.configure).toHaveBeenCalledTimes(1));
+    fireEvent.change(field, { target: { value: "made-up-two" } });
+    finish(saved);
+    await waitFor(() => expect(connect.getAttribute("aria-disabled")).not.toBe("true"));
+    await settle();
+    expect(connect.closest("form")?.querySelector("output")?.textContent).toBe("");
+  });
+
   it("stays open while the API form saves", async () => {
     const { agent } = agentApp({ saved: codexSaved });
     agent.configure.mockImplementation(() => new Promise(() => {}));

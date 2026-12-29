@@ -1,4 +1,4 @@
-import type { AgentAccess, CliAgentAccess } from "../ipc/client";
+import type { CliAgentAccess } from "../ipc/client";
 import type { AgentStatus, CliAgent, CliKind } from "../ipc/types";
 
 export const CLI_NAMES = { claude_code: "Claude Code", codex: "Codex" } as const;
@@ -40,10 +40,9 @@ export function shareChecks(agents: CliAgentAccess): CliAgentAccess {
   };
 }
 
-/** Saves the first agent ready with a sign-in, unless something is set up by then. */
+/** Saves the first agent ready with a sign-in. The host keeps anything saved by then. */
 export async function chooseFirstReady(
   agents: CliAgentAccess,
-  agent: AgentAccess,
   isWanted: () => boolean,
 ): Promise<AgentStatus | null> {
   const checks = FIRST_USE_ORDER.map((kind) => agents.check(kind).catch(() => null));
@@ -51,10 +50,7 @@ export async function chooseFirstReady(
     const found = await check;
     // Anything else bills the person, so only they pick it.
     if (found?.state.status !== "ready" || found.state.billing !== "sign_in") continue;
-    // The person may have set something up while the agents were asked.
-    const now = await agent.status();
-    if (!isWanted()) return null;
-    return now.configured ? now : agents.choose(found.kind, null);
+    return isWanted() ? agents.chooseFirst(found.kind) : null;
   }
   return null;
 }

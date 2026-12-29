@@ -17,6 +17,7 @@ function makeAgents() {
   return {
     check: vi.fn<CliAgentAccess["check"]>(async () => found),
     choose: vi.fn<CliAgentAccess["choose"]>(async () => STATUS),
+    chooseFirst: vi.fn<CliAgentAccess["chooseFirst"]>(async () => STATUS),
     pickProgram: vi.fn<CliAgentAccess["pickProgram"]>(async () => null),
   };
 }

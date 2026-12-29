@@ -80,6 +80,11 @@ function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup 
       status = { ...NOTHING_SAVED, configured: true, cli, model };
       return status;
     }),
+    // As the host does: only over nothing, and always with the agent's default model.
+    chooseFirst: vi.fn<CliAgentAccess["chooseFirst"]>(async (cli) => {
+      if (!status.configured) status = { ...NOTHING_SAVED, configured: true, cli };
+      return status;
+    }),
     pickProgram: vi.fn<CliAgentAccess["pickProgram"]>(async () => null),
   };
   const agent = {
@@ -107,7 +112,11 @@ function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup 
     },
   };
   render(<App client={client} {...(project && { initialProjectId: FAKE_PROJECT_ID })} />);
-  return { agent, cliAgents };
+  /** Saves a setup behind the window's back. */
+  const save = (next: AgentStatus) => {
+    status = next;
+  };
+  return { agent, cliAgents, save };
 }
 
 const button = (name: string) => screen.findByRole("button", { name });
@@ -148,7 +157,7 @@ describe("first use", () => {
   ])("picks the first ready agent when nothing is saved: %s", async (_, states, kind, name) => {
     const { cliAgents } = agentApp({ states });
     expect(await button(`Agent settings: ${name}`)).toBeTruthy();
-    expect(cliAgents.choose.mock.calls).toEqual([[kind, null]]);
+    expect(cliAgents.chooseFirst.mock.calls).toEqual([[kind]]);
   });
 
   it.each<[string, States]>([
@@ -158,7 +167,7 @@ describe("first use", () => {
     const { cliAgents } = agentApp({ states });
     await button("Agent settings: not set up");
     await settle();
-    expect(cliAgents.choose).not.toHaveBeenCalled();
+    expect(cliAgents.chooseFirst).not.toHaveBeenCalled();
   });
 
   it("sends nothing until you send a message", async () => {
@@ -187,26 +196,24 @@ describe("first use", () => {
     await button("Agent settings: made-up");
     await settle();
     expect(cliAgents.check).not.toHaveBeenCalled();
-    expect(cliAgents.choose).not.toHaveBeenCalled();
+    expect(cliAgents.chooseFirst).not.toHaveBeenCalled();
   });
 
   it("keeps what you set up while the agents were being checked", async () => {
     const app = agentApp();
     const checks = heldChecks(app);
     await waitFor(() => expect(checks.held.size).toBe(2));
-    app.agent.status.mockResolvedValue(codexSaved);
+    app.save(codexSaved);
     await checks.answer();
-    expect(app.cliAgents.choose).not.toHaveBeenCalled();
     expect(await button("Agent settings: Codex · made-up-model")).toBeTruthy();
+    expect(app.cliAgents.choose).not.toHaveBeenCalled();
   });
 
-  it("chooses nothing when the settings can no longer be read", async () => {
+  it("offers the setup when the pick can't be saved", async () => {
     const app = agentApp();
-    const checks = heldChecks(app);
-    await waitFor(() => expect(checks.held.size).toBe(2));
-    app.agent.status.mockRejectedValue({ code: "AGENT_SETTINGS", message: "made up" });
-    await checks.answer();
-    expect(app.cliAgents.choose).not.toHaveBeenCalled();
+    app.cliAgents.chooseFirst.mockRejectedValue({ code: "AGENT_SETTINGS", message: "made up" });
+    expect(await button("Set up an agent")).toBeTruthy();
+    expect(app.cliAgents.chooseFirst).toHaveBeenCalledTimes(1);
   });
 
   const setUp = () => screen.queryByRole("button", { name: /set up/i });
@@ -245,7 +252,7 @@ describe("first use", () => {
     const checks = heldChecks(app);
     await waitFor(() => expect(checks.held.size).toBe(2));
     await checks.answer({ codex: READY });
-    expect(app.cliAgents.choose).not.toHaveBeenCalled();
+    expect(app.cliAgents.chooseFirst).not.toHaveBeenCalled();
     await checks.answer({ claude_code: READY });
     expect(await button("Agent settings: Claude Code")).toBeTruthy();
     cleanup();

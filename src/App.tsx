@@ -303,7 +303,7 @@ export function App({
         show(status);
         const isFirstUse = !status.configured && cliAgents !== undefined;
         if (active) setIsLooking(isFirstUse);
-        if (isFirstUse) show(await chooseFirstReady(cliAgents, agent, () => active));
+        if (isFirstUse) show(await chooseFirstReady(cliAgents, () => active));
       })
       .catch(() => {})
       .finally(() => active && setIsLooking(false));

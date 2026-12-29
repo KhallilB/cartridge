@@ -48,6 +48,7 @@ function makeAgents(looks: Looks = {}): CliAgentAccess {
       cli,
       model: chosen,
     })),
+    chooseFirst: vi.fn(),
     pickProgram: vi.fn(async () => null),
   };
 }

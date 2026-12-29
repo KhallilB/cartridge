@@ -144,6 +144,7 @@ pub fn run() {
             runtime::bridge::agent_status,
             runtime::bridge::agent_cli_check,
             runtime::bridge::agent_choose_cli,
+            runtime::bridge::agent_choose_first_cli,
             runtime::bridge::agent_pick_program,
             runtime::bridge::agent_test_connection,
             runtime::bridge::agent_find_local_models,

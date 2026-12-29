@@ -71,6 +71,8 @@ export interface CliAgentAccess {
   check(kind: CliKind): Promise<CliAgent>;
   /** A null model keeps the agent's own default. */
   choose(kind: CliKind, model: string | null): Promise<AgentStatus>;
+  /** First use's pick, saved only if nothing is. Gives what is saved either way. */
+  chooseFirst(kind: CliKind): Promise<AgentStatus>;
   /** The desktop asks which file. Gives that agent's new state, or null if cancelled. */
   pickProgram(kind: CliKind): Promise<CliAgent | null>;
 }
@@ -284,6 +286,7 @@ export function createTauriStudioClient(
       check: (kind) => call(transport, "agent_cli_check", { kind }, parseCliAgent),
       choose: (kind, model) =>
         call(transport, "agent_choose_cli", { kind, model }, parseAgentStatus),
+      chooseFirst: (kind) => call(transport, "agent_choose_first_cli", { kind }, parseAgentStatus),
       pickProgram: (kind) => call(transport, "agent_pick_program", { kind }, parsePickedAgent),
     },
     subscribeStudioEvents(onEvent, onTransportError, onSubscribed) {

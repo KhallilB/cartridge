@@ -358,7 +358,7 @@ impl Chat {
                         (Some("completed"), false) => Ok(reply.text()),
                         // Only an interrupted turn also ends the scripts it started.
                         (_, true) => Err(stopped("Codex finished before it could be stopped.")),
-                        _ => Err(stopped("Codex could not answer.")),
+                        _ => Err(failure(&params["turn"]["error"])),
                     };
                 }
                 _ => {}
@@ -429,6 +429,24 @@ impl Reply {
         let texts: Vec<_> = texts.filter(|text| !text.is_empty()).collect();
         texts.join("\n\n")
     }
+}
+
+/// Never passes on Codex's own words, which can name an account or an address.
+fn failure(error: &Value) -> AgentError {
+    let info = &error["codexErrorInfo"];
+    let http = info.as_object().and_then(|kind| kind.values().next());
+    if info == "unauthorized" || http.is_some_and(|http| http["httpStatusCode"] == 401) {
+        return AgentError::SignedOut;
+    }
+    // Codex has a name for this error, but not when the service refuses the model.
+    let message = error["message"].as_str().unwrap_or_default();
+    let is_model = info == "modelNotFound" || message.contains("model is not supported");
+    stopped(match info.as_str() {
+        _ if is_model => "Codex can't use this model with your sign-in. Choose another one.",
+        Some("usageLimitExceeded") => "You have reached your Codex usage limit.",
+        Some("contextWindowExceeded") => "This chat is too long for the model. Start a new chat.",
+        _ => "Codex could not answer.",
+    })
 }
 
 fn read<T: DeserializeOwned>(text: &str) -> Result<T, AgentError> {

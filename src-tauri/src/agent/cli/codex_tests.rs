@@ -647,3 +647,34 @@ async fn a_name_after_a_dollar_sign_stays_text() {
 
     assert_eq!(reply.as_deref(), Ok(""));
 }
+
+#[tokio::test]
+async fn says_why_codex_could_not_answer() {
+    let failed = |info: Value, message: &str| {
+        let error = json!({ "codexErrorInfo": info, "message": message });
+        ends("one", "failed", error)
+    };
+    let http = |status: u16| json!({ "httpConnectionFailed": { "httpStatusCode": status } });
+    let unsupported =
+        r#"{"detail":"The 'made-up' model is not supported for made-up@example.com"}"#;
+    let model = "Codex can't use this model with your sign-in. Choose another one.";
+    let signed_out = AgentError::SignedOut.to_string();
+    for (event, expected) in [
+        (failed(json!("unauthorized"), ""), signed_out.as_str()),
+        (failed(http(401), ""), signed_out.as_str()),
+        (failed(json!("modelNotFound"), ""), model),
+        (failed(json!("other"), unsupported), model),
+        (
+            failed(json!("usageLimitExceeded"), ""),
+            "You have reached your Codex usage limit.",
+        ),
+        (
+            failed(http(500), "names made-up@example.com"),
+            "Codex could not answer.",
+        ),
+    ] {
+        assert_eq!(failure(&event).await.to_string(), expected, "{event}");
+    }
+    let unreadable = failure(&json!("not JSON")).await;
+    assert_eq!(unreadable.code(), "AGENT_STOPPED");
+}

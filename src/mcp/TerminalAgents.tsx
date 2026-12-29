@@ -40,7 +40,7 @@ export function TerminalAgents({ access }: Props) {
   const title = useId();
   const canConnect = read !== null && "value" in read && read.value[1].shimPath !== null;
   return (
-    <section className="mcp-panel" aria-labelledby={title}>
+    <section className="mcp-panel mcp-terminal" aria-labelledby={title}>
       <h2 id={title} className="crt-agent-onboarding-title crt-voice-names">
         Use Cartridge from your terminal
       </h2>

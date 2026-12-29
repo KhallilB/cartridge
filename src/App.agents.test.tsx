@@ -121,6 +121,7 @@ function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup 
 }
 
 const button = (name: string) => screen.findByRole("button", { name });
+const setUps = () => screen.queryAllByRole("button", { name: "Set up an agent" });
 const box = () => screen.getByLabelText<HTMLTextAreaElement>("Message");
 async function say(text: string) {
   fireEvent.change(box(), { target: { value: text } });
@@ -180,7 +181,8 @@ describe("first use", () => {
     ["neither is signed in to pay", { claude_code: API_KEY, codex: OTHER_SERVICE }],
   ])("chooses nothing when %s", async (_, states) => {
     const { cliAgents } = agentApp({ states });
-    await button("Change agent or model: not set up");
+    // The empty chat's button, and the one beside the message box.
+    await waitFor(() => expect(setUps()).toHaveLength(2));
     await settle();
     expect(cliAgents.chooseFirst).not.toHaveBeenCalled();
   });
@@ -263,7 +265,7 @@ describe("first use", () => {
   it("offers the setup when the pick can't be saved", async () => {
     const app = agentApp();
     app.cliAgents.chooseFirst.mockRejectedValue({ code: "AGENT_SETTINGS", message: "made up" });
-    expect(await button("Set up an agent")).toBeTruthy();
+    await waitFor(() => expect(setUps()).toHaveLength(2));
     expect(app.cliAgents.chooseFirst).toHaveBeenCalledTimes(1);
   });
 
@@ -294,7 +296,7 @@ describe("first use", () => {
     await checks.answer({ claude_code: SIGNED_OUT });
     expect(setUp()).toBeNull();
     await checks.answer({ codex: SIGNED_OUT });
-    expect(screen.getByRole("button", { name: "Change agent or model: not set up" })).toBeTruthy();
+    expect(setUps()).toHaveLength(2);
     expect(screen.queryByText("Checking your agents…")).toBeNull();
   });
 

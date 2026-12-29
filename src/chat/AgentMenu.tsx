@@ -97,7 +97,7 @@ export function AgentMenu(props: AgentMenuProps) {
             type="button"
             variant="ghost"
             size="sm"
-            aria-label={`Change agent or model: ${shown ?? "not set up"}`}
+            aria-label={shown ? `Change agent or model: ${shown}` : undefined}
           />
         }
       >

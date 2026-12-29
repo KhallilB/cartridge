@@ -53,7 +53,9 @@ function show(props: Partial<AgentMenuProps> = {}) {
 const trigger = (name: string) =>
   screen.findByRole("button", { name: `Change agent or model: ${name}` });
 const open = async () =>
-  fireEvent.click(screen.getByRole("button", { name: /^Change agent or model/ }));
+  fireEvent.click(
+    screen.getByRole("button", { name: /^(Change agent or model|Set up an agent$)/ }),
+  );
 const item = (name: string) => screen.findByRole("menuitemradio", { name });
 const names = () => screen.queryAllByRole("menuitemradio").map((found) => found.textContent);
 
@@ -62,10 +64,15 @@ describe("AgentMenu", () => {
     ["a picked model", saved({ cli: "codex", model: "made-small" }), "Codex · Made-up Small"],
     ["the agent's default", saved({ cli: "claude_code" }), "Claude Code · Made-up Large"],
     ["a local model", saved({ provider: "open_ai_compatible", model: "made-up" }), "made-up"],
-    ["nothing", NOTHING_SAVED, "not set up"],
   ])("names the agent and model in use: %s", async (_, status, name) => {
     show({ status });
     expect(await trigger(name)).toBeTruthy();
+  });
+
+  it("is named by the words it shows when nothing is set up", async () => {
+    show();
+    const found = await screen.findByRole("button", { name: "Set up an agent" });
+    expect(found.textContent).toBe("Set up an agent");
   });
 
   it("asks an agent nothing until the menu opens, unless its model needs a name", async () => {

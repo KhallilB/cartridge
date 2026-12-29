@@ -182,12 +182,8 @@ pub(super) async fn start_with(options: StartOptions, env: &Env) -> Result<Chat,
 
 fn chat_args(more: impl IntoIterator<Item = String>) -> Vec<OsString> {
     let allowed = format!("--allowedTools=mcp__{SERVER_NAME}");
-    let options = OPTIONS.into_iter().map(String::from);
-    options
-        .chain([allowed])
-        .chain(more)
-        .map(OsString::from)
-        .collect()
+    let options = OPTIONS.into_iter().map(String::from).chain([allowed]);
+    options.chain(more).map(OsString::from).collect()
 }
 
 fn launch(program: &Path, env: &Env, args: Vec<OsString>) -> Launch {
@@ -283,18 +279,14 @@ impl Chat {
                     }
                 }
                 Some("assistant") => {
-                    for block in message["message"]["content"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                    {
+                    let content = message["message"]["content"].as_array();
+                    for block in content.into_iter().flatten() {
                         if foreign(block) {
                             return Err(NOT_LIMITED);
                         }
                         // The program marks its own notices with `error`.
-                        let text = block["text"]
-                            .as_str()
-                            .filter(|_| message["error"].is_null());
+                        let own = message["error"].is_null();
+                        let text = block["text"].as_str().filter(|_| own);
                         reply.extend(text.map(str::to_owned));
                     }
                 }

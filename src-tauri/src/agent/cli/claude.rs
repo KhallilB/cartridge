@@ -48,6 +48,8 @@ pub struct Chat {
     program: Option<AgentProcess>,
     /// Set by an opening report that lists nothing but Cartridge.
     limited: bool,
+    /// The tools that report named.
+    tools: Vec<Value>,
 }
 
 pub async fn check(program: &Path) -> AgentState {
@@ -183,6 +185,7 @@ pub(super) async fn start_with(options: StartOptions, env: &Env) -> Result<Chat,
     Ok(Chat {
         program: Some(program),
         limited: false,
+        tools: Vec::new(),
     })
 }
 
@@ -269,6 +272,7 @@ impl Chat {
                         return Err(stopped("Claude Code could not reach Cartridge."));
                     }
                     self.limited = true;
+                    self.tools = message["tools"].as_array().cloned().unwrap_or_default();
                 }
                 // Nothing counts until a report has confirmed the limits.
                 Some("stream_event" | "assistant") if !self.limited => return Err(NOT_LIMITED),
@@ -295,7 +299,10 @@ impl Chat {
                         }
                         if block["type"] == "tool_use" {
                             used_tool = true;
-                            reply.clear();
+                            // Only a call that reaches Cartridge shows as a step on screen.
+                            if self.tools.contains(&block["name"]) {
+                                reply.clear();
+                            }
                         }
                         // The program marks its own notices with `error`.
                         let own = message["error"].is_null();

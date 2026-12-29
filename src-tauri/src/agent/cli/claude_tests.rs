@@ -585,6 +585,25 @@ async fn text_that_was_never_streamed_is_shown_once_and_in_order() {
     assert_eq!(shown.concat(), "Looking.\n\nStill looking.\n\nFound.");
 }
 
+/// Claude Code turns that call down itself, so no step splits the words on screen.
+#[tokio::test]
+async fn words_before_a_tool_cartridge_does_not_have_stay_in_the_reply() {
+    let script = Script::new();
+    let unknown = json!({ "type": "tool_use", "name": "mcp__cartridge_chat__made_up" });
+    let lines = [
+        limited(),
+        wrote("Before."),
+        part(unknown),
+        wrote("After."),
+        done(),
+    ];
+    let mut chat = chat(&script, json!([heard("first"), { "print": lines }])).await;
+
+    let (reply, _) = send(&mut chat, "first").await;
+
+    assert_eq!(reply.as_deref(), Ok("Before.\n\nAfter."));
+}
+
 #[tokio::test]
 async fn a_cut_or_blank_reply_is_an_error() {
     let stopped = |reason: Value| {

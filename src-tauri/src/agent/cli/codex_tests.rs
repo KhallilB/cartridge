@@ -315,9 +315,7 @@ async fn a_chat_with_an_environment_does_not_start() {
 #[tokio::test]
 async fn turns_off_every_server_in_the_persons_settings() {
     let names = ["cartridge", "odd.\"name\" here"];
-    // The last one is replaced by ours, because a name can be set only once.
-    let listed = [names[0], names[1], SERVER_NAME]
-        .map(|name| json!({ "name": name, "transport": { "type": "stdio" } }));
+    let listed = names.map(|name| json!({ "name": name }));
     let codex = Codex::new(Answers::default().steps());
     let codex = codex.on("mcp", prints(&json!(listed).to_string()));
     codex.start().await.expect("start");
@@ -343,9 +341,10 @@ async fn turns_off_every_server_in_the_persons_settings() {
 }
 
 #[tokio::test]
-async fn says_when_the_person_has_a_web_server_with_our_name() {
-    let web = json!([{ "name": SERVER_NAME, "transport": { "type": "streamable_http" } }]);
-    let codex = Codex::new(Vec::new()).on("mcp", prints(&web.to_string()));
+async fn says_when_the_person_has_a_server_with_our_name() {
+    // Codex would give ours the settings of theirs, such as its folder.
+    let theirs = json!([{ "name": SERVER_NAME, "transport": { "type": "stdio" } }]);
+    let codex = Codex::new(Vec::new()).on("mcp", prints(&theirs.to_string()));
 
     let refused = codex.start().await.err().expect("an error").to_string();
 

@@ -149,6 +149,7 @@ impl AgentHost {
 
     /// Saves an agent program as the chat's agent. `None` keeps the program's own default model.
     pub fn choose_cli(&self, cli: CliKind, model: Option<String>) -> Result<(), AgentError> {
+        let cli = cli::choosable(cli)?;
         self.config.save(&SavedAgent::Cli { cli, model })?;
         self.drop_other_chat()
     }

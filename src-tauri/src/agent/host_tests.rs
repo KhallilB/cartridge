@@ -15,6 +15,7 @@ use tokio::net::TcpListener;
 use crate::agent::cli::CliKind;
 use crate::agent::config::{
     AgentConfigStore, AgentConfigureInput, AgentError, ProviderKind, SecretStore,
+    AGENT_CONFIG_FILENAME,
 };
 use crate::agent::config_tests::MemorySecretStore;
 use crate::agent::host::{AgentHost, AgentSendInput};
@@ -578,10 +579,22 @@ async fn includes_project_id_in_provider_context_and_blocks_control_tools_before
 use futures_util::StreamExt;
 
 #[tokio::test]
+async fn agy_is_never_the_chats_agent() {
+    let (dir, host, ..) = setup_host("no-agy").await;
+    let refused = Some(AgentError::NotLimited(CliKind::Agy));
+
+    assert_eq!(host.choose_cli(CliKind::Agy, None).err(), refused);
+    assert!(!dir.join(AGENT_CONFIG_FILENAME).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn an_agent_program_that_cannot_be_limited_never_answers() {
     let (dir, host, _writer, events) = setup_host("not-limited").await;
     for cli in [CliKind::ClaudeCode, CliKind::Codex, CliKind::Agy] {
-        host.choose_cli(cli, None).expect("choose");
+        // agy can't be chosen, but an edited settings file can still name it.
+        let saved = json!({ "cli": cli }).to_string();
+        std::fs::write(dir.join(AGENT_CONFIG_FILENAME), saved).expect("write");
         let mut rx = events.subscribe();
 
         let sent = host.send_message(AgentSendInput {

@@ -88,6 +88,14 @@ pub struct AgentModel {
     pub is_default: bool,
 }
 
+/// agy can't be kept to Cartridge's tools yet, so no screen or command may pick it.
+pub fn choosable(cli: CliKind) -> Result<CliKind, AgentError> {
+    match cli {
+        CliKind::Agy => Err(AgentError::NotLimited(cli)),
+        _ => Ok(cli),
+    }
+}
+
 pub struct StartOptions {
     pub program: PathBuf,
     /// `mcp-stdio-shim`, to be started with `--manifest` and the next path.

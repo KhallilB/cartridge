@@ -377,10 +377,14 @@ describe("AgentMenu", () => {
       expect(agents.choose).not.toHaveBeenCalled();
     });
 
-    it("leaves the keyboard in the search box when a row is clicked", async () => {
+    it("puts the keyboard in the search box when a row is clicked", async () => {
       await opened();
+      const agent = screen.getByRole("radio", { name: "Codex" });
+      act(() => agent.focus());
+      expect(document.activeElement).toBe(agent);
       // False when the browser is told not to move the focus.
       expect(fireEvent.mouseDown(await item("Cedar"))).toBe(false);
+      expect(document.activeElement).toBe(search());
     });
 
     it("picks the first match, but not with an Enter still held from opening", async () => {

@@ -10,6 +10,7 @@ const STATUS: AgentStatus = {
   base_url: null,
   has_key: false,
   cli: null,
+  effort: null,
 };
 const found: CliAgent = { kind: "codex", state: { status: "not_found" }, models: [] };
 

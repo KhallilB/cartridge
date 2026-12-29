@@ -562,7 +562,15 @@ describe("agent programs", () => {
       {
         kind: "claude_code",
         state: { status: "ready", billing: "api_key", sign_in_ends: "2001-02-03T04:05:06Z" },
-        models: [{ id: "made-up", name: "Made Up", is_default: true }],
+        models: [
+          {
+            id: "made-up",
+            name: "Made Up",
+            is_default: true,
+            efforts: ["none", "xhigh"],
+            default_effort: "xhigh",
+          },
+        ],
       },
       agent({ status: "ready", billing: { other: "made-up-cloud" }, sign_in_ends: null }),
       agent({ status: "unusable", reason: "Too old." }),
@@ -579,7 +587,13 @@ describe("agent programs", () => {
       { status: "helper_missing" },
     ]);
     expect(looked[0]?.ok && looked[0].value.models).toEqual([
-      { id: "made-up", name: "Made Up", isDefault: true },
+      {
+        id: "made-up",
+        name: "Made Up",
+        isDefault: true,
+        efforts: ["none", "xhigh"],
+        defaultEffort: "xhigh",
+      },
     ]);
     for (const wrong of [agent({ status: "signed_out" }, "agy"), agent({ status: "asleep" })]) {
       expect(parseCliAgent(wrong).ok).toBe(false);
@@ -588,6 +602,26 @@ describe("agent programs", () => {
 
   it("says which agent program the chat uses", () => {
     const status = { configured: true, model: null, has_key: false, cli: "codex" };
-    expect(parseAgentStatus(status)).toMatchObject({ ok: true, value: { cli: "codex" } });
+    expect(parseAgentStatus(status)).toMatchObject({
+      ok: true,
+      value: { cli: "codex", effort: null },
+    });
+  });
+
+  it("reads the saved effort, and refuses a level it doesn't know wherever it stands", () => {
+    const status = { configured: true, model: null, has_key: false, cli: "codex" };
+    expect(parseAgentStatus({ ...status, effort: "max" })).toMatchObject({
+      ok: true,
+      value: { effort: "max" },
+    });
+    expect(parseAgentStatus({ ...status, effort: "ultra" }).ok).toBe(false);
+
+    const model = { id: "made-up", name: "Made Up", is_default: true };
+    const reads = (levels: Record<string, unknown>) =>
+      parseCliAgent({ ...agent({ status: "signed_out" }), models: [{ ...model, ...levels }] }).ok;
+    expect(reads({ efforts: [], default_effort: null })).toBe(true);
+    expect(reads({ efforts: ["low", "ultra"], default_effort: null })).toBe(false);
+    expect(reads({ efforts: ["low"], default_effort: "ultra" })).toBe(false);
+    expect(reads({ default_effort: null })).toBe(false);
   });
 });

@@ -17,6 +17,7 @@ const NOTHING_SAVED: AgentStatus = {
   base_url: null,
   has_key: false,
   cli: null,
+  effort: null,
 };
 const API_SAVED: AgentStatus = {
   ...NOTHING_SAVED,
@@ -32,7 +33,13 @@ const ready = (more: Partial<CliState & { status: "ready" }> = {}): CliState => 
   signInEnds: null,
   ...more,
 });
-const model = (id: string, name: string, isDefault = false): CliModel => ({ id, name, isDefault });
+const model = (id: string, name: string, isDefault = false): CliModel => ({
+  id,
+  name,
+  isDefault,
+  efforts: [],
+  defaultEffort: null,
+});
 
 type Looks = Partial<Record<CliKind, { state?: CliState; models?: CliModel[] }>>;
 
@@ -42,11 +49,12 @@ function makeAgents(looks: Looks = {}): CliAgentAccess {
     check: vi.fn(async (kind: CliKind): Promise<CliAgent> => {
       return { kind, state: ready(), models: [], ...looks[kind] };
     }),
-    choose: vi.fn(async (cli, chosen) => ({
+    choose: vi.fn(async (cli, chosen, effort) => ({
       ...NOTHING_SAVED,
       configured: true,
       cli,
       model: chosen,
+      effort,
     })),
     chooseFirst: vi.fn(),
     pickProgram: vi.fn(async () => null),
@@ -201,7 +209,7 @@ describe("AgentPicker", () => {
 
     expect(screen.queryByRole("option", { name: "Made B" })).toBeNull();
     await waitFor(() => expect(onStatus).toHaveBeenCalled());
-    expect(agents.choose).toHaveBeenCalledWith("codex", "made-d");
+    expect(agents.choose).toHaveBeenCalledWith("codex", "made-d", null);
     expect(row("Claude Code").getByRole("combobox").textContent).toContain("Made A");
   });
 
@@ -211,7 +219,7 @@ describe("AgentPicker", () => {
     const select = await row("Codex").findByRole("combobox");
     expect(select.textContent).toContain("Default model");
     fireEvent.click(radio("Codex"));
-    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", null));
+    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", null, null));
   });
 
   it("shows the saved agent and model as chosen", async () => {
@@ -329,7 +337,7 @@ describe("AgentPicker", () => {
 
     radio("Claude Code").focus();
     fireEvent.keyDown(radio("Claude Code"), { key: "ArrowDown" });
-    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", null));
+    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", null, null));
   });
 
   it("treats an end date it can't read as no date", async () => {
@@ -435,7 +443,7 @@ describe("AgentPicker", () => {
     const agents = makeAgents({ codex: { models: [model("made-a", "Made A")] } });
     show(agents, { ...NOTHING_SAVED, configured: true, cli: "codex", model: "made-a" });
     await pickModel("Codex", "Default model");
-    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", null));
+    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", null, null));
   });
 
   it("still shows a saved model that is no longer listed", async () => {

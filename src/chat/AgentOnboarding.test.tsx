@@ -23,6 +23,7 @@ function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
       base_url: input.base_url ?? null,
       has_key: Boolean(input.api_key),
       cli: null,
+      effort: null,
     })),
     status: vi.fn(
       async (): Promise<AgentStatus> => ({
@@ -32,6 +33,7 @@ function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
         base_url: null,
         has_key: false,
         cli: null,
+        effort: null,
       }),
     ),
     testConnection: vi.fn(async () => ({
@@ -123,6 +125,7 @@ describe("AgentOnboarding", () => {
           base_url: "https://proxy.example/v1",
           has_key: true,
           cli: null,
+          effort: null,
         }}
         onConfigured={vi.fn()}
       />,
@@ -234,6 +237,7 @@ describe("AgentOnboarding", () => {
           base_url: null,
           has_key: false,
           cli: null,
+          effort: null,
         }}
         onConfigured={vi.fn()}
       />,
@@ -265,6 +269,7 @@ describe("AgentOnboarding", () => {
     base_url: null,
     has_key: false,
     cli: null,
+    effort: null,
   };
 
   it("fills in a model found on this computer, and drops a key typed for another endpoint", async () => {

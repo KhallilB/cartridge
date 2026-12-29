@@ -14,6 +14,7 @@ const NOTHING_SAVED: AgentStatus = {
   base_url: null,
   has_key: false,
   cli: null,
+  effort: null,
 };
 const saved = (more: Partial<AgentStatus>): AgentStatus => ({
   ...NOTHING_SAVED,
@@ -23,8 +24,8 @@ const saved = (more: Partial<AgentStatus>): AgentStatus => ({
 
 const READY: CliState = { status: "ready", billing: "sign_in", signInEnds: null };
 const MODELS: CliModel[] = [
-  { id: "made-large", name: "Made-up Large", isDefault: true },
-  { id: "made-small", name: "Made-up Small", isDefault: false },
+  { id: "made-large", name: "Made-up Large", isDefault: true, efforts: [], defaultEffort: null },
+  { id: "made-small", name: "Made-up Small", isDefault: false, efforts: [], defaultEffort: null },
 ];
 
 type Looks = Partial<Record<CliKind, { state?: CliState; models?: CliModel[] }>>;
@@ -37,7 +38,9 @@ function makeAgents(looks: Looks = {}) {
       models: MODELS,
       ...looks[kind],
     })),
-    choose: vi.fn<CliAgentAccess["choose"]>(async (cli, model) => saved({ cli, model })),
+    choose: vi.fn<CliAgentAccess["choose"]>(async (cli, model, effort) =>
+      saved({ cli, model, effort }),
+    ),
     chooseFirst: vi.fn<CliAgentAccess["chooseFirst"]>(async (cli) => saved({ cli })),
     pickProgram: vi.fn<CliAgentAccess["pickProgram"]>(async () => null),
   };
@@ -99,8 +102,21 @@ describe("AgentMenu", () => {
     await open();
     fireEvent.click(await item("Codex · Made-up Small"));
     await waitFor(() => expect(onStatus).toHaveBeenCalledTimes(1));
-    expect(agents.choose.mock.calls).toEqual([["codex", "made-small"]]);
+    expect(agents.choose.mock.calls).toEqual([["codex", "made-small", null]]);
     expect(onStatus).toHaveBeenCalledWith(saved({ cli: "codex", model: "made-small" }));
+  });
+
+  it("keeps the saved effort for the same agent, and none for another", async () => {
+    const { agents } = show({ status: saved({ cli: "codex", effort: "high" }) });
+    await open();
+    fireEvent.click(await item("Codex · Made-up Small"));
+    await open();
+    fireEvent.click(await item("Claude Code · Made-up Small"));
+    await waitFor(() => expect(agents.choose).toHaveBeenCalledTimes(2));
+    expect(agents.choose.mock.calls).toEqual([
+      ["codex", "made-small", "high"],
+      ["claude_code", "made-small", null],
+    ]);
   });
 
   it("says why a switch wasn't saved", async () => {
@@ -133,7 +149,7 @@ describe("AgentMenu", () => {
     expect(gone.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(await item("Codex · Default model"));
     await waitFor(() => expect(onStatus).toHaveBeenCalled());
-    expect(agents.choose).toHaveBeenCalledWith("codex", null);
+    expect(agents.choose).toHaveBeenCalledWith("codex", null, null);
   });
 
   it("leads to Agent settings", async () => {

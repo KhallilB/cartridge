@@ -10,6 +10,7 @@ import {
   type CliKind,
   type CommandMeta,
   type ConnectableAgentId,
+  type Effort,
   type EntitySchemasResponse,
   type EntitySearchResponse,
   type ErrorPayload,
@@ -69,8 +70,8 @@ export interface AgentAccess {
 export interface CliAgentAccess {
   /** Checks one agent. Sends nothing to a model. */
   check(kind: CliKind): Promise<CliAgent>;
-  /** A null model keeps the agent's own default. */
-  choose(kind: CliKind, model: string | null): Promise<AgentStatus>;
+  /** A null model or effort keeps the agent's own default. */
+  choose(kind: CliKind, model: string | null, effort: Effort | null): Promise<AgentStatus>;
   /** First use's pick, saved only if nothing is. Gives what is saved either way. */
   chooseFirst(kind: CliKind): Promise<AgentStatus>;
   /** The desktop asks which file. Gives that agent's new state, or null if cancelled. */
@@ -284,8 +285,8 @@ export function createTauriStudioClient(
     },
     cliAgents: {
       check: (kind) => call(transport, "agent_cli_check", { kind }, parseCliAgent),
-      choose: (kind, model) =>
-        call(transport, "agent_choose_cli", { kind, model }, parseAgentStatus),
+      choose: (kind, model, effort) =>
+        call(transport, "agent_choose_cli", { kind, model, effort }, parseAgentStatus),
       chooseFirst: (kind) => call(transport, "agent_choose_first_cli", { kind }, parseAgentStatus),
       pickProgram: (kind) => call(transport, "agent_pick_program", { kind }, parsePickedAgent),
     },

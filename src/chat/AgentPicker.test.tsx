@@ -55,10 +55,38 @@ function makeAgents(looks: Looks = {}): CliAgentAccess {
 
 function show(agents: CliAgentAccess, status: AgentStatus = NOTHING_SAVED) {
   const onStatus = vi.fn();
-  const agent = { findLocalModels: vi.fn(async () => []) } as unknown as AgentAccess;
-  render(<AgentPicker agents={agents} agent={agent} status={status} onStatus={onStatus} />);
-  return { onStatus };
+  const onBusyChange = vi.fn();
+  const agent = {
+    findLocalModels: vi.fn(async () => []),
+    configure: vi.fn(() => new Promise(() => {})),
+  } as unknown as AgentAccess;
+  const screenWith = (access: CliAgentAccess) => (
+    <AgentPicker
+      agents={access}
+      agent={agent}
+      status={status}
+      onStatus={onStatus}
+      onBusyChange={onBusyChange}
+    />
+  );
+  const { rerender } = render(screenWith(agents));
+  /** Asks every agent again, as a new way to them would. */
+  const askAgain = (access: CliAgentAccess) => rerender(screenWith(access));
+  return { onStatus, onBusyChange, askAgain };
 }
+
+/** An answer the test gives when it likes. */
+function held<T>() {
+  let give: (value: T) => void = () => {};
+  const promise = new Promise<T>((resolve) => {
+    give = resolve;
+  });
+  return { promise, give };
+}
+const codex = (state: CliState): CliAgent => ({ kind: "codex", state, models: [] });
+/** The row's one <output>, which screen readers read out as it changes. */
+const output = () => screen.getByRole("group", { name: "Codex" }).querySelector("output");
+const codexSays = () => output()?.textContent;
 
 const row = (name: "Claude Code" | "Codex") => within(screen.getByRole("group", { name }));
 const radio = (name: string) => screen.getByRole("radio", { name });
@@ -108,6 +136,7 @@ describe("AgentPicker", () => {
     expect(await row("Codex").findByText("Can't be used here yet")).toBeTruthy();
     expect(row("Codex").getByText(reason)).toBeTruthy();
     expect(row("Codex").queryByRole("combobox")).toBeNull();
+    expect(row("Codex").getByRole("button", { name: "Check Codex again" })).toBeTruthy();
   });
 
   it("says how to build the helper only when it is missing", async () => {
@@ -121,11 +150,12 @@ describe("AgentPicker", () => {
   });
 
   it.each([
-    ["2027-01-27T12:00:00Z", "Ready · sign-in ends Jan 27", true],
-    ["2027-01-27T12:00:01Z", "Ready", false],
-  ])("warns from seven days before a sign-in ends (%s)", async (signInEnds, words, offered) => {
+    [0, "Ready · sign-in ends Jan 27", true],
+    [1, "Ready", false],
+  ])("warns from seven days before a sign-in ends (+%is)", async (later, words, offered) => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2027-01-20T12:00:00Z"));
+    vi.setSystemTime(new Date(2027, 0, 20, 12));
+    const signInEnds = new Date(2027, 0, 27, 12, 0, later).toISOString();
     show(makeAgents({ claude_code: { state: ready({ signInEnds }) } }));
     expect(await row("Claude Code").findByText(words)).toBeTruthy();
     const how = row("Claude Code").queryByRole("button", { name: "Show me how" });
@@ -245,5 +275,121 @@ describe("AgentPicker", () => {
     await row("Codex").findByText("Ready");
     fireEvent.click(radio("Codex"));
     expect((await screen.findByRole("alert")).textContent).toContain("disk is full");
+  });
+
+  it("drops an answer to a check that a newer one has replaced", async () => {
+    const slow = held<CliAgent[]>();
+    const first = makeAgents();
+    const list = vi.mocked(first.list).getMockImplementation();
+    vi.mocked(first.list).mockImplementation((kind) =>
+      kind === "codex" ? slow.promise : (list?.(kind) ?? Promise.resolve([])),
+    );
+    const { askAgain } = show(first);
+    askAgain(makeAgents());
+    await row("Codex").findByText("Ready");
+
+    slow.give([codex({ status: "signed_out" })]);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(codexSays()).toContain("Ready");
+  });
+
+  it("drops what a picked program gave once a newer check has answered", async () => {
+    const picked = held<CliAgent | null>();
+    const first = makeAgents({ codex: { state: { status: "not_found" } } });
+    vi.mocked(first.pickProgram).mockReturnValue(picked.promise);
+    const { askAgain } = show(first);
+    const choose = await row("Codex").findByRole("button", { name: "Choose the Codex program…" });
+    fireEvent.click(choose);
+    expect(choose.getAttribute("aria-busy")).toBe("true");
+    askAgain(makeAgents());
+    await row("Codex").findByText("Ready");
+
+    picked.give(codex({ status: "signed_out" }));
+    await new Promise((done) => setTimeout(done, 0));
+    expect(codexSays()).toContain("Ready");
+  });
+
+  it("keeps Check again and its focus while checking, then moves to the row", async () => {
+    const agents = makeAgents({ codex: { state: { status: "signed_out" } } });
+    show(agents);
+    const again = await row("Codex").findByRole("button", { name: "Check Codex again" });
+    const said = output();
+    const answer = held<CliAgent[]>();
+    vi.mocked(agents.list).mockReturnValue(answer.promise);
+
+    again.focus();
+    fireEvent.click(again);
+    expect(said?.textContent).toContain("Checking…");
+    expect(again.getAttribute("aria-busy")).toBe("true");
+    expect(document.activeElement).toBe(again);
+
+    answer.give([codex(ready())]);
+    await waitFor(() => expect(said?.textContent).toContain("Ready"));
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Codex" }));
+  });
+
+  it("says when an agent couldn't be checked, and checks it again", async () => {
+    const agents = makeAgents();
+    const list = vi.mocked(agents.list).getMockImplementation();
+    vi.mocked(agents.list).mockImplementation((kind) =>
+      kind === "codex"
+        ? Promise.reject({ code: "INTERNAL", message: "no answer in time" })
+        : (list?.(kind) ?? Promise.resolve([])),
+    );
+    show(agents);
+    expect(await row("Codex").findByText("Couldn't check")).toBeTruthy();
+    expect(row("Codex").getByText("no answer in time")).toBeTruthy();
+
+    vi.mocked(agents.list).mockImplementation(list ?? (async () => []));
+    fireEvent.click(row("Codex").getByRole("button", { name: "Check Codex again" }));
+    expect(await row("Codex").findByText("Ready")).toBeTruthy();
+  });
+
+  it("saves no model when Default model is picked", async () => {
+    const agents = makeAgents({ codex: { models: [model("made-a", "Made A")] } });
+    show(agents, { ...NOTHING_SAVED, configured: true, cli: "codex", model: "made-a" });
+    await pickModel("Codex", "Default model");
+    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", null));
+  });
+
+  it("still shows a saved model that is no longer listed", async () => {
+    const agents = makeAgents({ codex: { models: [model("made-a", "Made A", true)] } });
+    show(agents, { ...NOTHING_SAVED, configured: true, cli: "codex", model: "made-gone" });
+    expect((await row("Codex").findByRole("combobox")).textContent).toContain("made-gone");
+  });
+
+  it("clears the last failure when something else is chosen", async () => {
+    const agents = makeAgents();
+    vi.mocked(agents.choose).mockRejectedValueOnce({ code: "INTERNAL", message: "disk is full" });
+    show(agents);
+    await row("Codex").findByText("Ready");
+    fireEvent.click(radio("Codex"));
+    await screen.findByRole("alert");
+
+    fireEvent.click(radio("Claude Code"));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("clears the last failure when a program is chosen", async () => {
+    const agents = makeAgents({ codex: { state: { status: "not_found" } } });
+    vi.mocked(agents.choose).mockRejectedValueOnce({ code: "INTERNAL", message: "disk is full" });
+    show(agents);
+    await row("Claude Code").findByText("Ready");
+    fireEvent.click(radio("Claude Code"));
+    await screen.findByRole("alert");
+
+    fireEvent.click(await row("Codex").findByRole("button", { name: "Choose the Codex program…" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("says that it is busy while the API form saves", async () => {
+    const { onBusyChange } = show(makeAgents());
+    fireEvent.click(screen.getByRole("button", { name: /API key or a local model/ }));
+    fireEvent.change(await screen.findByLabelText("Model", { exact: true }), {
+      target: { value: "made-up" },
+    });
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "made-up-key" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(onBusyChange).toHaveBeenLastCalledWith(true));
   });
 });

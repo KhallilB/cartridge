@@ -41,7 +41,7 @@ function ChatSize({ used, window: size }: NonNullable<ChatUsage["tokens"]>) {
     return (
       <p>
         <span className="crt-usage-title">This chat</span>{" "}
-        <span>{used.toLocaleString()} tokens used</span>
+        <span className="wb-palette-meta">{used.toLocaleString()} tokens used</span>
       </p>
     );
   }

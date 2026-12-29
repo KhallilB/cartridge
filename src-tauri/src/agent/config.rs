@@ -78,6 +78,8 @@ impl fmt::Debug for SecretString {
 pub enum AgentError {
     InvalidParams(String),
     NotConfigured,
+    /// `agent-config.json` is there but can't be understood.
+    DamagedSettings,
     Cancelled,
     Provider(String),
     /// HTTP 400 or 413: the provider refused this request, often for its size.
@@ -96,6 +98,7 @@ impl AgentError {
         match self {
             Self::InvalidParams(_) => "INVALID_PARAMS",
             Self::NotConfigured => "AGENT_NOT_CONFIGURED",
+            Self::DamagedSettings => "AGENT_SETTINGS_DAMAGED",
             Self::Cancelled => "TURN_CANCELLED",
             Self::Provider(_) | Self::Rejected(_) => "PROVIDER_ERROR",
             Self::Stopped(_) => "AGENT_STOPPED",
@@ -118,6 +121,9 @@ impl fmt::Display for AgentError {
         match self {
             Self::InvalidParams(m) | Self::Stopped(m) => f.write_str(m),
             Self::NotConfigured => f.write_str("agent provider is not configured"),
+            Self::DamagedSettings => f.write_str(
+                "Cartridge can't read its saved agent settings. Set up your agent again.",
+            ),
             Self::Cancelled => f.write_str("agent turn cancelled"),
             Self::SignedOut => f.write_str("Your agent is signed out. Sign in again."),
             Self::NotLimited(cli) => write!(
@@ -335,7 +341,7 @@ impl AgentConfigStore {
         match fs::read(&self.config_path) {
             Ok(b) => serde_json::from_slice(&b)
                 .map(Some)
-                .map_err(|e| AgentError::Internal(e.to_string())),
+                .map_err(|_| AgentError::DamagedSettings),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(AgentError::Internal(e.to_string())),
         }

@@ -262,8 +262,7 @@ impl Chat {
                     }
                     // A server that failed, or was too slow, leaves the chat without its tools.
                     if message["mcp_servers"][0]["status"] != "connected" {
-                        let unreached = "Claude Code could not reach Cartridge.";
-                        return Err(AgentError::Stopped(unreached.into()));
+                        return Err(stopped("Claude Code could not reach Cartridge."));
                     }
                     self.limited = true;
                 }
@@ -301,9 +300,8 @@ impl Chat {
                 }
                 // Held by the setting above, so this program may not keep to it.
                 Some("result") if message["origin"]["kind"] == "peer" => {
-                    return Err(AgentError::Stopped(
-                        "Another program sent Claude Code a message, so this chat ended.".into(),
-                    ));
+                    let why = "Another program sent Claude Code a message, so this chat ended.";
+                    return Err(stopped(why));
                 }
                 Some("result") if stopping => ended = true,
                 Some("result") => {
@@ -318,8 +316,7 @@ impl Chat {
                     }
                     let reply = reply.join("\n\n");
                     if reply.trim().is_empty() {
-                        let empty = "Claude Code sent an empty reply.";
-                        return Err(AgentError::Stopped(empty.into()));
+                        return Err(stopped("Claude Code sent an empty reply."));
                     }
                     return Ok(reply);
                 }
@@ -347,8 +344,12 @@ async fn read(program: &mut AgentProcess) -> Result<Value, AgentError> {
     serde_json::from_str(&line).map_err(|_| unreadable())
 }
 
+fn stopped(why: &str) -> AgentError {
+    AgentError::Stopped(why.into())
+}
+
 fn unreadable() -> AgentError {
-    AgentError::Stopped("Claude Code did not answer as Cartridge expects.".into())
+    stopped("Claude Code did not answer as Cartridge expects.")
 }
 
 /// Why a reply failed, without the program's own words.
@@ -365,7 +366,7 @@ fn failure(result: &Value) -> AgentError {
         _ if says("Failed to authenticate") => return AgentError::SignedOut,
         _ => "Claude Code could not answer this message.",
     };
-    AgentError::Stopped(why.into())
+    stopped(why)
 }
 
 /// Whether an opening report lists nothing but Cartridge's tools and server.

@@ -688,3 +688,11 @@
   margin-left: auto;
   text-align: end;
 }
+
+/* The mark behind the active row loses its colour there. */
+@media (forced-colors: active) {
+  .crt-agent-picker [role="option"][data-active] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

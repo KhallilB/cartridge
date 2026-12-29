@@ -60,3 +60,10 @@ it("lets what is said about a model wrap, so that its name stays readable", () =
   const about = css.split('\n.crt-agent-picker [role="option"] > .wb-palette-meta {')[1];
   expect(about?.split("}")[0]).toMatch(/flex: 0 1 auto;\s+max-width: \d+%;/);
 });
+
+it("outlines the active model where the system picks the colours", () => {
+  const forced = css.split("\n@media (forced-colors: active) {")[1]?.split("\n}")[0] ?? "";
+  expect(forced).toMatch(
+    /\.crt-agent-picker \[role="option"\]\[data-active\] \{\s+outline: 2px solid Highlight;/,
+  );
+});

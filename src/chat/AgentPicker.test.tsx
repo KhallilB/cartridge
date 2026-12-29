@@ -270,6 +270,22 @@ describe("AgentPicker", () => {
     expect(agents.choose).not.toHaveBeenCalled();
   });
 
+  it("says why a picked program was refused", async () => {
+    const agents = makeAgents({ codex: { state: { status: "not_found" } } });
+    const refused = { code: "INVALID_PARAMS", message: "That isn't Codex." };
+    vi.mocked(agents.pickProgram).mockRejectedValue(refused);
+    show(agents);
+    fireEvent.click(await row("Codex").findByRole("button", { name: "Choose the Codex program…" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("That isn't Codex.");
+  });
+
+  it("doesn't fill the API form from an agent's choice", async () => {
+    show(makeAgents(), { ...NOTHING_SAVED, configured: true, cli: "codex", model: "made-up" });
+    fireEvent.click(screen.getByRole("button", { name: /API key or a local model/ }));
+    const field = await screen.findByLabelText("Model", { exact: true });
+    expect(field.getAttribute("value")).toBe("");
+  });
+
   it("says when a choice wasn't saved", async () => {
     const agents = makeAgents();
     vi.mocked(agents.choose).mockRejectedValue({ code: "INTERNAL", message: "disk is full" });
@@ -357,7 +373,10 @@ describe("AgentPicker", () => {
   it("still shows a saved model that is no longer listed", async () => {
     const agents = makeAgents({ codex: { models: [model("made-a", "Made A", true)] } });
     show(agents, { ...NOTHING_SAVED, configured: true, cli: "codex", model: "made-gone" });
-    expect((await row("Codex").findByRole("combobox")).textContent).toContain("made-gone");
+    const menu = await row("Codex").findByRole("combobox");
+    expect(menu.textContent).toContain("made-gone");
+    fireEvent.click(menu);
+    expect(await screen.findByRole("option", { name: "made-gone" })).toBeTruthy();
   });
 
   it("clears the last failure when something else is chosen", async () => {

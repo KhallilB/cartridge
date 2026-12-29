@@ -17,7 +17,6 @@ use crate::agent::config::AgentError;
 /// How long a command, or the program's introduction, may take.
 const LIMIT: Duration = Duration::from_secs(30);
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::ClaudeCode);
-/// Ids of our two requests to the program.
 const INTRODUCE: &str = "initialize";
 const STOP: &str = "stop";
 
@@ -29,7 +28,6 @@ const OPTIONS: [&str; 13] = [
     "--output-format=stream-json",
     "--verbose",
     "--include-partial-messages",
-    // The conversation is not saved to disk.
     "--no-session-persistence",
     // No built-in tools, settings files, other MCP servers, skills or browser.
     "--tools=",
@@ -83,8 +81,8 @@ async fn state(program: &Path, env: &Env) -> Result<AgentState, AgentState> {
     let status: SignIn = serde_json::from_str(&status).map_err(|_| unusable())?;
     // An API key has no end date. The program says it is signed in even after one has passed.
     let ends = status.login_expires_at.as_deref().map(epoch_seconds);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let now = now.map_or(0, |now| now.as_secs());
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = since.map_or(0, |since| since.as_secs());
     if !status.logged_in || ends.flatten().is_some_and(|ends| ends <= now) {
         return Err(AgentState::SignedOut);
     }
@@ -105,9 +103,8 @@ fn unusable() -> AgentState {
     }
 }
 
-/// Seconds since 1970 of a UTC time such as `2001-02-03T04:05:06.000Z`.
+/// Seconds since 1970 of the one form the program writes, `2001-02-03T04:05:06.000Z`.
 pub(super) fn epoch_seconds(utc: &str) -> Option<u64> {
-    // Only the form the program writes, so an offset or a bare date is not guessed at.
     let shape = utc.replace(|char: char| char.is_ascii_digit(), "9");
     if !matches!(&*shape, "9999-99-99T99:99:99Z" | "9999-99-99T99:99:99.999Z") {
         return None;
@@ -363,6 +360,7 @@ fn unreadable() -> AgentError {
 fn failure(result: &Value) -> AgentError {
     let said = result["result"].as_str().unwrap_or_default();
     let says = |words: &str| result["is_error"] == true && said.contains(words);
+    let full = "This chat is too full for Claude Code. Your next message starts a new one.";
     let why = match result["api_error_status"].as_u64() {
         // A limit's own message may offer `/login`, so it is looked at first.
         Some(429) => "Claude Code has reached a usage limit. Try again later.",
@@ -371,6 +369,11 @@ fn failure(result: &Value) -> AgentError {
         // A 403 also says it failed to authenticate, and signing in again won't change it.
         Some(403) => "Your Claude account isn't allowed to do this.",
         _ if says("Failed to authenticate") => return AgentError::SignedOut,
+        Some(413) => full,
+        _ if says("Prompt is too long") || says("context window limit") => full,
+        _ if says("output token maximum") || result["stop_reason"] == "max_tokens" => {
+            "The reply hit Claude Code's length limit. Ask for something shorter."
+        }
         _ => "Claude Code could not answer this message.",
     };
     stopped(why)

@@ -592,6 +592,9 @@ async fn a_cut_or_blank_reply_is_an_error() {
             matches!(reply, Err(AgentError::Stopped(_))),
             "{what}: {reply:?}"
         );
+        // The program may stop at the length limit without marking it as an error.
+        let named = reply.is_err_and(|error| error.to_string().contains("length limit"));
+        assert_eq!(named, what == "too long", "{what}");
     }
 }
 
@@ -765,5 +768,36 @@ async fn a_leading_slash_is_not_a_command() {
             reply.is_ok(),
             "{prompt:?} was not sent as expected: {reply:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_long_reply_and_a_full_chat_are_named() {
+    for (status, said, named) in [
+        (
+            Value::Null,
+            "API Error: Claude's response exceeded the 128000 output token maximum.",
+            "length limit",
+        ),
+        (
+            json!(400),
+            "Prompt is too long · made-up detail",
+            "too full",
+        ),
+        (
+            Value::Null,
+            "API Error: The model has reached its context window limit.",
+            "too full",
+        ),
+        (
+            json!(413),
+            "Request too large (max 32MB). Made-up detail",
+            "too full",
+        ),
+    ] {
+        let message = refused(status, said).await.to_string();
+
+        assert!(message.contains(named), "{said}: {message}");
+        assert!(!message.contains("made-up"), "it repeats the reply");
     }
 }

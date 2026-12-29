@@ -4,6 +4,7 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 use super::codex::{check_with, models_with, start_with, Chat};
 use super::process::Launch;
@@ -67,8 +68,12 @@ impl Codex {
 
     /// The arguments of `codex app-server`, if it was started.
     fn server_args(&self) -> Option<Vec<String>> {
+        self.args_of("app-server")
+    }
+
+    fn args_of(&self, command: &str) -> Option<Vec<String>> {
         let given = self.given.lock().expect("given");
-        given.iter().find(|args| args[0] == "app-server").cloned()
+        given.iter().find(|args| args[0] == command).cloned()
     }
 }
 
@@ -155,6 +160,72 @@ impl Answers {
     }
 }
 
+/// A chat that passes every check and then plays these steps. Its next request is number 6.
+async fn chatting(steps: Vec<Value>) -> (Codex, Chat) {
+    let codex = Codex::new([Answers::default().steps(), steps].concat());
+    let chat = codex.start().await.expect("start");
+    (codex, chat)
+}
+
+/// A chat whose first message, turn `one`, gets these events.
+async fn answering(events: Value) -> (Codex, Chat) {
+    let mut steps = begins(6, "one");
+    steps.push(json!({ "print": events }));
+    chatting(steps).await
+}
+
+fn begins(id: u64, turn: &str) -> Vec<Value> {
+    answers(id, "turn/start", json!({ "turn": { "id": turn } }))
+}
+
+fn delta(turn: &str, item: &str, text: &str) -> Value {
+    let params = json!({ "threadId": "t1", "turnId": turn, "itemId": item, "delta": text });
+    json!({ "method": "item/agentMessage/delta", "params": params })
+}
+
+fn item(event: &str, turn: &str, item: Value) -> Value {
+    let params = json!({ "threadId": "t1", "turnId": turn, "item": item });
+    json!({ "method": event, "params": params })
+}
+
+fn ends(turn: &str, status: &str, error: Value) -> Value {
+    let turn = json!({ "id": turn, "status": status, "error": error });
+    json!({ "method": "turn/completed", "params": { "threadId": "t1", "turn": turn } })
+}
+
+fn whole(id: &str, text: &str) -> Value {
+    let message = json!({ "type": "agentMessage", "id": id, "text": text });
+    item("item/completed", "one", message)
+}
+
+fn tool(turn: &str, server: &str, tool: &str) -> Value {
+    let call = json!({ "type": "mcpToolCall", "server": server, "tool": tool });
+    item("item/started", turn, call)
+}
+
+fn completed(turn: &str) -> Value {
+    ends(turn, "completed", Value::Null)
+}
+
+async fn send(chat: &mut Chat, on_text: impl FnMut(&str) + Send) -> Result<String, AgentError> {
+    let cancel = CancellationToken::new();
+    let reply = chat.send("made-up question", &cancel, on_text);
+    timeout(DEADLINE, reply).await.expect("a reply in time")
+}
+
+/// Sends a message and presses Stop at the first text.
+async fn send_and_stop(chat: &mut Chat) -> Result<String, AgentError> {
+    let cancel = CancellationToken::new();
+    let reply = chat.send("made-up question", &cancel, |_| cancel.cancel());
+    timeout(DEADLINE, reply).await.expect("stopped in time")
+}
+
+/// How a message fails after one event.
+async fn failure(event: &Value) -> AgentError {
+    let (_codex, mut chat) = answering(json!([event])).await;
+    send(&mut chat, |_| {}).await.expect_err("the chat ends")
+}
+
 /// How a chat fails to start after one change to what Codex answers.
 async fn refusal(change: impl FnOnce(&mut Answers)) -> Option<AgentError> {
     let mut answers = Answers::default();
@@ -182,7 +253,11 @@ async fn lists_models_without_a_message() {
             ),
             answers(3, "config/read", json!({ "config": settings })),
         ];
-        let codex = Codex::new(steps.concat()).on("debug", prints(bundled));
+        // A server with our name matters only to a chat.
+        let theirs = json!([{ "name": SERVER_NAME }]).to_string();
+        let codex = Codex::new(steps.concat())
+            .on("debug", prints(bundled))
+            .on("mcp", prints(&theirs));
         let models = models_with(&|args| codex.launch(args)).await;
         models
             .expect("models")
@@ -235,9 +310,12 @@ async fn turns_off_every_feature_but_the_tool_link() {
     codex.start().await.expect("start");
 
     let args = codex.server_args().expect("started");
-    let off = args.iter().filter(|arg| arg.starts_with("--disable"));
-    let off: Vec<_> = off.collect();
-    assert_eq!(off, ["--disable=shell_tool", "--disable=made_up_feature"]);
+    // Listing the servers already starts Codex.
+    for args in [&args, &codex.args_of("mcp").expect("listed")] {
+        let off = args.iter().filter(|arg| arg.starts_with("--disable"));
+        let off: Vec<_> = off.collect();
+        assert_eq!(off, ["--disable=shell_tool", "--disable=made_up_feature"]);
+    }
     for setting in [
         "web_search=\"disabled\"",
         "agents.enabled=false",
@@ -372,8 +450,12 @@ async fn another_servers_tools_stop_the_chat_before_the_first_message() {
         let refused = refusal(|codex| codex.servers = servers.clone()).await;
         assert_eq!(refused, Some(NOT_LIMITED), "{servers}");
     }
-    let without_ours = refusal(|codex| codex.servers = json!({ "data": [] })).await;
-    assert_eq!(without_ours.expect("an error").code(), "AGENT_STOPPED");
+    let mut no_tools = ours();
+    no_tools["tools"] = json!({});
+    for servers in [json!([]), json!([no_tools])] {
+        let refused = refusal(|codex| codex.servers = json!({ "data": servers })).await;
+        assert_eq!(refused.expect("an error").code(), "AGENT_STOPPED");
+    }
 }
 
 #[tokio::test]
@@ -386,4 +468,264 @@ async fn declines_every_request_it_does_not_know() {
     steps.splice(1..1, asks);
 
     assert_eq!(Codex::new(steps).start().await.err(), None);
+}
+
+#[tokio::test]
+async fn streams_a_reply() {
+    let (_codex, mut chat) = answering(json!([
+        delta("one", "a", "I will "),
+        delta("one", "a", "look."),
+        whole("a", "I will look."),
+        tool("one", SERVER_NAME, "made_up_tool"),
+        delta("another", "x", "not this reply"),
+        completed("another"),
+        // Not every model streams its text.
+        whole("b", "It has two maps."),
+        // Codex's own ways to list and read what a server has. The screen shows neither.
+        tool("one", "codex", "list_mcp_resources"),
+        whole("c", "One is a cave."),
+        tool("one", SERVER_NAME, "read_mcp_resource"),
+        whole("d", "It is dark."),
+        completed("one"),
+    ]))
+    .await;
+    let mut shown = Vec::new();
+
+    let reply = send(&mut chat, |text| shown.push(text.to_owned())).await;
+
+    // The screen already keeps the words before a tool call as a message of their own.
+    let after = ["It has two maps.", "\n\nOne is a cave.", "\n\nIt is dark."];
+    assert_eq!(reply.as_deref(), Ok(after.concat().as_str()));
+    assert_eq!(shown, [&["I will ", "look."], &after[..]].concat());
+}
+
+#[tokio::test]
+async fn a_reply_is_what_codex_finished_not_what_it_streamed() {
+    let cut = delta("one", "a", "It has ");
+    for (case, events, expected) in [
+        (
+            "sent again under a new name",
+            json!([cut, whole("b", "Two maps.")]),
+            "Two maps.",
+        ),
+        (
+            "sent again",
+            json!([cut, delta("one", "a", "Two"), whole("a", "Two maps.")]),
+            "Two maps.",
+        ),
+        (
+            "finished twice",
+            json!([whole("a", "Two"), whole("a", "Two maps.")]),
+            "Two maps.",
+        ),
+        (
+            "changed at the end",
+            json!([cut, whole("a", "Two maps.")]),
+            "Two maps.",
+        ),
+        (
+            "two at once",
+            json!([
+                delta("one", "a", "One"),
+                delta("one", "b", "Two"),
+                delta("one", "a", " map."),
+                whole("a", "One map."),
+                whole("b", "Two maps."),
+            ]),
+            "One map.\n\nTwo maps.",
+        ),
+        (
+            "one is blank",
+            json!([
+                whole("a", "One map."),
+                whole("b", ""),
+                whole("c", "Two maps.")
+            ]),
+            "One map.\n\nTwo maps.",
+        ),
+    ] {
+        let mut events = events;
+        events
+            .as_array_mut()
+            .expect("events")
+            .push(completed("one"));
+        let (_codex, mut chat) = answering(events).await;
+        assert_eq!(
+            send(&mut chat, |_| {}).await.as_deref(),
+            Ok(expected),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_reply_without_words_keeps_the_chat() {
+    let mut steps = begins(6, "one");
+    let quiet = [
+        whole("a", "I will look."),
+        tool("one", SERVER_NAME, "made_up_tool"),
+        completed("one"),
+    ];
+    steps.push(json!({ "print": quiet }));
+    steps.extend(begins(7, "two"));
+    let answer = json!({ "type": "agentMessage", "id": "b", "text": "next" });
+    steps.push(json!({ "print": [item("item/completed", "two", answer), completed("two")] }));
+    let (_codex, mut chat) = chatting(steps).await;
+
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok(""));
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok("next"));
+}
+
+#[tokio::test]
+async fn a_message_codex_refuses_ends_the_chat() {
+    let error = json!({ "code": -32600, "message": "made up" });
+    let refuses = json!({ "print": [{ "id": 6, "error": error }] });
+    let steps = vec![json!({ "expect": "turn/start" }), refuses];
+    let (_codex, mut chat) = chatting(steps).await;
+
+    let refused = send(&mut chat, |_| {}).await.expect_err("refused");
+
+    assert_eq!(refused.code(), "AGENT_STOPPED");
+}
+
+#[tokio::test]
+async fn a_tool_that_is_not_cartridges_ends_the_chat() {
+    let command = |event| item(event, "one", json!({ "type": "commandExecution" }));
+    for event in [
+        command("item/started"),
+        command("item/completed"),
+        tool("one", "made-up", "made_up_tool"),
+        tool("one", "codex", "reads_files"),
+    ] {
+        assert_eq!(failure(&event).await, NOT_LIMITED, "{event}");
+    }
+    // A script that an earlier message left running.
+    let earlier = failure(&tool("before", SERVER_NAME, "made_up_tool")).await;
+    assert_eq!(earlier.code(), "AGENT_STOPPED");
+}
+
+/// Codex answers a request to stop this turn. The turn must be named.
+fn interrupted(id: u64, turn: &str) -> Vec<Value> {
+    let stop = json!({ "threadId": "t1", "turnId": turn }).to_string();
+    let answer = json!({ "id": id, "result": {} });
+    let end = ends(turn, "interrupted", Value::Null);
+    vec![json!({ "expect": stop }), json!({ "print": [answer, end] })]
+}
+
+#[tokio::test]
+async fn stop_keeps_the_conversation() {
+    let mut steps = begins(6, "one");
+    steps.push(json!({ "print": [delta("one", "a", "stopped")] }));
+    steps.extend(interrupted(7, "one"));
+    steps.extend(begins(8, "two"));
+    let next = json!({ "type": "agentMessage", "id": "b", "text": "next" });
+    steps.push(json!({ "print": [
+        whole("a", "stopped too late"),
+        item("item/completed", "two", next),
+        completed("two"),
+    ] }));
+    let (_codex, mut chat) = chatting(steps).await;
+
+    assert_eq!(send_and_stop(&mut chat).await, Err(AgentError::Cancelled));
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok("next"));
+}
+
+#[tokio::test]
+async fn stop_waits_until_codex_has_named_the_turn() {
+    let mut steps = begins(6, "one");
+    steps.insert(1, json!({ "sleep_ms": 100 }));
+    steps.extend(interrupted(7, "one"));
+    let (_codex, mut chat) = chatting(steps).await;
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let reply = chat.send("made-up question", &cancel, |_| {});
+    let reply = timeout(DEADLINE, reply).await.expect("stopped in time");
+
+    assert_eq!(reply, Err(AgentError::Cancelled));
+}
+
+#[tokio::test]
+async fn only_codex_confirming_a_stop_counts_as_one() {
+    // It finished first, so a script it started may still be running.
+    let mut steps = begins(6, "one");
+    steps.push(json!({ "print": [delta("one", "a", "done")] }));
+    steps.push(json!({ "expect": "turn/interrupt" }));
+    steps.push(json!({ "print": [completed("one")] }));
+    let (_codex, mut chat) = chatting(steps).await;
+    let finished = send_and_stop(&mut chat).await.expect_err("not confirmed");
+    assert_eq!(finished.code(), "AGENT_STOPPED");
+
+    let by_itself = failure(&ends("one", "interrupted", Value::Null)).await;
+    assert_eq!(by_itself.code(), "AGENT_STOPPED");
+}
+
+/// Nothing else keeps the person's skill files out of a chat.
+#[tokio::test]
+async fn a_name_after_a_dollar_sign_stays_text() {
+    let texts = [
+        ("$made-up", "$\u{200b}made-up"),
+        ("Use US$made-up now", "Use US$\u{200b}made-up now"),
+        ("$$made-up", "$\u{200b}$\u{200b}made-up"),
+        ("[$made-up](/a/file)", "[$\u{200b}made-up](/a/file)"),
+        // Text from the game comes after what the person wrote.
+        (
+            "Who?\n\nAttached records and bytes:\n- $made-up",
+            "Who?\n\nAttached records and bytes:\n- $\u{200b}made-up",
+        ),
+    ];
+    // Each text is the first message of a chat, then a later one.
+    for (first, sent_first) in texts {
+        let mut steps = Vec::new();
+        let all = [(first, sent_first)].into_iter().chain(texts);
+        for (id, (_, sent)) in (6..).zip(all.clone()) {
+            let mut turn = begins(id, "one");
+            let input = json!([{ "type": "text", "text": sent }]);
+            turn[0] = json!({ "expect": format!("\"input\":{input}") });
+            turn.push(json!({ "print": [completed("one")] }));
+            steps.extend(turn);
+        }
+        let (_codex, mut chat) = chatting(steps).await;
+        for (asked, _) in all {
+            let cancel = CancellationToken::new();
+            let reply = chat.send(asked, &cancel, |_| {});
+            let reply = timeout(DEADLINE, reply).await;
+            assert_eq!(reply.expect("sent as text").as_deref(), Ok(""), "{asked}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn says_why_codex_could_not_answer() {
+    let failed = |info: Value, message: &str| {
+        let error = json!({ "codexErrorInfo": info, "message": message });
+        ends("one", "failed", error)
+    };
+    let http = |status: u16| json!({ "httpConnectionFailed": { "httpStatusCode": status } });
+    let unsupported =
+        r#"{"detail":"The 'made-up' model is not supported for made-up@example.com"}"#;
+    let model = "Codex can't use this model with your sign-in. Choose another one.";
+    let signed_out = AgentError::SignedOut.to_string();
+    for (event, expected) in [
+        (failed(json!("unauthorized"), ""), signed_out.as_str()),
+        (failed(http(401), ""), signed_out.as_str()),
+        (failed(json!("modelNotFound"), ""), model),
+        (failed(json!("other"), unsupported), model),
+        (
+            failed(json!("usageLimitExceeded"), ""),
+            "You have reached your Codex usage limit.",
+        ),
+        (
+            failed(json!("contextWindowExceeded"), ""),
+            "This chat is too long for the model. Start a new chat.",
+        ),
+        (
+            failed(http(500), "names made-up@example.com"),
+            "Codex could not answer.",
+        ),
+    ] {
+        assert_eq!(failure(&event).await.to_string(), expected, "{event}");
+    }
+    let unreadable = failure(&json!("not JSON")).await;
+    assert_eq!(unreadable.code(), "AGENT_STOPPED");
 }

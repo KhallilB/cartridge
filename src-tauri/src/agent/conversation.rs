@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio_util::sync::CancellationToken;
@@ -135,10 +136,11 @@ impl Conversation {
         Some(chat.project_id.clone())
     }
 
-    /// Forgets a chat held with this agent program, and returns its project.
-    pub fn clear_program(&self, used: CliKind) -> Option<String> {
+    /// Forgets a chat with this agent unless it runs `picked`, and returns its project.
+    pub fn clear_program(&self, used: CliKind, picked: &Path) -> Option<String> {
         let uses = |c: &Chat| matches!(c.agent, SavedAgent::Cli { cli, .. } if cli == used);
-        Some(self.clear_if(uses)?.project_id.clone())
+        let stale = |c: &Chat| uses(c) && !c.program.runs(picked);
+        Some(self.clear_if(stale)?.project_id.clone())
     }
 
     /// Forgets the chat for good: no turn begins after this.

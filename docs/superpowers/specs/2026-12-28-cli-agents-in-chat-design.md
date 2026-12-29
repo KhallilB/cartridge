@@ -156,6 +156,14 @@ The owner approved this on 2026-12-29: live numbers only, with nothing saved and
 - With an API key or local model, the reply says how many tokens the chat holds if the provider counts them. OpenAI's own service and servers of its kind, such as Ollama, count only when asked, so Cartridge asks. If a server refuses the request because of that, Cartridge sends it once more without asking.
 - **Not tested:** Claude Code's real answers, because it was signed out on the Mac used. They were read from its own description of them.
 
+What people see, approved by the owner from a drawing on 2026-12-29:
+
+- The picker shows, between the effort and Agent settings, each limit of the plan of the agent in use and when it starts over, then how full this chat is. An API key or local model shows only the chat's tokens. A new chat, or a failure that ends the chat, clears them. No price is shown.
+- The limits are read as the picker opens, after a failed or stopped message, and once as each reset time passes. Until that answers, a limit past its reset time says that it has reset.
+- A late answer is ignored. A limit keeps its row when newer numbers arrive, and room for two is held so that nothing above moves. A third makes the model list shorter. **(call)**
+- At 80% of any limit, a notice beside the message box names the most used one and when it starts over. It is read out once as it appears, and again once that limit is all used. It goes when the limit resets or an agent without one is chosen. A full chat gets no notice.
+- The model list keeps at least three rows. In less room the whole picker scrolls, as it can at 340x620 with three limits after a message. **(call)**
+
 ### agy comes last
 It ships only if all of these hold; otherwise it stays usable from its own window:
 1. It reaches Cartridge in print mode with a key that changes per chat, without leaving that key in the user's settings.

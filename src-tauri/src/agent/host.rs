@@ -289,7 +289,15 @@ impl AgentHost {
             let why = "Choose the agent's program file.";
             return Err(AgentError::InvalidParams(why.into()));
         }
-        self.config.save_program(cli, path)
+        let changed = self.config.program(cli).as_deref() != Some(path);
+        self.config.save_program(cli, path)?;
+        // A running chat would keep talking to the program it started.
+        if changed {
+            if let Some(project_id) = self.conversation.clear_program(cli) {
+                self.emit(&project_id, StudioEventKind::AgentChatCleared, json!({}));
+            }
+        }
+        Ok(())
     }
 
     fn drop_other_chat(&self) -> Result<(), AgentError> {

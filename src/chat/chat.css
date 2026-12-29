@@ -628,9 +628,10 @@
 
 /* Leaves the list its room. A finger keeps the full size. */
 @media (pointer: fine) {
-  .crt-agent-picker .kb-radiogroup {
+  .crt-agent-picker :is(.kb-radiogroup, .kb-popover-footer > .kb-button) {
     --kb-input-height-md: 28px;
     --kb-control-touch-min: 28px;
+    --kb-button-touch-min: 28px;
   }
 }
 
@@ -644,7 +645,8 @@
 
 .crt-agent-picker > .kb-popover-body {
   flex: 1 1 0;
-  min-block-size: 64px;
+  /* Three rows. In less room the whole picker scrolls. */
+  min-block-size: 108px;
 }
 
 .crt-agent-picker > .kb-popover-footer {
@@ -656,6 +658,29 @@
 
 .crt-agent-picker p {
   margin: 0;
+}
+
+.crt-usage,
+.crt-usage-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--crt-text-sm);
+  line-height: 1.4;
+}
+
+.crt-usage .kb-progress {
+  --kb-progress-height: 4px;
+  gap: 2px;
+}
+
+.crt-usage .kb-progress-head {
+  flex-wrap: wrap;
+}
+
+/* As high as two limits, so that no row moves when they arrive. */
+.crt-usage-plan[data-room] {
+  min-block-size: calc(3lh + 16px);
 }
 
 .crt-agent-picker .kb-radiogroup-label {

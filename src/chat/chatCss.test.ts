@@ -52,8 +52,8 @@ it("keeps the agent picker one height, so that only its list gives way and scrol
   expect(picker).toMatch(/[^-]block-size: min\(var\(--available-height, 100vh\), \d+px\);/);
   const list = rule(".crt-agent-picker > .kb-popover-body");
   expect(list).toMatch(/flex: 1 1 0;/);
-  // Below this the whole picker scrolls instead.
-  expect(list).toMatch(/min-block-size: \d+px;/);
+  // Three rows. Below this the whole picker scrolls instead.
+  expect(list).toMatch(/min-block-size: 108px;/);
 });
 
 it("lets what is said about a model wrap, so that its name stays readable", () => {
@@ -66,4 +66,16 @@ it("outlines the active model where the system picks the colours", () => {
   expect(forced).toMatch(
     /\.crt-agent-picker \[role="option"\]\[data-active\] \{\s+outline: 2px solid Highlight;/,
   );
+});
+
+it("keeps room for two plan limits, so that no row moves when they arrive", () => {
+  const rule = (selector: string) => css.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
+  // A heading and two limits, each a line of words over its bar.
+  expect(rule(".crt-usage-plan[data-room]")).toMatch(/min-block-size: calc\(3lh \+ 16px\);/);
+  expect(rule(".crt-usage .kb-progress")).toMatch(/--kb-progress-height: 4px;\s+gap: 2px;/);
+  // At a narrow width kb.ui makes every button a finger's size, which costs the list a row.
+  const fine = css.split("\n@media (pointer: fine) {")[1]?.split("\n}")[0] ?? "";
+  expect(fine).toMatch(/\.kb-popover-footer > \.kb-button\)[^}]+--kb-button-touch-min: 28px;/);
+  // A long name and its numbers take a second line instead of spilling out.
+  expect(rule(".crt-usage .kb-progress-head")).toMatch(/flex-wrap: wrap;/);
 });

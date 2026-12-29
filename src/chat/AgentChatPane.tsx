@@ -54,6 +54,7 @@ import {
 } from "./model";
 import { checkPoints, pointToSend } from "./points";
 import type { ToolItem } from "./toolSummary";
+import { usePlanUsage } from "./usePlanUsage";
 import "./chat.css";
 
 const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
@@ -225,6 +226,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   } = props;
   const { onBeforeCommit = (run: () => void) => run() } = props;
   const agent = client.agent;
+  const used = agentStatus?.cli ?? null;
+  const usage = usePlanUsage(props.cliAgents, used);
   const [own] = useState(createDraftStore);
   const message = props.message ?? own;
   const { get: getDraft, set: setDraft, subscribe: onDraft, box: inputRef } = message;
@@ -611,10 +614,10 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       onError={(text) => setError({ text, about: null })}
       losesChat={talked}
       busy={streaming}
+      usage={usage}
     />
   );
   // Said before anything is sent, as a send would only come back.
-  const used = agentStatus?.cli;
   const signedOut = used && heard[used]?.state.status === "signed_out" && used;
   // A sign-in asked of an agent you have left is not yours to do now.
   const failure = error?.signIn && error.signIn !== used ? null : error;

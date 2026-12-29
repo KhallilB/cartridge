@@ -1,0 +1,250 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentAccess, CliAgentAccess, StudioClient } from "../ipc/client";
+import type { AgentStatus, CliKind, CliModel, PlanLimit, PlanUsage } from "../ipc/types";
+import { AgentChatPane, type AgentChatPaneProps } from "./AgentChatPane";
+import { shareChecks } from "./agents";
+
+// A Monday morning.
+const NOW = Date.parse("2001-02-05T09:00:00Z");
+const at = (iso: string) => Date.parse(iso) / 1000;
+
+beforeEach(() => {
+  vi.stubEnv("TZ", "UTC");
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
+  Element.prototype.scrollIntoView = () => {};
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
+
+const FIVE_HOUR: PlanLimit = {
+  minutes: 300,
+  model: null,
+  usedPercent: 42,
+  resetsAt: at("2001-02-05T15:40:00Z"),
+};
+const WEEKLY: PlanLimit = {
+  minutes: 10_080,
+  model: null,
+  usedPercent: 18,
+  resetsAt: at("2001-02-09T00:00:00Z"),
+};
+const limits = (...all: PlanLimit[]): PlanUsage => ({ status: "limits", limits: all });
+const used = (limit: PlanLimit, usedPercent: number): PlanLimit => ({ ...limit, usedPercent });
+
+const saved = (cli: CliKind | null, more: Partial<AgentStatus> = {}): AgentStatus => ({
+  configured: true,
+  provider: null,
+  model: null,
+  base_url: null,
+  has_key: false,
+  cli,
+  effort: null,
+  ...more,
+});
+
+const MODELS: CliModel[] = [
+  { id: "made-large", name: "Made-up Large", isDefault: true, efforts: [], defaultEffort: null },
+  { id: "made-small", name: "Made-up Small", isDefault: false, efforts: [], defaultEffort: null },
+];
+
+/** Plan reads that answer when the test says so. */
+function held() {
+  const out: { kind: CliKind; answer: (found: PlanUsage) => Promise<void> }[] = [];
+  const planUsage = vi.fn(
+    (kind: CliKind) =>
+      new Promise<PlanUsage>((resolve) => {
+        out.push({ kind, answer: async (found) => act(async () => resolve(found)) });
+      }),
+  );
+  const answer = (found: PlanUsage, read = out.length - 1) => {
+    const asked = out[read];
+    if (!asked) throw new Error("No plan was asked for");
+    return asked.answer(found);
+  };
+  return { planUsage, answer };
+}
+
+type Props = Partial<AgentChatPaneProps> & {
+  readonly planUsage?: CliAgentAccess["planUsage"];
+  readonly send?: AgentAccess["sendMessage"];
+};
+
+/** Keeps what is saved, as the app does. */
+function show({ planUsage, send, agentStatus = saved("codex"), ...props }: Props = {}) {
+  const cliAgents = shareChecks({
+    check: async (kind) => ({
+      kind,
+      state: { status: "ready", billing: "sign_in", signInEnds: null },
+      models: MODELS,
+    }),
+    choose: async (cli, model, effort) => saved(cli, { model, effort }),
+    chooseFirst: async (cli) => saved(cli),
+    pickProgram: async () => null,
+    planUsage,
+  });
+  const client: StudioClient = {
+    mode: "tauri",
+    listCommands: async () => [],
+    invokeCommand: vi.fn(async () => ({ rev: 1 })),
+    subscribeStudioEvents: () => () => {},
+    agent: {
+      configure: async () => saved(null),
+      status: async () => saved(null),
+      testConnection: async () => ({ ok: true, provider: "anthropic", model: "made-up" }),
+      sendMessage: send ?? (async () => ({ turn_id: "t1", content: "Done", tool_calls: 0 })),
+      cancelTurn: async () => true,
+      newChat: async () => {},
+      findLocalModels: async () => [],
+    },
+  };
+  let now: Partial<AgentChatPaneProps> = props;
+  function Kept({ more }: { readonly more: Partial<AgentChatPaneProps> }) {
+    const [status, setStatus] = useState(agentStatus);
+    return (
+      <AgentChatPane
+        client={client}
+        projectId="proj-1"
+        headRev={1}
+        activity={[]}
+        proposals={[]}
+        agentStatus={status}
+        onAgentStatus={setStatus}
+        cliAgents={cliAgents}
+        {...more}
+      />
+    );
+  }
+  const view = render(<Kept more={now} />);
+  const change = (more: Partial<AgentChatPaneProps>) => {
+    now = { ...now, ...more };
+    view.rerender(<Kept more={now} />);
+  };
+  return { change };
+}
+
+const picker = () => screen.getByRole("dialog", { name: "Agent, model and effort" });
+const open = async () => {
+  fireEvent.click(screen.getByRole("button", { name: /^Change agent or model/ }));
+  await act(async () => {});
+};
+const close = async () => {
+  fireEvent.keyDown(picker(), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+};
+/** A time is written with more than one kind of space. */
+const plain = (text: string | null | undefined) => text?.replace(/\s/g, " ");
+const usage = () => plain(within(picker()).queryByRole("region", { name: "Usage" })?.textContent);
+const bars = () =>
+  within(picker())
+    .queryAllByRole("progressbar")
+    .map((bar) => [
+      document.getElementById(bar.getAttribute("aria-labelledby") ?? "")?.textContent,
+      plain(bar.getAttribute("aria-valuetext")),
+    ]);
+
+describe("the plan in the picker", () => {
+  it("reads it for the agent in use as the picker opens", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    expect(reads.planUsage).not.toHaveBeenCalled();
+    await open();
+    expect(reads.planUsage.mock.calls).toEqual([["codex"]]);
+    expect(usage()).toContain("Checking…");
+
+    await reads.answer(limits(FIVE_HOUR, WEEKLY));
+    expect(usage()).toContain("Your Codex plan");
+    expect(usage()).not.toContain("Checking…");
+    expect(bars()).toEqual([
+      ["5-hour limit", "42% used · Resets at 3:40 PM"],
+      ["Weekly limit", "18% used · Resets Friday"],
+    ]);
+  });
+
+  it("shows more than the whole as it is, with the bar full", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage, agentStatus: saved("claude_code") });
+    await open();
+    await reads.answer(limits({ ...FIVE_HOUR, usedPercent: 104, resetsAt: null }));
+    expect(usage()).toContain("Your Claude plan");
+    expect(bars()).toEqual([["5-hour limit", "104% used"]]);
+    expect(within(picker()).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("100");
+    expect(usage()).not.toContain("Resets");
+  });
+
+  const NOT_AVAILABLE = "Your Codex planUsage isn't available right now.";
+  it.each<[string, () => Promise<PlanUsage>, string]>([
+    ["a plan with no limit", async () => ({ status: "no_plan_limit" }), ""],
+    ["not available", async () => ({ status: "not_available" }), NOT_AVAILABLE],
+    ["a read that fails", () => Promise.reject(new Error("made up")), NOT_AVAILABLE],
+  ])("still lets you choose with %s", async (_, planUsage, said) => {
+    show({ planUsage });
+    await open();
+    expect(usage()).toBe(said);
+    expect(bars()).toEqual([]);
+    fireEvent.click(within(picker()).getByRole("option", { name: "Made-up Small" }));
+    await screen.findByRole("button", { name: "Change agent or model: Codex · Made-up Small" });
+  });
+
+  it("is about the agent in use while another one's models are looked at", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    await open();
+    await reads.answer(limits(FIVE_HOUR));
+    fireEvent.click(within(picker()).getByRole("radio", { name: "Claude Code" }));
+    expect(usage()).toContain("Your Codex plan");
+    expect(reads.planUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the last numbers while it asks again, and ignores an older opening's answer", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    await open();
+    await close();
+    await open();
+    await reads.answer(limits(FIVE_HOUR), 1);
+    await reads.answer({ status: "not_available" }, 0);
+    expect(bars()).toEqual([["5-hour limit", "42% used · Resets at 3:40 PM"]]);
+    await close();
+
+    await open();
+    expect(bars()).toEqual([["5-hour limit", "42% used · Resets at 3:40 PM"]]);
+    expect(usage()).not.toContain("Checking…");
+  });
+
+  it("reads the other plan when that agent is put in use, and drops the first one's", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    await open();
+    fireEvent.click(within(picker()).getByRole("radio", { name: "Claude Code" }));
+    await act(async () => {
+      fireEvent.click(within(picker()).getByRole("option", { name: "Made-up Small" }));
+    });
+    expect(reads.planUsage.mock.calls).toEqual([["codex"], ["claude_code"]]);
+    await reads.answer(limits(FIVE_HOUR), 0);
+    expect(usage()).toContain("Your Claude plan");
+    expect(usage()).toContain("Checking…");
+    expect(bars()).toEqual([]);
+  });
+
+  it("changes a row's numbers where it is, and puts a new limit last", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    await open();
+    await reads.answer(limits(FIVE_HOUR, WEEKLY));
+    await close();
+    await open();
+    const scoped = { ...WEEKLY, model: "Made Up", usedPercent: 7 };
+    await reads.answer(limits(scoped, used(WEEKLY, 19), used(FIVE_HOUR, 43)));
+    expect(bars()).toEqual([
+      ["5-hour limit", "43% used · Resets at 3:40 PM"],
+      ["Weekly limit", "19% used · Resets Friday"],
+      ["Weekly limit for Made Up", "7% used · Resets Friday"],
+    ]);
+  });
+});

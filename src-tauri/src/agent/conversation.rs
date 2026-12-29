@@ -140,6 +140,10 @@ impl Conversation {
         self.clear_if(|_| true);
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+
     /// The caller drops the chat, which ends its program, once the lock is free.
     fn clear_if(&self, stale: impl Fn(&Chat) -> bool) -> Option<Chat> {
         let mut state = self.lock();

@@ -473,6 +473,25 @@ async fn a_message_already_on_its_way_starts_nothing_after_quitting() {
 }
 
 #[tokio::test]
+async fn nothing_starts_after_quitting_gave_up_waiting_for_a_program() {
+    let app = App::new(json!([])).await;
+    let model = app.script.save("agent.json", &json!([]));
+    let model = Some(model.to_string_lossy().into_owned());
+    let start = || {
+        app.host
+            .start_program(CliKind::Scripted, model.clone(), "p1")
+    };
+    let stuck = start().await.unwrap_or_else(|e| panic!("start: {e}"));
+
+    // Cut short, which leaves the same state as reaching the limit.
+    let quit = timeout(Duration::from_millis(50), app.host.shut_down()).await;
+    assert!(quit.is_err(), "still waiting for the program");
+
+    assert_eq!(start().await.err(), Some(AgentError::Cancelled));
+    drop(stuck);
+}
+
+#[tokio::test]
 async fn a_failed_limit_or_an_exit_ends_the_program_and_the_next_message_starts_over() {
     let lifeline = Lifeline::new().await;
     let unlimited = AgentError::NotLimited(CliKind::Scripted);

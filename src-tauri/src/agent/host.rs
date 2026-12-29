@@ -186,9 +186,7 @@ impl AgentHost {
     /// For quitting. Ends the chat's program and waits until every program has ended.
     pub async fn shut_down(&self) {
         self.conversation.close();
-        let all_ended = timeout(QUIT_LIMIT, Arc::clone(&self.programs).write_owned()).await;
-        // Never released, so a message already on its way starts nothing.
-        std::mem::forget(all_ended);
+        let _ = timeout(QUIT_LIMIT, self.programs.write()).await;
     }
 
     pub async fn send_message(&self, input: AgentSendInput) -> Result<AgentTurnReply, AgentError> {
@@ -283,6 +281,10 @@ impl AgentHost {
         let open_key = self.open_key.as_ref().ok_or(AgentError::NotLimited(cli))?;
         let hold = Arc::clone(&self.programs).try_read_owned();
         let hold = hold.map_err(|_| AgentError::Cancelled)?;
+        // Checked after taking the hold: quitting closes the chat before it waits for holds.
+        if self.conversation.is_closed() {
+            return Err(AgentError::Cancelled);
+        }
         let (key, helper) =
             open_key(project_id, cli.program()).map_err(|e| AgentError::Internal(e.to_string()))?;
         let options = StartOptions {

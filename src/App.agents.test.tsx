@@ -490,6 +490,22 @@ describe("in the chat", () => {
     expect(screen.getByRole("menu").textContent).toContain("You can switch once the reply ends.");
   });
 
+  it("says why a switch wasn't saved, until one is", async () => {
+    const app = agentApp({ saved: codexSaved });
+    await button("Change agent or model: Codex · made-up-model");
+    app.cliAgents.choose.mockRejectedValueOnce({ code: "INTERNAL", message: "disk is full" });
+    const pick = async () => {
+      await openMenu();
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Claude Code/ }));
+    };
+    await pick();
+    expect((await screen.findByRole("alert")).textContent).toContain("disk is full");
+
+    await pick();
+    await button("Change agent or model: Claude Code");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("closes the menu on Escape without stopping the reply", async () => {
     const app = agentApp({ saved: codexSaved });
     await button("Change agent or model: Codex · made-up-model");

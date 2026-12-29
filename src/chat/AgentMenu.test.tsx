@@ -105,11 +105,14 @@ describe("AgentMenu", () => {
     await waitFor(() => expect(onError).toHaveBeenCalledWith("disk is full"));
   });
 
-  it("says which agent bills an API key", async () => {
-    const billed: CliState = { ...READY, billing: "api_key" };
+  it.each([
+    ["api_key", "uses an API key"],
+    ["other", "uses another service"],
+  ] as const)("says which agent bills elsewhere: %s", async (billing, words) => {
+    const billed: CliState = { ...READY, billing };
     show({ agents: makeAgents({ claude_code: { state: billed } }) });
     await open();
-    expect(await item("Claude Code · Made-up Large · uses an API key")).toBeTruthy();
+    expect(await item(`Claude Code · Made-up Large · ${words}`)).toBeTruthy();
     expect(await item("Codex · Made-up Large")).toBeTruthy();
   });
 

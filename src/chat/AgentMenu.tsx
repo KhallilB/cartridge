@@ -4,7 +4,7 @@ import type { CliAgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, CliAgent, CliKind } from "../ipc/types";
 import { OWN_DEFAULT, modelChoices } from "./AgentPicker";
-import { CLI_KINDS, CLI_NAMES, agentLabel } from "./agents";
+import { BILLED, CLI_KINDS, CLI_NAMES, agentLabel } from "./agents";
 
 export interface AgentMenuProps {
   readonly agents: CliAgentAccess;
@@ -40,7 +40,7 @@ export function AgentMenu(props: AgentMenuProps) {
   const choices = CLI_KINDS.flatMap((kind) => {
     const found = looks[kind];
     if (found?.state.status !== "ready") return [];
-    const billed = found.state.billing === "api_key" && "uses an API key";
+    const billed = BILLED[found.state.billing];
     const { options, value } = modelChoices(
       found.models,
       kind === used ? (status?.model ?? null) : null,

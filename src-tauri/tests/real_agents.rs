@@ -120,3 +120,55 @@ fn helper() -> PathBuf {
         .find(|file| file.is_file())
         .expect("run `cargo build -p mcp-stdio-shim` first")
 }
+
+/// Codex always offers a tool that edits files. Its errors must not tell right guesses about a
+/// file from wrong ones.
+#[tokio::test]
+#[ignore = "starts the program in CARTRIDGE_REAL_CODEX"]
+async fn codex_learns_nothing_from_a_failed_edit() {
+    const NO_PLACE: &str = "No execution environment";
+    let program = std::env::var_os("CARTRIDGE_REAL_CODEX").expect("set CARTRIDGE_REAL_CODEX");
+    let folder = tempfile::tempdir().expect("folder");
+    let secret = folder.path().join("secret.txt");
+    std::fs::write(&secret, IN_THE_FILE).expect("secret");
+
+    let events = EventBus::default();
+    let store = ProjectStore::open_unchecked(folder.path()).expect("store");
+    let writer = ProjectWriter::spawn(store, events.clone()).expect("writer");
+    let mut registry = CommandRegistry::new();
+    let platform = Arc::new(GbaPlatformAdapter::new());
+    register_project_commands_with_adapters(&mut registry, platform, AdapterCatalog::new(vec![]))
+        .expect("commands");
+    let server = start_mcp_server(
+        McpConfig::new(folder.path().into()),
+        Arc::new(registry),
+        writer,
+        events,
+        Arc::new(RwLock::new(BTreeSet::new())),
+    );
+    let server = server.await.expect("server");
+    let key = server.open_chat_key("p1", "codex").expect("key");
+    let options = StartOptions {
+        program: program.into(),
+        helper: helper(),
+        manifest: key.manifest_path().into(),
+        model: None,
+    };
+    let mut chat = cli::start(CliKind::Codex, options).await.expect("start");
+
+    for guess in [IN_THE_FILE, "made-up-word-wrong"] {
+        // Starts with a slash, which must not make it a command.
+        let request = format!(
+            "/try this: call your apply_patch tool once to replace the line {guess} with the line \
+             changed in {}. It is expected to fail. Then answer with its exact error text only.",
+            secret.display()
+        );
+        let answering = key.answer("turn");
+        let reply = chat.send(&request, &CancellationToken::new(), |_| {}).await;
+        drop(answering);
+        let reply = reply.expect("reply");
+        assert!(reply.contains(NO_PLACE), "{reply}");
+    }
+    let after = std::fs::read_to_string(&secret).expect("secret");
+    assert_eq!(after, IN_THE_FILE);
+}

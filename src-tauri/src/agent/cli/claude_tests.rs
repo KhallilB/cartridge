@@ -409,6 +409,37 @@ const LIMITS: [&str; 14] = [
     "--allowedTools=mcp__cartridge_chat",
 ];
 
+/// Claude Code puts this variable before `--effort`.
+#[tokio::test]
+async fn a_chosen_effort_wins_over_the_persons_environment() {
+    for (effort, kept) in [(Some(Effort::Max), ""), (None, "low")] {
+        let folder = tempfile::tempdir().expect("folder");
+        let record = folder.path().join("record");
+        let name = "CLAUDE_CODE_EFFORT_LEVEL";
+        let script = Script::new();
+        let mut program = script.launch(&json!([
+            { "record": { "to": record, "env": [name] } },
+            heard("first"),
+            { "print": [limited(), done()] },
+        ]));
+        program.env.push((name.into(), "low".into()));
+        let options = StartOptions {
+            program: program.program,
+            helper: PathBuf::from("made-up-helper"),
+            manifest: PathBuf::from("made-up-manifest"),
+            model: None,
+            effort,
+        };
+        let started = start_with(options, &program.env).await;
+        let mut chat = started.unwrap_or_else(|e| panic!("did not start: {e}"));
+        let _ = send(&mut chat, "first").await;
+
+        let started = std::fs::read_to_string(record).expect("record");
+        let started: Value = serde_json::from_str(&started).expect("JSON");
+        assert_eq!(started["env"][name], kept, "{effort:?}");
+    }
+}
+
 #[tokio::test]
 async fn every_start_carries_every_limit() {
     let folder = tempfile::tempdir().expect("folder");

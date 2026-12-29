@@ -196,7 +196,12 @@ pub(super) async fn start_with(options: StartOptions, env: &Env) -> Result<Chat,
     let effort = effort.as_str().map(|effort| format!("--effort={effort}"));
     let server = iter::once(format!("--mcp-config={servers}"));
     let args = chat_args(server.chain(model).chain(effort));
-    let program = AgentProcess::start(launch(&options.program, env, args)).await?;
+    let mut env = env.to_vec();
+    if options.effort.is_some() {
+        // Claude Code would put the person's own value before `--effort`. Empty counts as unset.
+        env.push(("CLAUDE_CODE_EFFORT_LEVEL".into(), "".into()));
+    }
+    let program = AgentProcess::start(launch(&options.program, &env, args)).await?;
     Ok(Chat {
         program: Some(program),
         limited: false,

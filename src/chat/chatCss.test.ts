@@ -55,3 +55,8 @@ it("keeps the agent picker one height, so that only its list gives way and scrol
   // Below this the whole picker scrolls instead.
   expect(list).toMatch(/min-block-size: \d+px;/);
 });
+
+it("lets what is said about a model wrap, so that its name stays readable", () => {
+  const about = css.split('\n.crt-agent-picker [role="option"] > .wb-palette-meta {')[1];
+  expect(about?.split("}")[0]).toMatch(/flex: 0 1 auto;\s+max-width: \d+%;/);
+});

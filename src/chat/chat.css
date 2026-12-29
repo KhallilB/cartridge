@@ -683,6 +683,8 @@
 }
 
 .crt-agent-picker [role="option"] > .wb-palette-meta {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 50%;
   margin-left: auto;
+  text-align: end;
 }

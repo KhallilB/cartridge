@@ -300,6 +300,16 @@ describe("AgentMenu", () => {
       expect(active()).toBe("Drift Birch");
     });
 
+    it("keeps the row Enter would pick in view as the search changes", async () => {
+      await opened("made-d");
+      type("b");
+      expect(active()).toBe("Birch");
+      expect(seen.at(-1)).toBe("Birch");
+      type("");
+      expect(active()).toBe("Drift Birch");
+      expect(seen.at(-1)).toBe("Drift Birch");
+    });
+
     it("moves with the arrows and picks with Enter, from the search box or the list", async () => {
       const { agents } = await opened();
       press("ArrowDown");

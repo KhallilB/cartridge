@@ -223,13 +223,14 @@ function ModelList({ kind, looks, status, busy, search, onPick }: ModelListProps
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<string | null>(null);
   const id = useId();
-  const inUse = useRef<HTMLDivElement>(null);
+  const activeRow = useRef<HTMLDivElement>(null);
   const found = looks?.[kind];
   const ready = found?.state.status === "ready" ? found.state : null;
   const isReady = ready !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each search brings its first row, the one Enter picks, into view.
   useLayoutEffect(() => {
-    if (isReady) inUse.current?.scrollIntoView?.({ block: "center" });
-  }, [isReady]);
+    if (isReady) activeRow.current?.scrollIntoView?.({ block: "center" });
+  }, [isReady, query]);
 
   const isUsed = status?.cli === kind;
   const models = found?.models ?? NO_MODELS;
@@ -316,7 +317,7 @@ function ModelList({ kind, looks, status, busy, search, onPick }: ModelListProps
             // biome-ignore lint/a11y/useKeyWithClickEvents: the list and the search box hear the keys.
             <div
               key={row.value}
-              ref={row.checked ? inUse : undefined}
+              ref={i === at ? activeRow : undefined}
               id={optionId(i)}
               // biome-ignore lint/a11y/useSemanticElements: an option needs a select around it.
               role="option"

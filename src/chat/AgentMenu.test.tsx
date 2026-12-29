@@ -346,6 +346,25 @@ describe("AgentMenu", () => {
       await waitFor(() => expect(agents.choose).toHaveBeenLastCalledWith("codex", "made-a", null));
     });
 
+    it("types a space in the search box, and picks nothing", async () => {
+      const { agents } = await opened();
+      type("drift");
+      // True when the browser is left to type it.
+      expect(press(" ")).toBe(true);
+      await act(async () => {});
+      expect(agents.choose).not.toHaveBeenCalled();
+    });
+
+    it("leaves Enter and the arrows to an input method while it composes", async () => {
+      const { agents } = await opened();
+      type("birch");
+      for (const key of ["ArrowDown", "Enter"])
+        expect(fireEvent.keyDown(search(), { key, isComposing: true })).toBe(true);
+      await act(async () => {});
+      expect(active()).toBe("Birch");
+      expect(agents.choose).not.toHaveBeenCalled();
+    });
+
     it("leaves the keyboard in the search box when a row is clicked", async () => {
       await opened();
       // False when the browser is told not to move the focus.
@@ -364,6 +383,23 @@ describe("AgentMenu", () => {
   });
 
   describe("effort", () => {
+    it("stops saying that the effort is gone on the next one, and when opened again", async () => {
+      show({ status: saved({ cli: "codex", effort: "high" }) });
+      const gone = () => screen.queryByText("Effort is back to Default.");
+      await open();
+      fireEvent.click(await item("Made-up Small"));
+      await waitFor(() => expect(gone()).toBeTruthy());
+      fireEvent.click(effort("Low"));
+      await waitFor(() => expect(gone()).toBeNull());
+
+      browse("Claude Code");
+      fireEvent.click(await item("Made-up Small"));
+      await waitFor(() => expect(gone()).toBeTruthy());
+      await close();
+      await open();
+      expect(gone()).toBeNull();
+    });
+
     const levels = (name: string) =>
       within(efforts(name))
         .getAllByRole("radio")

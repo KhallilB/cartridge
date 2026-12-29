@@ -22,7 +22,8 @@ export function useUsage(
       const found = await agents?.planUsage?.(kind).catch(() => NOT_AVAILABLE);
       // A newer read ends this one in the host, so only the newest answer counts.
       if (reads.current[kind] !== turn) return;
-      setPlans((prev) => ({ ...prev, [kind]: afterRead(prev[kind], found ?? NOT_AVAILABLE) }));
+      const usage = found ?? NOT_AVAILABLE;
+      setPlans((prev) => ({ ...prev, [kind]: afterRead(prev[kind], usage, Date.now()) }));
     },
     [agents],
   );
@@ -59,7 +60,8 @@ export function useUsage(
   /** Takes what came with a reply from this agent. */
   const heard = useCallback((kind: CliKind | null, told: ChatUsage) => {
     if (told.tokens) setTokens(told.tokens);
-    if (kind) setPlans((prev) => ({ ...prev, [kind]: afterReply(prev[kind], told.limits) }));
+    if (!kind) return;
+    setPlans((prev) => ({ ...prev, [kind]: afterReply(prev[kind], told.limits, Date.now()) }));
   }, []);
   return { plan, tokens, read, heard };
 }

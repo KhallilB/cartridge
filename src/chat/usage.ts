@@ -13,12 +13,14 @@ const isSame = (a: PlanLimit) => (b: PlanLimit) => a.minutes === b.minutes && a.
 const SAME_RESET = 60;
 
 /** Which of two reports of one limit to show, as either can land last. */
-function newest(old: PlanLimit, next: PlanLimit): PlanLimit {
-  if (old.resetsAt === null || next.resetsAt === null) return next;
-  const apart = next.resetsAt - old.resetsAt;
+function newest(old: PlanLimit, next: PlanLimit, now: number): PlanLimit {
+  // A number from before a reset says nothing of the time after it.
+  if (old.resetsAt === null || (next.resetsAt === null && hasReset(old, now))) return next;
+  const resetsAt = next.resetsAt ?? old.resetsAt;
+  const apart = resetsAt - old.resetsAt;
   if (Math.abs(apart) > SAME_RESET) return apart > 0 ? next : old;
   // Use only grows until the limit starts over.
-  return { ...next, usedPercent: Math.max(old.usedPercent, next.usedPercent) };
+  return { ...next, resetsAt, usedPercent: Math.max(old.usedPercent, next.usedPercent) };
 }
 
 /** The one among `others` that is surely this limit. Two of no known length look alike. */
@@ -28,7 +30,7 @@ function counterpart(limit: PlanLimit, its: readonly PlanLimit[], others: readon
 }
 
 /** A limit keeps its row, so that nothing jumps. A new one goes last. */
-export function afterRead(plan: Plan | undefined, found: PlanUsage): Plan {
+export function afterRead(plan: Plan | undefined, found: PlanUsage, now: number): Plan {
   const before = plan?.limits ?? [];
   if (found.status !== "limits") {
     return { status: found.status, limits: found.status === "no_plan_limit" ? [] : before };
@@ -39,18 +41,22 @@ export function afterRead(plan: Plan | undefined, found: PlanUsage): Plan {
   };
   const limits = found.limits.map((next) => {
     const old = counterpart(next, found.limits, before);
-    return old ? newest(old, next) : next;
+    return old ? newest(old, next, now) : next;
   });
   return { status: found.status, limits: limits.sort((a, b) => row(a) - row(b)) };
 }
 
 /** Puts what a reply named over the plan. Naming nothing means nothing new. */
-export function afterReply(plan: Plan | undefined, named: readonly PlanLimit[]): Plan | undefined {
+export function afterReply(
+  plan: Plan | undefined,
+  named: readonly PlanLimit[],
+  now: number,
+): Plan | undefined {
   if (named.length === 0) return plan;
   const before = plan?.limits ?? [];
   const limits = before.map((old) => {
     const told = counterpart(old, before, named);
-    return told ? newest(old, told) : old;
+    return told ? newest(old, told, now) : old;
   });
   const added = named.filter((limit) => !before.some(isSame(limit)));
   return { status: "limits", limits: [...limits, ...added] };

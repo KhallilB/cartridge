@@ -37,6 +37,7 @@ describe("usage words", () => {
 });
 
 describe("what a reply says, over the plan read", () => {
+  const now = 0;
   const limit = (minutes: number | null, usedPercent: number, model: string | null = null) => ({
     minutes,
     model,
@@ -48,28 +49,31 @@ describe("what a reply says, over the plan read", () => {
   it("puts a limit over the one of its length and model, and a new one last", () => {
     const read = plan(limit(300, 40), limit(10_080, 10), limit(10_080, 20, "Made Up"));
     const named = [limit(10_080, 25, "Made Up"), limit(1_440, 5)];
-    expect(afterReply(read, named)).toEqual(
+    expect(afterReply(read, named, now)).toEqual(
       plan(limit(300, 40), limit(10_080, 10), limit(10_080, 25, "Made Up"), limit(1_440, 5)),
     );
   });
 
   it("changes nothing when the reply names none", () => {
     const read = { status: "not_available" as const, limits: [limit(300, 40)] };
-    expect(afterReply(read, [])).toBe(read);
-    expect(afterReply(undefined, [])).toBeUndefined();
+    expect(afterReply(read, [], now)).toBe(read);
+    expect(afterReply(undefined, [], now)).toBeUndefined();
   });
 
   it("keeps limits of no known length apart, as they can't be told from each other", () => {
     const two = [limit(null, 10), limit(null, 20)];
-    expect(afterReply(undefined, two)).toEqual(plan(...two));
-    expect(afterReply(plan(...two), [limit(null, 30)])).toEqual(plan(...two));
-    expect(afterReply(plan(limit(null, 10)), two)).toEqual(plan(limit(null, 10)));
-    expect(afterReply(plan(limit(null, 10)), [limit(null, 30)])).toEqual(plan(limit(null, 30)));
+    expect(afterReply(undefined, two, now)).toEqual(plan(...two));
+    expect(afterReply(plan(...two), [limit(null, 30)], now)).toEqual(plan(...two));
+    expect(afterReply(plan(limit(null, 10)), two, now)).toEqual(plan(limit(null, 10)));
+    expect(afterReply(plan(limit(null, 10)), [limit(null, 30)], now)).toEqual(
+      plan(limit(null, 30)),
+    );
   });
 });
 
 describe("two reports of one limit, in whichever order they land", () => {
   const RESET = at("2001-02-05T15:00:00Z");
+  const now = Date.parse("2001-02-05T09:00:00Z");
   type Report = readonly [usedPercent: number, resetsAt: number | null];
   const limit = ([usedPercent, resetsAt]: Report) => ({
     minutes: 300,
@@ -89,8 +93,12 @@ describe("two reports of one limit, in whichever order they land", () => {
       [85, RESET],
       [5, RESET + 18_000],
     ],
+    ["keeps the reset time a report leaves out", [42, RESET], [85, null], [85, RESET]],
+    ["keeps the higher use when the reset time is left out", [85, RESET], [3, null], [85, RESET]],
+    ["takes a report's reset time when none was known", [42, null], [50, RESET], [50, RESET]],
+    ["drops a reset time that has passed", [85, now / 1000 - 60], [3, null], [3, null]],
   ])("%s", (_, known, told, kept) => {
-    expect(afterReply(plan(known), [limit(told)])).toEqual(plan(kept));
-    expect(afterRead(plan(known), plan(told))).toEqual(plan(kept));
+    expect(afterReply(plan(known), [limit(told)], now)).toEqual(plan(kept));
+    expect(afterRead(plan(known), plan(told), now)).toEqual(plan(kept));
   });
 });

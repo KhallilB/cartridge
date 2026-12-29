@@ -420,6 +420,15 @@ describe("two reports that cross", () => {
   });
 });
 
+it("keeps the reset time that a reply leaves out", async () => {
+  const reads = held();
+  const named = { limits: [{ ...FIVE_HOUR, usedPercent: 85, resetsAt: null }], tokens: null };
+  show({ planUsage: reads.planUsage, send: replies(named) });
+  await readAs(reads, limits(FIVE_HOUR));
+  await say();
+  expect(notice()).toBe(SAID);
+});
+
 describe("the plan in the picker", () => {
   it("reads it for the agent in use as the picker opens", async () => {
     const reads = held();

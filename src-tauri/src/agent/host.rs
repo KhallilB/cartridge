@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -154,6 +154,16 @@ impl AgentHost {
         self.drop_other_chat()
     }
 
+    /// Keeps where the person says an agent's program is, for when the search misses it.
+    pub fn set_program(&self, cli: CliKind, path: &Path) -> Result<(), AgentError> {
+        let cli = cli::choosable(cli)?;
+        if !cli::startable(path) {
+            let why = "Choose the agent's program file.";
+            return Err(AgentError::InvalidParams(why.into()));
+        }
+        self.config.save_program(cli, path)
+    }
+
     fn drop_other_chat(&self) -> Result<(), AgentError> {
         let saved = self.config.saved()?.ok_or(AgentError::NotConfigured)?;
         if let Some(project_id) = self.conversation.clear_unless_using(&saved) {
@@ -289,7 +299,7 @@ impl AgentHost {
         let (key, helper) =
             open_key(project_id, cli.program()).map_err(|e| AgentError::Internal(e.to_string()))?;
         let options = StartOptions {
-            program: cli::program(cli, &helper)?,
+            program: cli::program(cli, &helper, self.config.program(cli).as_deref())?,
             helper,
             manifest: key.manifest_path().to_owned(),
             model,

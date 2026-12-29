@@ -38,6 +38,8 @@ const codexSaved: AgentStatus = {
 
 const READY: CliState = { status: "ready", billing: "sign_in", signInEnds: null };
 const SIGNED_OUT: CliState = { status: "signed_out" };
+const API_KEY: CliState = { ...READY, billing: "api_key" };
+const OTHER_SERVICE: CliState = { ...READY, billing: "other" };
 type States = Partial<Record<CliKind, CliState>>;
 
 const mcp: McpAccess = {
@@ -143,14 +145,19 @@ describe("first use", () => {
   it.each<[string, States, CliKind, string]>([
     ["both are ready", {}, "claude_code", "Claude Code"],
     ["Claude Code is signed out", { claude_code: SIGNED_OUT }, "codex", "Codex"],
+    ["Claude Code bills an API key", { claude_code: API_KEY }, "codex", "Codex"],
+    ["Claude Code uses another service", { claude_code: OTHER_SERVICE }, "codex", "Codex"],
   ])("picks the first ready agent when nothing is saved: %s", async (_, states, kind, name) => {
     const { cliAgents } = agentApp({ states });
     expect(await button(`Agent settings: ${name}`)).toBeTruthy();
     expect(cliAgents.choose.mock.calls).toEqual([[kind, null]]);
   });
 
-  it("chooses nothing when no agent is ready", async () => {
-    const { cliAgents } = agentApp({ states: { claude_code: SIGNED_OUT, codex: SIGNED_OUT } });
+  it.each<[string, States]>([
+    ["no agent is ready", { claude_code: SIGNED_OUT, codex: SIGNED_OUT }],
+    ["neither is signed in to pay", { claude_code: API_KEY, codex: OTHER_SERVICE }],
+  ])("chooses nothing when %s", async (_, states) => {
+    const { cliAgents } = agentApp({ states });
     await button("Agent settings: not set up");
     await settle();
     expect(cliAgents.choose).not.toHaveBeenCalled();

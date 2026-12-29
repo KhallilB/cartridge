@@ -33,7 +33,7 @@ export function shareChecks(agents: CliAgentAccess): CliAgentAccess {
   };
 }
 
-/** Saves the first ready agent, unless something is set up by then. Sends nothing to a model. */
+/** Saves the first agent ready with a sign-in, unless something is set up by then. */
 export async function chooseFirstReady(
   agents: CliAgentAccess,
   agent: AgentAccess,
@@ -42,7 +42,8 @@ export async function chooseFirstReady(
   const checks = FIRST_USE_ORDER.map((kind) => agents.check(kind).catch(() => null));
   for (const check of checks) {
     const found = await check;
-    if (found?.state.status !== "ready") continue;
+    // Anything else bills the person, so only they pick it.
+    if (found?.state.status !== "ready" || found.state.billing !== "sign_in") continue;
     // The person may have set something up while the agents were asked.
     const now = await agent.status();
     if (!isWanted()) return null;

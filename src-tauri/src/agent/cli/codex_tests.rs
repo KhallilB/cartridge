@@ -397,6 +397,42 @@ async fn passes_an_effort_only_while_the_model_lists_it() {
 }
 
 #[tokio::test]
+async fn every_message_carries_the_effort() {
+    let levels = json!([{ "reasoningEffort": "high" }]);
+    let listed =
+        json!({ "data": [{ "id": "made-up-model", "supportedReasoningEfforts": levels }] });
+    let mut steps = [Answers::default().steps(), answers(6, "model/list", listed)].concat();
+    for (id, turn) in [(7, "one"), (8, "two")] {
+        let mut message = begins(id, turn);
+        message[0] = json!({ "expect": "\"effort\":\"high\"" });
+        steps.extend(message);
+        let reply = json!({ "type": "agentMessage", "id": turn, "text": turn });
+        steps.push(json!({ "print": [item("item/completed", turn, reply), completed(turn)] }));
+    }
+    let codex = Codex::new(steps);
+    let chat = codex.start_with(Some("made-up-model"), Some(Effort::High));
+    let mut chat = chat.await.expect("start");
+
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok("one"));
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok("two"));
+}
+
+#[tokio::test]
+async fn a_chat_that_is_not_limited_asks_for_no_models() {
+    let folder = tempfile::tempdir().expect("folder");
+    let asked = folder.path().join("asked");
+    let mut open = Answers::default();
+    open.settings["web_search"] = json!("live");
+    let mut list = answers(6, "model/list", json!({ "data": [] }));
+    list.insert(1, json!({ "record": { "to": asked, "env": [] } }));
+    let codex = Codex::new([open.steps(), list].concat());
+
+    let started = codex.start_with(Some("made-up-model"), Some(Effort::High));
+    assert_eq!(started.await.err(), Some(NOT_LIMITED));
+    assert!(!asked.exists(), "asked for the models first");
+}
+
+#[tokio::test]
 async fn reads_sign_in() {
     let ready = |billing| AgentState::Ready {
         billing,

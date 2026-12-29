@@ -35,6 +35,12 @@ describe("agentLabel", () => {
 });
 
 describe("shareChecks", () => {
+  it("saves the agent, model and effort as they were picked", async () => {
+    const agents = makeAgents();
+    await shareChecks(agents).choose("codex", "made-up", "high");
+    expect(agents.choose.mock.calls).toEqual([["codex", "made-up", "high"]]);
+  });
+
   it("asks again once a check has ended, failed or not", async () => {
     const agents = makeAgents();
     agents.check.mockRejectedValueOnce(new Error("made up"));

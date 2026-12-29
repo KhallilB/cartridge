@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
+use tauri::test::{mock_builder, mock_context, noop_assets};
+use tauri::Manager;
 
 #[cfg(unix)]
 use futures_util::FutureExt;
@@ -24,6 +26,7 @@ use crate::agent::host_tests::setup_host;
 #[cfg(unix)]
 use crate::mcp::chat_key::ChatKeys;
 use crate::mcp::outside_agents::AgentPlaces;
+use crate::runtime::bridge::agent_choose_cli;
 
 /// A file that can be started, as far as finding it goes.
 fn put(folder: &tempfile::TempDir, name: &str) -> PathBuf {
@@ -322,6 +325,20 @@ fn each_agent_command_takes_exactly_its_known_arguments() {
     ];
     let known = known.map(|(name, names)| (name, names.to_vec()));
     assert_eq!(taken, BTreeMap::from(known));
+}
+
+#[tokio::test]
+async fn the_window_saves_the_effort_with_the_agent() {
+    let (dir, host, ..) = setup_host("effort-chosen").await;
+    let app = mock_builder()
+        .manage(host)
+        .build(mock_context(noop_assets()))
+        .expect("app");
+    let model = Some("made-up-model".to_owned());
+    let effort = Some(Effort::High);
+    let saved = agent_choose_cli(CliKind::Codex, model, effort, app.state()).expect("saved");
+    assert_eq!(saved.effort, effort);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

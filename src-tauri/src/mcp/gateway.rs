@@ -196,6 +196,7 @@ impl McpGateway {
                 message: message.into(),
             };
             // Shown as a step, so the screen keeps the words written before it.
+            // The window folds a run of these by the `-call-refused` ending.
             let id = format!("{turn_id}-call-refused");
             shown(tool_started(turn_id, &id, tool)).ok_or_else(JsonRpcError::cancelled)?;
             let why = refused("No tool calls left for this message.");

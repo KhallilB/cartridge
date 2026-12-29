@@ -2517,6 +2517,10 @@ async fn the_server_reports_a_chats_tool_calls() {
         (count("started"), count("completed"), count("error")),
         (30, 24, 6)
     );
+    // The window folds refused calls by this id, so they can't push the chat out of it.
+    let refused_id = json!("turn-2-call-refused");
+    let folded = shown.iter().filter(|e| e.payload["call_id"] == refused_id);
+    assert_eq!(folded.count(), 12);
 }
 
 /// Cartridge writes a space nobody sees after `@` and `$`, so a model can copy it into a suggestion.

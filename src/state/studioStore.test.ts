@@ -248,6 +248,44 @@ describe("StudioStore", () => {
     ]);
   });
 
+  it("keeps the conversation through calls that are refused without end", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client);
+    await store.connect("proj-1");
+    let seq = 0;
+    const send = (kind: string, payload: unknown) => {
+      seq += 1;
+      fake.emit({ seq, project_id: "proj-1", kind, payload, timestamp_ms: seq });
+    };
+    const say = (delta: string) => send("agent.message", { turn_id: "t1", delta, done: false });
+    // Cartridge gives every call it refuses in one message the same id.
+    const call = { turn_id: "t1", call_id: "t1-call-refused", tool: "entity_get" };
+    const start = () => send("agent.tool_call", { ...call, status: "started" });
+    const refuse = () =>
+      send("agent.tool_call", { ...call, status: "error", code: "OUT_OF_CALLS", message: "None." });
+
+    send("agent.prompt", { turn_id: "t1", text: "Make the first one stronger" });
+    say("Looking.");
+    for (let i = 0; i < 150; i += 1) {
+      start();
+      refuse();
+    }
+    say("No calls left.");
+    // Calls that run at once are reported out of turn.
+    start();
+    start();
+    refuse();
+    refuse();
+
+    expect(buildChatTimeline(store.getSnapshot().activity, [])).toMatchObject([
+      { kind: "prompt", text: "Make the first one stronger" },
+      { kind: "assistant", text: "Looking." },
+      { kind: "tool", status: "error" },
+      { kind: "assistant", text: "No calls left." },
+      { kind: "tool", status: "error" },
+    ]);
+  });
+
   it("unsubscribes cleanly on disconnect and updates entity selection", async () => {
     const fake = createFakeClient();
     const store = createStudioStore(fake.client);

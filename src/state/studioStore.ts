@@ -114,12 +114,26 @@ function appendActivity(
   max: number,
 ): readonly StudioEvent[] {
   const last = activity.at(-1);
-  const [prev, next] = [last && streamedDelta(last), streamedDelta(event)];
-  if (last && prev && next && prev.turn_id === next.turn_id) {
-    const payload = { ...next, delta: prev.delta + next.delta };
-    return [...activity.slice(0, -1), { ...last, payload }];
-  }
+  const payload = last && foldedPayload(last, event);
+  if (last && payload) return [...activity.slice(0, -1), { ...last, payload }];
   return [...activity.slice(Math.max(0, activity.length - max + 1)), event];
+}
+
+/** One payload for two events the chat shows as one, so a run of them can't fill the window. */
+function foldedPayload(last: StudioEvent, event: StudioEvent) {
+  const [prev, next] = [streamedDelta(last), streamedDelta(event)];
+  if (prev && next && prev.turn_id === next.turn_id) {
+    return { ...next, delta: prev.delta + next.delta };
+  }
+  const call = refusedCall(event);
+  return call && call === refusedCall(last) ? event.payload : null;
+}
+
+/** The id one message's refused calls share; an agent can make any number of them. */
+function refusedCall({ kind, payload }: StudioEvent) {
+  if (kind !== "agent.tool_call" || typeof payload !== "object" || payload === null) return null;
+  const id = "call_id" in payload ? payload.call_id : null;
+  return typeof id === "string" && id.endsWith("-call-refused") ? id : null;
 }
 
 function streamedDelta({ kind, payload }: StudioEvent) {

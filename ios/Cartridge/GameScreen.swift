@@ -1,19 +1,27 @@
 import CartridgeKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct GameScreen: View {
-  let player: Player
+  static let gameTypes: [UTType] = [UTType(filenameExtension: "gba"), .data].compactMap { $0 }
+  @Bindable var player: Player
 
   var body: some View {
     ZStack {
       Color.black.ignoresSafeArea()
       switch player.state {
       case .opening: ProgressView()
-      case .noGames: Text("No games yet").font(.title2)
+      case .noGames:
+        VStack(spacing: 20) {
+          Text("No games yet").font(.title2)
+          Button("Open a game") { player.isPickingGame = true }.slab()
+        }
+        .padding(32)
       case .failed(let words):
         VStack(spacing: 20) {
           Text(words).multilineTextAlignment(.center)
           Button("Try again") { Task { await player.open() } }.slab()
+          Button("Open a game") { player.isPickingGame = true }.slab()
           #if DEBUG
             RunningLinks(player: player)
           #endif
@@ -25,6 +33,21 @@ struct GameScreen: View {
     .statusBarHidden()
     // Hiding the bars as well would let one swipe leave the game.
     .defersSystemGestures(on: .all)
+    .fileImporter(isPresented: $player.isPickingGame, allowedContentTypes: Self.gameTypes) { result in
+      switch result {
+      case .success(let url): Task { await player.pick(url: url) }
+      case .failure(let error):
+        if (error as? CocoaError)?.code != .userCancelled { player.importError = "That game couldn't be opened." }
+      }
+    }
+    .alert(
+      "Couldn't open game",
+      isPresented: Binding { player.importError != nil } set: { if !$0 { player.importError = nil } }
+    ) {
+      Button("OK", role: .cancel) { player.importError = nil }
+    } message: {
+      Text(player.importError ?? "")
+    }
   }
 }
 
@@ -85,7 +108,7 @@ private struct OpenGame: View {
           let area = isCovered ? CGRect(origin: .zero, size: size) : frame
           ControlsScreen(
             menu: player.menu, controls: player.controls, isAttached: isAttached,
-            margins: isCovered ? safe : EdgeInsets())
+            margins: isCovered ? safe : EdgeInsets(), onOpenGame: { player.switchToGamePicker() })
             .frame(width: area.width, height: area.height)
             .position(x: area.midX, y: area.midY)
         }

@@ -270,6 +270,31 @@ describe("AgentPicker", () => {
     expect(agents.choose).not.toHaveBeenCalled();
   });
 
+  it("moves the choice with arrow keys only from a radio", async () => {
+    const agents = makeAgents();
+    show(agents, { ...NOTHING_SAVED, configured: true, cli: "claude_code" });
+    const words = await row("Codex").findByText("Ready");
+    await row("Claude Code").findByText("Ready");
+    // The row takes the focus after Check again, and when its words are clicked.
+    const group = screen.getByRole("group", { name: "Codex" });
+    for (const from of [group, words]) {
+      group.focus();
+      fireEvent.keyDown(from, { key: "ArrowDown" });
+    }
+    await new Promise((done) => setTimeout(done, 50));
+    expect(agents.choose).not.toHaveBeenCalled();
+
+    radio("Claude Code").focus();
+    fireEvent.keyDown(radio("Claude Code"), { key: "ArrowDown" });
+    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", null));
+  });
+
+  it("treats an end date it can't read as no date", async () => {
+    show(makeAgents({ codex: { state: ready({ signInEnds: "made up" }) } }));
+    expect(await row("Codex").findByText("Ready")).toBeTruthy();
+    expect(row("Codex").queryByRole("button", { name: "Show me how" })).toBeNull();
+  });
+
   it("says why a picked program was refused", async () => {
     const agents = makeAgents({ codex: { state: { status: "not_found" } } });
     const refused = { code: "INVALID_PARAMS", message: "That isn't Codex." };

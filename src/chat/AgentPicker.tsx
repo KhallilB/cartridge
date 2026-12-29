@@ -209,15 +209,21 @@ function AgentRow(props: AgentRowProps) {
   const { words, ...tone } = stateLine(row);
 
   return (
-    <fieldset ref={group} tabIndex={-1} className="crt-cli-row" aria-label={choice.name}>
+    <fieldset
+      ref={group}
+      tabIndex={-1}
+      className="crt-cli-row"
+      aria-label={choice.name}
+      // Only the radio's own arrow keys may move the choice.
+      onKeyDown={(e) => {
+        const onRadio = (e.target as Element).getAttribute("role") === "radio";
+        if (e.key.startsWith("Arrow") && !onRadio) e.stopPropagation();
+      }}
+    >
       <RadioGroup.Item value={choice.kind} disabled={!ready} className="crt-cli-name">
         {choice.name}
       </RadioGroup.Item>
-      {/* Arrow keys in these controls must not move the choice. */}
-      <div
-        className="crt-cli-offer"
-        onKeyDown={(e) => e.key.startsWith("Arrow") && e.stopPropagation()}
-      >
+      <div className="crt-cli-offer">
         <output className="crt-cli-state">
           <Status {...tone}>{words}</Status>
         </output>
@@ -231,7 +237,8 @@ function AgentRow(props: AgentRowProps) {
 function endingDay(ends: string | null) {
   if (ends === null) return null;
   const date = new Date(ends);
-  if (date.getTime() - Date.now() > WARN_BEFORE_MS) return null;
+  // False for an unreadable date too, which is no date.
+  if (!(date.getTime() - Date.now() <= WARN_BEFORE_MS)) return null;
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 

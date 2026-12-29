@@ -4,8 +4,7 @@ import type { ChatUsage, CliKind, PlanLimit, PlanUsage, StudioEvent } from "../i
 import { type Plan, afterRead, afterReply, endsChat, hasReset } from "./usage";
 
 const NOT_AVAILABLE: PlanUsage = { status: "not_available" };
-/** A longer timeout than this fires at once. */
-const LONGEST_WAIT = 2 ** 31 - 1;
+const A_MINUTE = 60_000;
 
 /** How much of the plan and of this chat is used. Nothing here is saved. */
 export function useUsage(
@@ -48,18 +47,29 @@ export function useUsage(
     );
     if (due.length === 0) return;
     const next = Math.min(...due);
-    const alarm = setTimeout(
-      () => {
-        if (Date.now() >= next * 1000) {
-          // One read answers for every reset time that has passed by now.
-          settle(used, plan?.limits ?? []);
-          void read(used, true);
-        }
-        setWoken((times) => times + 1);
-      },
-      Math.min(next * 1000 - Date.now(), LONGEST_WAIT),
-    );
-    return () => clearTimeout(alarm);
+    let alarm: ReturnType<typeof setTimeout>;
+    const stop = () => {
+      clearTimeout(alarm);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+    // A timer stands still while the computer sleeps, so the clock is looked at again and again.
+    const wait = () => {
+      alarm = setTimeout(check, Math.min(next * 1000 - Date.now(), A_MINUTE));
+    };
+    const check = () => {
+      clearTimeout(alarm);
+      if (Date.now() < next * 1000) return wait();
+      stop();
+      // One read answers for every reset time that has passed by now.
+      settle(used, plan?.limits ?? []);
+      void read(used, true);
+      setWoken((times) => times + 1);
+    };
+    wait();
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return stop;
   }, [used, plan, read, settle, woken]);
   const [tokens, setTokens] = useState<ChatUsage["tokens"]>(null);
   const ended = activity.filter(endsChat).at(-1)?.seq;

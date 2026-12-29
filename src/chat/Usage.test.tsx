@@ -456,6 +456,42 @@ it("keeps the reset time that a reply leaves out", async () => {
   expect(notice()).toBe(SAID);
 });
 
+describe("a computer that slept, its timers standing still", () => {
+  const focus = () => fireEvent.focus(window);
+  const shownAgain = () => fireEvent(document, new Event("visibilitychange"));
+  it.each<[string, (() => void)[]]>([
+    ["the window gets the focus", [focus]],
+    ["the window is shown again", [shownAgain]],
+    ["both happen at once", [shownAgain, focus]],
+  ])("sees that a limit has reset as soon as %s", async (_, signs) => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    await readAs(reads, limits(NEAR));
+    const wake = () =>
+      act(async () => {
+        for (const sign of signs) sign();
+      });
+    // Nothing has passed, so there is nothing to read.
+    await wake();
+    expect(reads.planUsage).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(NOW + 10 * HOUR);
+    await wake();
+    expect(notice()).toBeUndefined();
+    expect(reads.planUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it("looks at the clock within a minute with no such sign", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    await readAs(reads, limits(NEAR));
+    vi.setSystemTime(NOW + 10 * HOUR);
+    await wait(60_000);
+    expect(notice()).toBeUndefined();
+    expect(reads.planUsage).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("the plan in the picker", () => {
   it("reads it for the agent in use as the picker opens", async () => {
     const reads = held();

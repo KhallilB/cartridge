@@ -16,18 +16,21 @@ const TOKEN_MASK = "••••••••";
 const isWindows = (path: string) => /^([a-z]:|\\)\\/i.test(path);
 
 /** Escape PowerShell expansion and smart double-quote delimiters inside Windows paths. */
-const quote = (path: string) =>
+export const quote = (path: string) =>
   isWindows(path) ? `"${path.replace(/[$`“”]/g, "`$&")}"` : `'${path.replaceAll("'", "'\\''")}'`;
 
-/** Claude Code and Codex go through the shim, which reads the token itself. */
-function stdioCommands({ shimPath, manifestPath }: McpConnection) {
+/** Commands that go through the shim, which reads the token itself. `other` is the shim alone. */
+export function stdioCommands({ shimPath, manifestPath }: McpConnection) {
   const shim = shimPath === null ? "mcp-stdio-shim" : quote(shimPath);
   // PowerShell drops a bare -- when the client is an npm .ps1 wrapper.
   const end = isWindows(manifestPath) ? '"--"' : "--";
-  const server = `cartridge ${end} ${shim} --manifest ${quote(manifestPath)}`;
+  const run = `${shim} --manifest ${quote(manifestPath)}`;
+  const server = `cartridge ${end} ${run}`;
   return {
     claude: `claude mcp add --scope user ${server}`,
     codex: `codex mcp add ${server}`,
+    agy: `agy mcp add ${server}`,
+    other: run,
   };
 }
 
@@ -39,7 +42,8 @@ const AGENT_NAMES = { claude: "Claude Code", codex: "Codex CLI", agy: "agy" } as
 function describeAgent({ id, installed, registration }: OutsideAgent): string {
   const name = AGENT_NAMES[id];
   if (!installed) return `${name} was not found on this computer.`;
-  switch (registration) {
+  // This screen offers agy only a command, so it says nothing of agy's settings.
+  switch (id === "agy" ? "none" : registration) {
     case "current":
       return `${name} is connected.`;
     case "outdated":

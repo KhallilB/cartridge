@@ -31,6 +31,7 @@ fn an_agent_needs_its_program_and_cartridges_helper() {
         bin_dirs: vec![folder.path().into()],
         claude_config: PathBuf::new(),
         codex_config: PathBuf::new(),
+        agy_config: PathBuf::new(),
     };
     let helper = folder.path().join("helper");
     let find = || find(&places, CliKind::Codex, &helper, None);
@@ -53,6 +54,7 @@ fn a_program_chosen_by_hand_serves_while_it_is_there() {
         bin_dirs: Vec::new(),
         claude_config: PathBuf::new(),
         codex_config: PathBuf::new(),
+        agy_config: PathBuf::new(),
     };
     let helper = put(&folder, "helper");
     let chosen = put(&folder, &format!("chosen{EXE_SUFFIX}"));

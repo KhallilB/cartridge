@@ -17,7 +17,7 @@ pub enum Registration {
     Current,
     /// Points at another copy of Cartridge, such as an old install.
     Outdated,
-    /// Codex keeps the entry but does not start it.
+    /// The agent keeps the entry but does not start it.
     Disabled,
     Unreadable,
 }
@@ -26,8 +26,7 @@ pub enum Registration {
 pub struct OutsideAgent {
     pub id: &'static str,
     pub installed: bool,
-    /// Null for an agent that has to be connected again at each launch.
-    pub registration: Option<Registration>,
+    pub registration: Registration,
 }
 
 /// An agent whose settings file can point it at Cartridge.
@@ -36,6 +35,7 @@ pub struct OutsideAgent {
 pub enum ConnectableAgent {
     Claude,
     Codex,
+    Agy,
 }
 
 impl ConnectableAgent {
@@ -43,6 +43,7 @@ impl ConnectableAgent {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Agy => "agy",
         }
     }
 }
@@ -53,6 +54,7 @@ pub struct AgentPlaces {
     pub bin_dirs: Vec<PathBuf>,
     pub claude_config: PathBuf,
     pub codex_config: PathBuf,
+    pub agy_config: PathBuf,
 }
 
 impl AgentPlaces {
@@ -89,6 +91,7 @@ impl AgentPlaces {
             codex_config: folder("CODEX_HOME")
                 .unwrap_or_else(|| home.join(".codex"))
                 .join("config.toml"),
+            agy_config: home.join(".gemini/config/mcp_config.json"),
         })
     }
 
@@ -196,6 +199,9 @@ struct ServerEntry {
     env: HelperEnv,
     /// Codex only; absent means on.
     enabled: Option<bool>,
+    /// agy only.
+    #[serde(default)]
+    disabled: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -204,7 +210,7 @@ struct Servers {
 }
 
 #[derive(Deserialize)]
-struct ClaudeSettings {
+struct JsonSettings {
     #[serde(default, rename = "mcpServers")]
     servers: Servers,
 }
@@ -259,7 +265,7 @@ fn registration(
     let Some(entry) = servers.cartridge else {
         return Registration::None;
     };
-    if entry.enabled == Some(false) {
+    if entry.enabled == Some(false) || entry.disabled {
         return Registration::Disabled;
     }
     let starts = starts_helper(places, &entry.command, connection.shim_path.as_deref());
@@ -270,28 +276,27 @@ fn registration(
     }
 }
 
+/// Claude Code and agy both keep their servers under `mcpServers`.
+fn json_servers(text: &str) -> Option<Servers> {
+    let settings = serde_json::from_str::<JsonSettings>(text).ok();
+    settings.map(|settings| settings.servers)
+}
+
 pub fn outside_agents(places: &AgentPlaces, connection: &McpConnection) -> Vec<OutsideAgent> {
-    let claude = registration(places, &places.claude_config, connection, |text| {
-        serde_json::from_str::<ClaudeSettings>(text)
-            .ok()
-            .map(|s| s.servers)
-    });
+    let claude = registration(places, &places.claude_config, connection, json_servers);
+    let agy = registration(places, &places.agy_config, connection, json_servers);
     let codex = registration(places, &places.codex_config, connection, |text| {
         toml::from_str::<CodexSettings>(text)
             .ok()
             .map(|s| s.servers)
     });
-    [
-        ("claude", Some(claude)),
-        ("codex", Some(codex)),
-        ("agy", None),
-    ]
-    .map(|(id, registration)| OutsideAgent {
-        id,
-        installed: places.find_program(id).is_some(),
-        registration,
-    })
-    .into()
+    [("claude", claude), ("codex", codex), ("agy", agy)]
+        .map(|(id, registration)| OutsideAgent {
+            id,
+            installed: places.find_program(id).is_some(),
+            registration,
+        })
+        .into()
 }
 
 // Tauri-only on purpose: an MCP client has no need to know what else is installed.

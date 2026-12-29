@@ -3,8 +3,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use serde_json::json;
 use serde_json::value::RawValue;
+use serde_json::{json, Value};
 use tauri::State;
 use toml_edit::{value, Array, DocumentMut, Item, Table};
 
@@ -36,11 +36,20 @@ pub fn connect(
     let path = match agent {
         ConnectableAgent::Claude => &places.claude_config,
         ConnectableAgent::Codex => &places.codex_config,
+        ConnectableAgent::Agy => &places.agy_config,
     };
+    let args = ["--manifest", manifest];
     update_file(path, |text| {
         let edited = match agent {
-            ConnectableAgent::Claude => with_claude_entry(text, shim, manifest),
+            ConnectableAgent::Claude => {
+                let entry = json!({ "type": "stdio", "command": shim, "args": args });
+                with_json_entry(text, &entry)
+            }
             ConnectableAgent::Codex => with_codex_entry(text, shim, manifest),
+            ConnectableAgent::Agy => {
+                let entry = json!({ "command": shim, "args": args, "disabled": false });
+                with_json_entry(text, &entry)
+            }
         };
         edited.ok_or_else(|| {
             let message = format!(
@@ -54,9 +63,8 @@ pub fn connect(
 
 type Members<'a> = BTreeMap<String, &'a RawValue>;
 
-fn with_claude_entry(text: &str, shim: &str, manifest: &str) -> Option<String> {
+fn with_json_entry(text: &str, entry: &Value) -> Option<String> {
     let text = if text.trim().is_empty() { "{}" } else { text };
-    let entry = json!({ "type": "stdio", "command": shim, "args": ["--manifest", manifest] });
     let entry = entry.to_string();
     let root: Members = serde_json::from_str(text).ok()?;
     let servers = root.get("mcpServers").map_or("{}", |raw| raw.get());

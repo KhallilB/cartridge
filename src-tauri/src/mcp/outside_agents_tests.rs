@@ -19,14 +19,15 @@ impl Home {
             bin_dirs: vec![self.0.join("missing"), self.0.join("bin")],
             claude_config: self.0.join(".claude.json"),
             codex_config: self.0.join("config.toml"),
+            agy_config: self.0.join("mcp_config.json"),
         }
     }
 
-    fn found(&self) -> Vec<(&'static str, bool, Option<Registration>)> {
+    fn found(&self) -> Vec<(&'static str, bool, Registration)> {
         self.found_beside(Some(SHIM))
     }
 
-    fn found_beside(&self, shim: Option<&str>) -> Vec<(&'static str, bool, Option<Registration>)> {
+    fn found_beside(&self, shim: Option<&str>) -> Vec<(&'static str, bool, Registration)> {
         let connection = McpConnection {
             url: "http://127.0.0.1:4242/mcp".into(),
             manifest_path: MANIFEST.into(),
@@ -61,9 +62,9 @@ fn finds_programs_on_disk_without_running_them() {
     assert_eq!(
         home.found(),
         vec![
-            ("claude", true, Some(Registration::None)),
-            ("codex", false, Some(Registration::None)),
-            ("agy", false, None),
+            ("claude", true, Registration::None),
+            ("codex", false, Registration::None),
+            ("agy", false, Registration::None),
         ]
     );
     assert!(!ran.exists());
@@ -151,34 +152,22 @@ fn tells_a_current_connection_from_an_old_or_unreadable_one() {
     };
 
     write(SHIM, MANIFEST);
-    assert_eq!(
-        states(),
-        (Some(Registration::Current), Some(Registration::Current))
-    );
+    assert_eq!(states(), (Registration::Current, Registration::Current));
     write("/Old/mcp-stdio-shim", MANIFEST);
-    assert_eq!(
-        states(),
-        (Some(Registration::Outdated), Some(Registration::Outdated))
-    );
+    assert_eq!(states(), (Registration::Outdated, Registration::Outdated));
     write(SHIM, "/Old/mcp-session.json");
-    assert_eq!(
-        states(),
-        (Some(Registration::Outdated), Some(Registration::Outdated))
-    );
+    assert_eq!(states(), (Registration::Outdated, Registration::Outdated));
 
     write(SHIM, MANIFEST);
     let codex = fs::read_to_string(&places.codex_config).expect("codex");
     fs::write(&places.codex_config, codex + "enabled = false\n").expect("codex");
-    assert_eq!(states().1, Some(Registration::Disabled));
+    assert_eq!(states().1, Registration::Disabled);
 
     fs::write(&places.claude_config, "{ not json").expect("claude");
     fs::write(&places.codex_config, "not = = toml").expect("codex");
     assert_eq!(
         states(),
-        (
-            Some(Registration::Unreadable),
-            Some(Registration::Unreadable)
-        )
+        (Registration::Unreadable, Registration::Unreadable)
     );
 }
 
@@ -196,8 +185,8 @@ fn knows_this_helper_however_it_is_started() {
     let linked = linked.to_str().expect("path");
 
     let joined = format!("--manifest={MANIFEST}");
-    let current = Some(Registration::Current);
-    let outdated = Some(Registration::Outdated);
+    let current = Registration::Current;
+    let outdated = Registration::Outdated;
     for (command, args, expected) in [
         (helper, vec![joined.as_str()], current),
         // The helper then reads the standard place, where the app always writes.
@@ -244,4 +233,21 @@ fn knows_this_helper_however_it_is_started() {
         fs::write(home.places().claude_config, claude.to_string()).expect("claude");
         assert_eq!(home.found_beside(None)[0].2, expected, "{entry}");
     }
+}
+
+#[test]
+fn reads_agys_entry_and_whether_it_is_turned_off() {
+    let home = Home::new("agy");
+    let write = |disabled: bool| {
+        let entry = serde_json::json!({
+            "command": SHIM, "args": ["--manifest", MANIFEST], "disabled": disabled
+        });
+        let settings = serde_json::json!({ "mcpServers": { "cartridge": entry } });
+        fs::write(home.places().agy_config, settings.to_string()).expect("agy");
+    };
+
+    write(false);
+    assert_eq!(home.found()[2].2, Registration::Current);
+    write(true);
+    assert_eq!(home.found()[2].2, Registration::Disabled);
 }

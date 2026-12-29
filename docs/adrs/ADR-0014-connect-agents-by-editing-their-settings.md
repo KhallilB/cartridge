@@ -1,7 +1,7 @@
 # ADR-0014: Connect Outside Agents by Editing Their Settings File
 
 ## Status
-Accepted (2026-12-22).
+Accepted (2026-12-22). Extended to `agy` on 2026-12-28 (CRT-142).
 
 ## Context
 Connecting Claude Code or Codex CLI means copying a command into a terminal ([ADR-0007](ADR-0007-in-app-agent-chat-and-onboarding.md)). A Connect button would remove that step, but it means Cartridge changes a file that another app owns. Those files can hold keys, and a running agent may save them at any time. The premise that could fail: both agents keep reading a `cartridge` entry from these files in today's format.
@@ -11,7 +11,8 @@ When the user presses Connect, Cartridge adds or replaces its own `cartridge` en
 
 `src-tauri/src/mcp/connect_agent.rs` enforces this:
 
-- Only Claude Code's `.claude.json` and Codex CLI's `config.toml` can be edited, and only from the app's own window. Agents cannot call it.
+- Only Claude Code's `.claude.json`, Codex CLI's `config.toml` and `agy`'s `.gemini/config/mcp_config.json` can be edited, and only from the app's own window. Agents cannot call it.
+- All three entries start `mcp-stdio-shim`, which reads the changing address and token itself.
 - The edit is made in the text, so comments, key order and numbers stay as they were.
 - A file that cannot be read as valid settings is refused and left alone.
 - The new text is written to a private copy and renamed into place. The original permissions and any link are kept.
@@ -23,7 +24,7 @@ When the user presses Connect, Cartridge adds or replaces its own `cartridge` en
 - **Keep only the copied command (Rejected):** No new access, but it keeps the step people get stuck on. The command stays as a fallback.
 
 ## Consequences
-- Cartridge must follow changes to two file formats it does not own.
+- Cartridge must follow changes to three settings files it does not own.
 - `toml_edit` becomes a direct dependency. It was already built as part of `toml`.
 - The user must restart the agent before it sees Cartridge.
 
@@ -35,18 +36,17 @@ Defends the user's settings against loss, exposure to other accounts on the comp
 
 ## Non-goals
 - Removing the entry again.
-- Connecting `agy`, whose address and token change at each launch.
 - Changing any other setting of an agent.
 
 ## Revisit if
-Either agent changes its format, offers a supported way to register without running it, or users report lost settings.
+An agent changes its format, offers a supported way to register without running it, or users report lost settings.
 
 ## Adoption
 Owned by `src-tauri/src/mcp/connect_agent.rs`. Ships with CRT-077.
 
 ## Validation
 - **Planned:** Connect a real Claude Code and Codex CLI from the desktop app, then use a Cartridge tool from each.
-- **Executed:** `cargo test -p cartridge --lib connect_agent`, covering untouched content, new and empty files, refused files, a save at the same moment, permissions and linked files.
+- **Executed:** `cargo test -p cartridge --lib connect_agent`, covering untouched content, new and empty files, refused files, a save at the same moment, permissions and linked files. `agy` 1.5.21's format was read from a throwaway home; its entry has not been tried against the running app.
 
 ## Links
 - Builds on [ADR-0001](ADR-0001-tauri-pure-rust-in-process.md) and [ADR-0007](ADR-0007-in-app-agent-chat-and-onboarding.md).

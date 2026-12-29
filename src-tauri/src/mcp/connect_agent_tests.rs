@@ -19,20 +19,17 @@ impl Home {
             bin_dirs: vec![],
             claude_config: self.0.join(".claude.json"),
             codex_config: self.0.join(".codex/config.toml"),
+            agy_config: self.0.join(".gemini/config/mcp_config.json"),
         }
     }
 
-    fn connect_both(&self) {
-        for agent in [ConnectableAgent::Claude, ConnectableAgent::Codex] {
+    fn connect_all(&self) {
+        use ConnectableAgent::{Agy, Claude, Codex};
+        for agent in [Claude, Codex, Agy] {
             connect(agent, &self.places(), &connection()).expect("connected");
         }
-        for agent in &outside_agents(&self.places(), &connection())[..2] {
-            assert_eq!(
-                agent.registration,
-                Some(Registration::Current),
-                "{}",
-                agent.id
-            );
+        for agent in outside_agents(&self.places(), &connection()) {
+            assert_eq!(agent.registration, Registration::Current, "{}", agent.id);
         }
     }
 
@@ -70,8 +67,23 @@ fn connecting_changes_only_the_cartridge_entry() {
     let codex = "# my notes\nmodel = \"o3\" # fast\n\n[mcp_servers.other]\ncommand = \"foo\"\n";
     fs::write(&places.codex_config, codex).expect("codex");
 
-    home.connect_both();
+    let off = r#"{"command": "foo", "disabled": true}"#;
+    fs::create_dir_all(home.0.join(".gemini/config")).expect("folder");
+    let agy =
+        format!(r#"{{"mcpServers": {{"other": {off}, "cartridge": {{"serverUrl": "old"}}}}}}"#);
+    fs::write(&places.agy_config, agy).expect("agy");
 
+    home.connect_all();
+
+    let agy = fs::read_to_string(&places.agy_config).expect("agy");
+    assert!(agy.contains(off) && !agy.contains("old"), "{agy}");
+    let agy: serde_json::Value = serde_json::from_str(&agy).expect("JSON");
+    let expected = json!({
+        "command": "/Apps/Cartridge/mcp-stdio-shim",
+        "args": ["--manifest", connection().manifest_path],
+        "disabled": false,
+    });
+    assert_eq!(agy["mcpServers"]["cartridge"], expected);
     let claude = fs::read_to_string(&places.claude_config).expect("claude");
     assert!(
         claude.starts_with(before) && claude.ends_with(after),
@@ -86,7 +98,7 @@ fn connecting_changes_only_the_cartridge_entry() {
 #[test]
 fn connects_when_there_are_no_settings_or_no_servers_yet() {
     let home = Home::new("fresh");
-    home.connect_both();
+    home.connect_all();
     let cases = [
         ("{}", ""),
         ("{\"theme\": \"dark\"}", "model = \"o3\"\n"),
@@ -101,10 +113,13 @@ fn connects_when_there_are_no_settings_or_no_servers_yet() {
         // Connecting an entry the user had turned off turns it back on.
         ("{}", "[mcp_servers.cartridge]\nenabled = false\n"),
     ];
+    // agy leaves an empty file behind until something is in it.
+    fs::create_dir_all(home.0.join(".gemini/config")).expect("folder");
+    fs::write(home.places().agy_config, "").expect("agy");
     for (claude, codex) in cases {
         fs::write(home.places().claude_config, claude).expect("claude");
         fs::write(home.places().codex_config, codex).expect("codex");
-        home.connect_both();
+        home.connect_all();
     }
 }
 
@@ -176,7 +191,7 @@ fn keeps_settings_private_and_follows_a_linked_file() {
     use std::os::unix::fs::PermissionsExt;
     let home = Home::new("private");
     let mode = |path: &Path| fs::metadata(path).expect("meta").permissions().mode() & 0o777;
-    home.connect_both();
+    home.connect_all();
     assert_eq!(mode(&home.places().claude_config), 0o600);
 
     let real = home.0.join("dotfiles.json");
@@ -184,7 +199,7 @@ fn keeps_settings_private_and_follows_a_linked_file() {
     fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).expect("mode");
     fs::remove_file(home.places().claude_config).expect("remove");
     std::os::unix::fs::symlink(&real, home.places().claude_config).expect("link");
-    home.connect_both();
+    home.connect_all();
     assert!(home.places().claude_config.is_symlink());
     assert!(fs::read_to_string(&real)
         .expect("settings")

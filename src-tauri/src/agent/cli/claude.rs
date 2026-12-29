@@ -245,6 +245,8 @@ impl Chat {
         program.send(&json!({ "type": "user", "message": message }))?;
         // Streamed pieces can be cut off or repeated, so the reply is what was finished.
         let (mut reply, mut shown, mut used_tool) = (Vec::new(), false, false);
+        // Whether any of the part now being written has reached the screen.
+        let mut streamed = false;
         // A stopped reply has ended once both of these have arrived.
         let (mut stopping, mut stop_answered, mut ended) = (false, false, false);
         loop {
@@ -282,6 +284,7 @@ impl Chat {
                     if let Some(text) = text.or_else(|| event["delta"]["text"].as_str()) {
                         on_text(text);
                         shown = true;
+                        streamed |= event["delta"]["text"].is_string();
                     }
                 }
                 Some("assistant") => {
@@ -296,8 +299,14 @@ impl Chat {
                         }
                         // The program marks its own notices with `error`.
                         let own = message["error"].is_null();
-                        let text = block["text"].as_str().filter(|_| own);
-                        reply.extend(text.map(str::to_owned));
+                        if let Some(text) = block["text"].as_str().filter(|_| own) {
+                            // Words before a tool are in no final reply, so this is their only way.
+                            if !std::mem::take(&mut streamed) && !text.trim().is_empty() {
+                                on_text(&format!("{}{text}", if shown { "\n\n" } else { "" }));
+                                shown = true;
+                            }
+                            reply.push(text.to_owned());
+                        }
                     }
                 }
                 // The hold setting above is the real guard; this rule is only the second one.

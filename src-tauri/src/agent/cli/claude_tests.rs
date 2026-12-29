@@ -562,6 +562,30 @@ async fn the_reply_is_what_the_program_finished_writing() {
 }
 
 #[tokio::test]
+async fn text_that_was_never_streamed_is_shown_once_and_in_order() {
+    let script = Script::new();
+    let tool = json!({ "type": "tool_use", "name": "mcp__cartridge_chat__entity_names" });
+    let lines = [
+        limited(),
+        wrote("Looking."),
+        part(tool.clone()),
+        block("text", ""),
+        delta("Still "),
+        delta("looking."),
+        wrote("Still looking."),
+        part(tool),
+        wrote("Found."),
+        done(),
+    ];
+    let mut chat = chat(&script, json!([heard("first"), { "print": lines }])).await;
+
+    let (reply, shown) = send(&mut chat, "first").await;
+
+    assert_eq!(reply.as_deref(), Ok("Found."));
+    assert_eq!(shown.concat(), "Looking.\n\nStill looking.\n\nFound.");
+}
+
+#[tokio::test]
 async fn a_cut_or_blank_reply_is_an_error() {
     let stopped = |reason: Value| {
         let mut result = done();

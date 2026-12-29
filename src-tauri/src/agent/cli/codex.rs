@@ -10,7 +10,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use super::process::{run, AgentProcess, Launch};
-use super::{not_yet, AgentModel, AgentState, CliKind, StartOptions, SERVER_NAME};
+use super::{AgentModel, AgentState, Billing, CliKind, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::Codex);
@@ -32,8 +32,36 @@ fn installed(program: &Path) -> impl Fn(Vec<String>) -> Launch + Send + Sync + '
     }
 }
 
-pub async fn check(_program: &Path) -> AgentState {
-    not_yet()
+pub async fn check(program: &Path) -> AgentState {
+    check_with(&installed(program)).await
+}
+
+pub(super) async fn check_with(codex: Command<'_>) -> AgentState {
+    match billing(codex).await {
+        Ok(billing) => AgentState::Ready {
+            billing,
+            sign_in_ends: None,
+        },
+        Err(AgentError::SignedOut) => AgentState::SignedOut,
+        Err(error) => AgentState::Unusable {
+            reason: error.to_string(),
+        },
+    }
+}
+
+async fn billing(codex: Command<'_>) -> Result<Billing, AgentError> {
+    let status = run(codex(words("login status")), COMMAND_LIMIT).await?;
+    if !status.success {
+        return Err(AgentError::SignedOut);
+    }
+    let mut server = Server::start(codex, None).await?;
+    let answer = server.ask("account/read", json!({})).await?;
+    match answer["account"]["type"].as_str() {
+        Some("chatgpt") => Ok(Billing::SignIn),
+        Some("apiKey") => Ok(Billing::ApiKey),
+        Some(other) => Ok(Billing::Other(other.into())),
+        None => Err(AgentError::SignedOut),
+    }
 }
 
 pub async fn models(_program: &Path) -> Result<Vec<AgentModel>, AgentError> {
@@ -50,7 +78,7 @@ pub(super) async fn start_with(
     codex: Command<'_>,
     options: StartOptions,
 ) -> Result<Chat, AgentError> {
-    let mut server = Server::start(codex, &our_server(&options)).await?;
+    let mut server = Server::start(codex, Some(&our_server(&options))).await?;
     let limits = json!({
         "approvalPolicy": "never",
         // The person's own settings may let another model approve things.
@@ -88,8 +116,8 @@ fn offers_tools(feature: &Value) -> bool {
     !is_off && !name.starts_with(TOOL_LINK) && !ALWAYS_ON.contains(&name)
 }
 
-/// Options that turn off everything but the tool link and Cartridge's own server.
-async fn limits(codex: Command<'_>, ours: &str) -> Result<Vec<String>, AgentError> {
+/// Options that turn off everything but the tool link and, if given, Cartridge's own server.
+async fn limits(codex: Command<'_>, ours: Option<&str>) -> Result<Vec<String>, AgentError> {
     let read_list = async |args: Vec<String>| {
         let answer = run(codex(args), COMMAND_LIMIT).await;
         let answer = answer.ok().filter(|answer| answer.success);
@@ -100,10 +128,10 @@ async fn limits(codex: Command<'_>, ours: &str) -> Result<Vec<String>, AgentErro
     let list = [words("mcp list --json"), off.clone()].concat();
     let servers: Vec<Value> = read(&read_list(list).await?).map_err(|_| NOT_LIMITED)?;
     let theirs = servers.iter().map(|server| &server["name"]);
-    let theirs = theirs.filter(|name| *name != SERVER_NAME);
+    let theirs = theirs.filter(|name| ours.is_none() || *name != SERVER_NAME);
     // A key with a dot or a quote works only inside a table. JSON text is also TOML text.
     let servers = theirs.map(|name| format!("{name}={{enabled=false}}"));
-    let servers: Vec<_> = servers.chain([ours.to_owned()]).collect();
+    let servers: Vec<_> = servers.chain(ours.map(str::to_owned)).collect();
     let settings = [
         format!("mcp_servers={{{}}}", servers.join(",")),
         "web_search=\"disabled\"".into(),
@@ -154,7 +182,7 @@ struct Message {
 }
 
 impl Server {
-    async fn start(codex: Command<'_>, ours: &str) -> Result<Self, AgentError> {
+    async fn start(codex: Command<'_>, ours: Option<&str>) -> Result<Self, AgentError> {
         let args = [words("app-server"), limits(codex, ours).await?].concat();
         let mut server = Self {
             process: Box::new(AgentProcess::start(codex(args)).await?),

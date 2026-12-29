@@ -5,10 +5,10 @@ use std::sync::Mutex;
 use serde_json::{json, Value};
 use tokio::time::timeout;
 
-use super::codex::{start_with, Chat};
+use super::codex::{check_with, start_with, Chat};
 use super::process::Launch;
 use super::process_tests::{Script, DEADLINE};
-use super::{CliKind, StartOptions, SERVER_NAME};
+use super::{AgentState, Billing, CliKind, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::Codex);
@@ -147,6 +147,28 @@ async fn refusal(change: impl FnOnce(&mut Answers)) -> Option<AgentError> {
     let mut answers = Answers::default();
     change(&mut answers);
     Codex::new(answers.steps()).start().await.err()
+}
+
+#[tokio::test]
+async fn reads_sign_in() {
+    let ready = |billing| AgentState::Ready {
+        billing,
+        sign_in_ends: None,
+    };
+    for (kind, exit, expected) in [
+        ("chatgpt", 0, ready(Billing::SignIn)),
+        ("apiKey", 0, ready(Billing::ApiKey)),
+        ("gcp", 0, ready(Billing::Other("gcp".into()))),
+        ("chatgpt", 1, AgentState::SignedOut),
+    ] {
+        let account = json!({ "account": { "type": kind } });
+        let steps = [
+            answers(1, "initialize", json!({})),
+            answers(2, "account/read", account),
+        ];
+        let codex = Codex::new(steps.concat()).on("login", json!([{ "exit": exit }]));
+        assert_eq!(check_with(&|args| codex.launch(args)).await, expected);
+    }
 }
 
 #[tokio::test]

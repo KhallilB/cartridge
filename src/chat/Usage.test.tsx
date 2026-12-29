@@ -14,6 +14,7 @@ import type {
 } from "../ipc/types";
 import { AgentChatPane, type AgentChatPaneProps } from "./AgentChatPane";
 import { shareChecks } from "./agents";
+import { createDraftStore } from "./draft";
 
 // A Monday morning.
 const NOW = Date.parse("2001-02-05T09:00:00Z");
@@ -79,12 +80,13 @@ function held() {
 }
 
 type Props = Partial<AgentChatPaneProps> & {
+  readonly invoke?: StudioClient["invokeCommand"];
   readonly planUsage?: CliAgentAccess["planUsage"];
   readonly send?: AgentAccess["sendMessage"];
 };
 
 /** Keeps what is saved, as the app does. */
-function show({ planUsage, send, agentStatus = saved("codex"), ...props }: Props = {}) {
+function show({ invoke, planUsage, send, agentStatus = saved("codex"), ...props }: Props = {}) {
   const cliAgents = shareChecks({
     check: async (kind) => ({
       kind,
@@ -99,7 +101,7 @@ function show({ planUsage, send, agentStatus = saved("codex"), ...props }: Props
   const client: StudioClient = {
     mode: "tauri",
     listCommands: async () => [],
-    invokeCommand: vi.fn(async () => ({ rev: 1 })),
+    invokeCommand: invoke ?? vi.fn(async () => ({ rev: 1 })),
     subscribeStudioEvents: () => () => {},
     agent: {
       configure: async () => saved(null),
@@ -178,6 +180,9 @@ const event = (seq: number, kind: string, payload: unknown = {}): StudioEvent =>
   timestamp_ms: seq,
 });
 
+/** How far along the only bar is. */
+const filled = () => within(picker()).getByRole("progressbar").getAttribute("aria-valuenow");
+
 describe("this chat in the picker", () => {
   it("says how full it is from the newest reply, and nothing before one", async () => {
     const unsaid = { limits: [], tokens: null };
@@ -201,6 +206,21 @@ describe("this chat in the picker", () => {
     await say();
     await open();
     expect(bars()).toEqual([["This chat", "104% full · 208,000 of 200,000 tokens"]]);
+    expect(filled()).toBe("100");
+  });
+
+  it("counts the tokens alone once a reply no longer knows the model's size", async () => {
+    show({ send: replies(held54k(200_000), held54k(null, 60_000)) });
+    await say();
+    await open();
+    expect(filled()).toBe("27");
+    await close();
+
+    await say();
+    await open();
+    expect(usage()).toContain("This chat 60,000 tokens used");
+    expect(usage()).not.toContain("%");
+    expect(bars()).toEqual([]);
   });
 
   it.each<[string, AgentStatus]>([
@@ -370,6 +390,11 @@ describe("the notice near a limit", () => {
     expect(notice()).toBe(said);
     expect(announced()).toEqual(said ? [said] : []);
     expect(screen.queryByRole("alert")).toBeNull();
+    // A warning, never drawn as an error.
+    const tone = document
+      .querySelector(".crt-chat-foot .crt-slim-alert")
+      ?.getAttribute("data-tone");
+    expect(tone).toBe(said ? "warning" : undefined);
   });
 
   it("announces it once as it appears, and again only when it is all used", async () => {
@@ -410,11 +435,54 @@ describe("the notice near a limit", () => {
     expect(notice()).toBeUndefined();
   });
 
+  it("goes when a read finds that the account has no plan limit", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    await readAs(reads, limits(NEAR));
+    await readAs(reads, { status: "no_plan_limit" });
+    expect(notice()).toBeUndefined();
+  });
+
+  it("counts a late reply for the agent that was asked, not the one in use by then", async () => {
+    let end = (_: AgentTurnReply) => {};
+    const send = () =>
+      new Promise<AgentTurnReply>((resolve) => {
+        end = resolve;
+      });
+    const { change } = show({ send, agentStatus: saved("claude_code") });
+    await say();
+    change({ agentStatus: saved("codex") });
+    const usage = { limits: [NEAR], tokens: null };
+    await act(async () => end({ turn_id: "t1", content: "Done", tool_calls: 0, usage }));
+    expect(notice()).toBeUndefined();
+    change({ agentStatus: saved("claude_code") });
+    expect(notice()).toBe(SAID);
+  });
+
   it("says nothing about a full chat", async () => {
     show({ send: replies(held54k(200_000, 199_000)) });
     await say();
     expect(notice()).toBeUndefined();
   });
+});
+
+it("reads nothing for a message stopped before it was sent", async () => {
+  const message = createDraftStore();
+  const spot = { mapId: "made-up", mapName: "Made-up Map", at: { x: 1, y: 1 } };
+  const point = { ...spot, n: 1, name: null, record: null };
+  message.set({ text: "Look at \u2460", attachments: [], points: [point] });
+  const reads = held();
+  const send = vi.fn(replies());
+  // The map that the point is on never loads.
+  const invoke: StudioClient["invokeCommand"] = (name) =>
+    name === "map_look" ? new Promise<never>(() => {}) : Promise.resolve({ rev: 1 });
+  show({ planUsage: reads.planUsage, send, invoke, message });
+  await say(message.get().text);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Stop (Esc)" }));
+  });
+  expect(send).not.toHaveBeenCalled();
+  expect(reads.planUsage).not.toHaveBeenCalled();
 });
 
 describe("two reports that cross", () => {

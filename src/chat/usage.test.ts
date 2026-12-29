@@ -31,6 +31,13 @@ describe("usage words", () => {
     expect(resetWhen(at(reset), now, "en-US")?.replace(/\s/g, " ")).toBe(when);
   });
 
+  it("counts days by the calendar, also over the day the clocks change", () => {
+    // Clocks in New York went forward in the night of Sunday 2001-04-01.
+    vi.stubEnv("TZ", "America/New_York");
+    const sunday = Date.parse("2001-04-01T00:30:00-05:00");
+    expect(resetWhen(at("2001-04-02T10:00:00-04:00"), sunday, "en-US")).toBe("Monday");
+  });
+
   it("says nothing of a reset it isn't told", () => {
     expect(resetWhen(null, now, "en-US")).toBeNull();
   });

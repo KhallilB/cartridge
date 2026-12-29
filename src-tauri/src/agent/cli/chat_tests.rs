@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::env::consts::EXE_SUFFIX;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;

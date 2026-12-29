@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 
 use serde_json::{json, Value};
 
@@ -355,6 +355,29 @@ fn a_damaged_list_of_programs_is_set_aside_by_the_next_pick() {
         assert_eq!(store.program(CliKind::Codex).as_deref(), Some(dir.path()));
         // The newer damaged list replaces the older one.
         assert_eq!(std::fs::read_to_string(&aside).expect("kept"), damaged);
+    }
+}
+
+#[test]
+fn two_programs_picked_at_the_same_moment_are_both_kept() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().expect("folder");
+        let store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+        let together = Barrier::new(2);
+
+        std::thread::scope(|scope| {
+            for cli in [CliKind::ClaudeCode, CliKind::Codex] {
+                let (store, together, path) = (store.clone(), &together, dir.path());
+                scope.spawn(move || {
+                    together.wait();
+                    store.save_program(cli, path).expect("saved");
+                });
+            }
+        });
+
+        for cli in [CliKind::ClaudeCode, CliKind::Codex] {
+            assert_eq!(store.program(cli).as_deref(), Some(dir.path()), "{cli:?}");
+        }
     }
 }
 

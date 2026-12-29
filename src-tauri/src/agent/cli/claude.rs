@@ -302,6 +302,7 @@ impl Chat {
                         }
                         if block["type"] == "tool_use" {
                             used_tool = true;
+                            streamed.clear();
                             // Only a call that reaches Cartridge shows as a step on screen.
                             if self.tools.contains(&block["name"]) {
                                 reply.clear();
@@ -316,8 +317,9 @@ impl Chat {
                             let missing = match text.strip_prefix(&began) {
                                 // The stream can stop early, leaving a part half shown.
                                 Some(rest) if !began.is_empty() => rest.to_owned(),
-                                // Nothing to add, or the stream started the part over and finished it.
-                                _ if text.trim().is_empty() || began.ends_with(text) => {
+                                _ if text.trim().is_empty() => String::new(),
+                                // Already shown: kept shorter than it streamed, or streamed over again.
+                                _ if began.starts_with(text) || began.ends_with(text) => {
                                     String::new()
                                 }
                                 _ => format!("{gap}{text}"),

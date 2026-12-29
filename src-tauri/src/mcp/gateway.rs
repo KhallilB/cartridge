@@ -161,7 +161,10 @@ impl McpGateway {
                 let ctx = self.context(kind, self.writer.clone())?;
                 tool_answer(self.run_tool(&ctx, &params.name, args).await?)
             }
-            Caller::Chat(caller) => self.chat_call(caller, &params.name, args).await,
+            Caller::Chat(caller) => {
+                let args = without_added_spaces(args);
+                self.chat_call(caller, &params.name, args).await
+            }
         }
     }
 
@@ -271,6 +274,14 @@ impl Drop for EndEvent<'_> {
         let kind = StudioEventKind::AgentToolCall;
         self.ctx.publish(self.project_id, kind, self.payload.take());
     }
+}
+
+/// Cartridge writes these into what it sends an agent, which may copy them into what it saves.
+fn without_added_spaces(args: Value) -> Value {
+    let text = args.to_string();
+    let text = text.replace("@\u{200B}", "@").replace("$\u{200B}", "$");
+    // Taking characters out of its strings leaves JSON valid.
+    serde_json::from_str(&text).unwrap_or(args)
 }
 
 fn tool_answer(outcome: Result<Value, RuntimeError>) -> Result<Value, JsonRpcError> {

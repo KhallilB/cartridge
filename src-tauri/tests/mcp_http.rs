@@ -2503,13 +2503,18 @@ async fn the_server_reports_a_chats_tool_calls() {
         }
     }
     assert_eq!(refused, 6);
-    let started: BTreeSet<_> = studio
-        .events_so_far()
-        .iter()
-        .filter(|e| e.payload["status"] == "started")
-        .map(|e| e.payload["call_id"].to_string())
-        .collect();
-    assert_eq!(started.len(), 24);
+    // A refused call is still a step, so the screen keeps the words written before it.
+    let shown = studio.events_so_far();
+    let count = |status| {
+        shown
+            .iter()
+            .filter(|e| e.payload["status"] == status)
+            .count()
+    };
+    assert_eq!(
+        (count("started"), count("completed"), count("error")),
+        (30, 24, 6)
+    );
 }
 
 /// Calls keep arriving while the message ends, so some come at the very last moment.

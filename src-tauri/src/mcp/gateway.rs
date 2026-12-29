@@ -182,16 +182,25 @@ impl McpGateway {
         let ctx = self.context(kind, self.writer.gated(&message.gate))?;
         let project_id = &caller.chat.project_id;
         let tools = self.registry.list_commands(&ctx.active_capabilities);
-        let Some(call) = message.next_call() else {
-            return to_value(CallToolResult::err(&ErrorPayload {
-                code: "OUT_OF_CALLS".into(),
-                message: OUT_OF_ROUNDS.into(),
-            })?);
-        };
         let turn_id = &message.turn_id;
+        let shown = |payload| {
+            let kind = StudioEventKind::AgentToolCall;
+            ctx.publish(project_id, kind, payload)
+        };
+        let Some(call) = message.next_call() else {
+            let refused = |message: &str| ErrorPayload {
+                code: "OUT_OF_CALLS".into(),
+                message: message.into(),
+            };
+            // Shown as a step, so the screen keeps the words written before it.
+            let id = format!("{turn_id}-call-refused");
+            shown(tool_started(turn_id, &id, tool)).ok_or_else(JsonRpcError::cancelled)?;
+            let why = refused("No tool calls left for this message.");
+            shown(tool_ended(turn_id, &id, tool, Err(why)));
+            return to_value(CallToolResult::err(&refused(OUT_OF_ROUNDS))?);
+        };
         let started = tool_started(turn_id, &call.id, tool);
-        ctx.publish(project_id, StudioEventKind::AgentToolCall, started)
-            .ok_or_else(JsonRpcError::cancelled)?;
+        shown(started).ok_or_else(JsonRpcError::cancelled)?;
         let cut_off = Err(JsonRpcError::cancelled().to_payload());
         let mut end = EndEvent {
             ctx: &ctx,

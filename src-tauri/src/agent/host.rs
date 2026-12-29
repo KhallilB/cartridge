@@ -218,16 +218,16 @@ impl AgentHost {
         let looked = async {
             let _turn = turn.lock().await;
             let places = &self.places();
-            let chosen = &self.config.program(kind)?;
+            let chosen = &self.config.program(kind);
             let state =
                 |kind| async move { cli::check(places, kind, helper, chosen.as_deref()).await };
             let models = |kind| async move {
                 let program = cli::program(places, kind, helper, chosen.as_deref())?;
                 cli::models(kind, &program).await
             };
-            Ok(cli::list(&[kind], LOOK_LIMIT, state, models).await)
+            cli::list(&[kind], LOOK_LIMIT, state, models).await
         };
-        self.running(&stop, looked).await?
+        self.running(&stop, looked).await
     }
 
     fn newest_look(
@@ -427,7 +427,7 @@ impl AgentHost {
         }
         let (key, helper) =
             open_key(project_id, cli.program()).map_err(|e| AgentError::Internal(e.to_string()))?;
-        let chosen = self.config.program(cli)?;
+        let chosen = self.config.program(cli);
         let options = StartOptions {
             program: cli::program(&self.places(), cli, &helper, chosen.as_deref())?,
             helper,

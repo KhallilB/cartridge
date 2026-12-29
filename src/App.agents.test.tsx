@@ -114,6 +114,9 @@ async function openSettings() {
   fireEvent.click(await button("Agent settings"));
   return screen.findByRole("dialog", { name: "Agent settings" });
 }
+/** Lets every answer that is already on its way arrive. */
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
 describe("the agent in use", () => {
   it("shows agent and model beside the message box and on the rail", async () => {
     agentApp({ saved: codexSaved });
@@ -150,6 +153,24 @@ describe("Agent settings", () => {
     expect(agent.configure).toHaveBeenCalledTimes(1);
     fireEvent.click(dialog.getByRole("button", { name: "Close" }));
     expect(await button("Agent settings: made-up-local")).toBeTruthy();
+  });
+
+  it("stays open while the API form saves", async () => {
+    const { agent } = agentApp({ saved: codexSaved });
+    agent.configure.mockImplementation(() => new Promise(() => {}));
+    await button("Agent settings: Codex · made-up-model");
+    const dialog = within(await openSettings());
+    fireEvent.click(dialog.getByRole("button", { name: "Use an API key or a local model" }));
+    fireEvent.change(await dialog.findByRole("textbox", { name: "Model" }), {
+      target: { value: "made-up-local" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Connect" }));
+
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeTruthy();
+    expect(dialog.getByRole("button", { name: "Close" }).getAttribute("aria-disabled")).toBe("true");
   });
 
   it("says a switch starts a new chat only when there is one", async () => {

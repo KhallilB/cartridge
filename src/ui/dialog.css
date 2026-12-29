@@ -1,0 +1,22 @@
+/* A dialog's frame, title and actions stay put; only its body scrolls. */
+.kb-dialog-popup:has(> .kb-dialog-body) {
+  display: flex;
+  flex-direction: column;
+}
+
+.kb-dialog-popup:has(> .kb-dialog-body) > * {
+  flex-shrink: 0;
+}
+
+/* The padding and matching margin leave room for a focus ring at the edge. */
+.kb-dialog-popup > .kb-dialog-body {
+  flex-shrink: 1;
+  min-height: 0;
+  margin: calc(-1 * var(--crt-space-1));
+  padding: var(--crt-space-1);
+  overflow: auto;
+  overscroll-behavior: contain;
+  /* Keeps absolutely placed content, such as hidden labels, inside the scroller. */
+  position: relative;
+  scroll-padding-block: var(--crt-space-4);
+}

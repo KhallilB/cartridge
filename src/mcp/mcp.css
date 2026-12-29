@@ -12,6 +12,11 @@
   gap: var(--crt-space-3);
 }
 
+/* Its own section, so further from the rows above than they are from each other. */
+.mcp-terminal {
+  margin-top: var(--crt-space-4);
+}
+
 .mcp-actions {
   display: flex;
   flex-wrap: wrap;

@@ -134,6 +134,11 @@ export function AgentPicker(props: AgentPickerProps) {
       <RadioGroup
         label="Chat in Cartridge with"
         description="Uses what your agent is already set up with."
+        classNames={{
+          label: "crt-cli-title",
+          description: "crt-cli-about",
+          options: "crt-cli-rows",
+        }}
         value={status?.cli ?? null}
         onValueChange={(value) => {
           const picked = CHOICES.find(({ kind }) => kind === value);
@@ -304,7 +309,11 @@ function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: 
   );
   const signInHelp = (
     <>
-      <CodeBlock title="Run this in a terminal" copyLabel={`Copy ${name} sign-in command`}>
+      <CodeBlock
+        className="crt-cli-code"
+        title="Run this in a terminal"
+        copyLabel={`Copy ${name} sign-in command`}
+      >
         {signIn}
       </CodeBlock>
       {checkAgain}
@@ -328,6 +337,7 @@ function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: 
           {chooseProgram}
           {/* The window can't open a browser page, so the address is there to copy. */}
           <CodeBlock
+            className="crt-cli-code"
             language="text"
             title={`How to install ${name}`}
             copyLabel={`Copy ${name} install address`}
@@ -344,6 +354,7 @@ function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: 
       return (
         <>
           <Select
+            className="crt-cli-model"
             label={`${name} model`}
             classNames={{ label: "crt-sr-only" }}
             {...modelChoices(models, savedModel)}
@@ -352,7 +363,7 @@ function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: 
             }}
           />
           {endingDay(state.signInEnds) && (
-            <Disclosure>
+            <Disclosure className="crt-cli-how">
               <Disclosure.Trigger>Show me how</Disclosure.Trigger>
               <Disclosure.Panel>{signInHelp}</Disclosure.Panel>
             </Disclosure>

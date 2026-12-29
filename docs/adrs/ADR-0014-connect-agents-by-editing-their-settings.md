@@ -4,7 +4,7 @@
 Accepted (2026-12-22). Extended to `agy` on 2026-12-28 (CRT-142).
 
 ## Context
-Connecting Claude Code or Codex CLI means copying a command into a terminal ([ADR-0007](ADR-0007-in-app-agent-chat-and-onboarding.md)). A Connect button would remove that step, but it means Cartridge changes a file that another app owns. Those files can hold keys, and a running agent may save them at any time. The premise that could fail: both agents keep reading a `cartridge` entry from these files in today's format.
+Connecting Claude Code, Codex CLI or `agy` means copying a command into a terminal ([ADR-0007](ADR-0007-in-app-agent-chat-and-onboarding.md)). A Connect button would remove that step, but it means Cartridge changes a file that another app owns. Those files can hold keys, and a running agent may save them at any time. The premise that could fail: each of them keeps reading a `cartridge` entry from these files in today's format.
 
 ## Decision
 When the user presses Connect, Cartridge adds or replaces its own `cartridge` entry in that agent's settings file, and changes nothing else in it. It never runs the agent.

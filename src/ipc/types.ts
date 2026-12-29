@@ -68,8 +68,7 @@ export type ConnectableAgentId = "claude" | "codex" | "agy";
 export interface OutsideAgent {
   readonly id: ConnectableAgentId;
   readonly installed: boolean;
-  /** Null for an agent that has to be connected again at each launch. */
-  readonly registration: AgentRegistration | null;
+  readonly registration: AgentRegistration;
 }
 
 export interface ProjectSummary {

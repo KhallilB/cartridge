@@ -17,6 +17,7 @@ import { useHeldSuggestions } from "./approvals/useHeldSuggestions";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
+import { chooseFirstReady, shareChecks } from "./chat/agents";
 import { createDraftStore, mapPoints } from "./chat/draft";
 import { buildChatTimeline } from "./chat/model";
 import { EmulatorPane } from "./emulator/EmulatorPane";
@@ -108,6 +109,7 @@ export function App({
     [injectedClient],
   );
   const canOpen = client.mode === "tauri";
+  const cliAgents = useMemo(() => client.cliAgents && shareChecks(client.cliAgents), [client]);
   const [targetProjectId, setTargetProjectId] = useState<string | null>(
     () => initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null),
   );
@@ -290,15 +292,20 @@ export function App({
   useEffect(() => {
     if (!agent || !isReady) return;
     let active = true;
+    const show = (status: AgentStatus | null) => active && status && setAgentStatus(status);
     // Unreadable settings leave the status unknown; opening Agent settings is where they get fixed.
-    agent.status().then(
-      (status) => active && setAgentStatus(status),
-      () => {},
-    );
+    agent
+      .status()
+      .then(async (status) => {
+        show(status);
+        if (status.configured || !cliAgents) return;
+        show(await chooseFirstReady(cliAgents, agent, () => active));
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
-  }, [agent, isReady]);
+  }, [agent, cliAgents, isReady]);
 
   // Reopening the same project leaves the connect effect idle, so resync it explicitly.
   const showProject = (id: string) => {
@@ -785,7 +792,7 @@ export function App({
           open={overlay === "agents"}
           onClose={closeOverlay}
           agent={agent}
-          agents={client.cliAgents}
+          agents={cliAgents}
           mcp={client.mcp}
           status={agentStatus}
           onStatus={setAgentStatus}

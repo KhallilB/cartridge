@@ -9,7 +9,7 @@ import {
   type StudioClient,
   createPreviewStudioClient,
 } from "./ipc/client";
-import type { AgentStatus, CliState, StudioEvent } from "./ipc/types";
+import type { AgentStatus, CliKind, CliState, StudioEvent } from "./ipc/types";
 import { FAKE_PROJECT_ID, createFakeStudio } from "./testing/fakeStudio";
 
 beforeEach(() => {
@@ -37,6 +37,8 @@ const codexSaved: AgentStatus = {
 };
 
 const READY: CliState = { status: "ready", billing: "sign_in", signInEnds: null };
+const SIGNED_OUT: CliState = { status: "signed_out" };
+type States = Partial<Record<CliKind, CliState>>;
 
 const mcp: McpAccess = {
   connection: async () => ({
@@ -51,10 +53,12 @@ const mcp: McpAccess = {
 
 interface Setup {
   readonly saved?: AgentStatus;
+  readonly states?: States;
+  readonly project?: boolean;
 }
 
 /** A desktop app with made-up agent programs, each ready unless told. */
-function agentApp({ saved = NOTHING_SAVED }: Setup = {}) {
+function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup = {}) {
   const studio = createFakeStudio();
   let status = saved;
   let send: (event: StudioEvent) => void = () => {};
@@ -67,7 +71,7 @@ function agentApp({ saved = NOTHING_SAVED }: Setup = {}) {
   const cliAgents = {
     check: vi.fn<CliAgentAccess["check"]>(async (kind) => ({
       kind,
-      state: READY,
+      state: states[kind] ?? READY,
       models: [],
     })),
     choose: vi.fn<CliAgentAccess["choose"]>(async (cli, model) => {
@@ -100,7 +104,7 @@ function agentApp({ saved = NOTHING_SAVED }: Setup = {}) {
       return studio.client.subscribeStudioEvents(onEvent, onError, onSubscribed);
     },
   };
-  render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
+  render(<App client={client} {...(project && { initialProjectId: FAKE_PROJECT_ID })} />);
   return { agent, cliAgents };
 }
 
@@ -114,6 +118,102 @@ async function openSettings() {
   fireEvent.click(await button("Agent settings"));
   return screen.findByRole("dialog", { name: "Agent settings" });
 }
+/** Lets every answer that is already on its way arrive. */
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+/** Checks that answer when the test says so. */
+function heldChecks(app: ReturnType<typeof agentApp>) {
+  const held: (() => void)[] = [];
+  app.cliAgents.check.mockImplementation(async (kind) => {
+    await new Promise<void>((resolve) => held.push(resolve));
+    return { kind, state: READY, models: [] };
+  });
+  return {
+    held,
+    answer: async () => {
+      await act(async () => {
+        for (const give of held) give();
+      });
+      await settle();
+    },
+  };
+}
+
+describe("first use", () => {
+  it.each<[string, States, CliKind, string]>([
+    ["both are ready", {}, "claude_code", "Claude Code"],
+    ["Claude Code is signed out", { claude_code: SIGNED_OUT }, "codex", "Codex"],
+  ])("picks the first ready agent when nothing is saved: %s", async (_, states, kind, name) => {
+    const { cliAgents } = agentApp({ states });
+    expect(await button(`Agent settings: ${name}`)).toBeTruthy();
+    expect(cliAgents.choose.mock.calls).toEqual([[kind, null]]);
+  });
+
+  it("chooses nothing when no agent is ready", async () => {
+    const { cliAgents } = agentApp({ states: { claude_code: SIGNED_OUT, codex: SIGNED_OUT } });
+    await button("Agent settings: not set up");
+    await settle();
+    expect(cliAgents.choose).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing until you send a message", async () => {
+    const { agent } = agentApp();
+    await button("Agent settings: Claude Code");
+    await settle();
+    expect(agent.sendMessage).not.toHaveBeenCalled();
+    await say("Who is the hardest enemy?");
+    await waitFor(() => expect(agent.sendMessage).toHaveBeenCalledTimes(1));
+  });
+
+  it("asks no agent before a project is open", async () => {
+    const { cliAgents } = agentApp({ project: false });
+    await settle();
+    expect(cliAgents.check).not.toHaveBeenCalled();
+  });
+
+  it("leaves a saved API setup alone and asks no agent", async () => {
+    const saved: AgentStatus = {
+      ...NOTHING_SAVED,
+      configured: true,
+      provider: "gemini",
+      model: "made-up",
+    };
+    const { cliAgents } = agentApp({ saved });
+    await button("Agent settings: made-up");
+    await settle();
+    expect(cliAgents.check).not.toHaveBeenCalled();
+    expect(cliAgents.choose).not.toHaveBeenCalled();
+  });
+
+  it("keeps what you set up while the agents were being checked", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await waitFor(() => expect(checks.held).toHaveLength(2));
+    app.agent.status.mockResolvedValue(codexSaved);
+    await checks.answer();
+    expect(app.cliAgents.choose).not.toHaveBeenCalled();
+    expect(await button("Agent settings: Codex · made-up-model")).toBeTruthy();
+  });
+
+  it("chooses nothing when the settings can no longer be read", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await waitFor(() => expect(checks.held).toHaveLength(2));
+    app.agent.status.mockRejectedValue({ code: "AGENT_SETTINGS", message: "made up" });
+    await checks.answer();
+    expect(app.cliAgents.choose).not.toHaveBeenCalled();
+  });
+
+  it("shares a check that is still out with Agent settings", async () => {
+    const app = agentApp();
+    app.cliAgents.check.mockImplementation(() => new Promise(() => {}));
+    await waitFor(() => expect(app.cliAgents.check).toHaveBeenCalledTimes(2));
+    await openSettings();
+    await settle();
+    expect(app.cliAgents.check).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("the agent in use", () => {
   it("shows agent and model beside the message box and on the rail", async () => {
     agentApp({ saved: codexSaved });

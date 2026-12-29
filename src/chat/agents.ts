@@ -15,6 +15,16 @@ export const BILLED = {
   other: "uses another service",
 } as const;
 
+export const EFFORT_NAMES: Readonly<Record<Effort, string>> = {
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "X-high",
+  max: "Max",
+};
+
 /** The agent and model in use, in a few words. Null when neither is known. */
 export function agentLabel(status: AgentStatus | null, model = status?.model): string | null {
   const name = status?.cli && CLI_NAMES[status.cli];

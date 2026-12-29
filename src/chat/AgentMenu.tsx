@@ -11,16 +11,17 @@ import {
 } from "react";
 import type { CliAgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { AgentStatus, CliAgent, CliKind } from "../ipc/types";
+import type { AgentStatus, CliAgent, CliKind, Effort } from "../ipc/types";
 import { isComposing } from "../shell/useShortcuts";
 import { Glide } from "../ui/Glide";
 import { OWN_DEFAULT, modelChoices, stateLine } from "./AgentPicker";
-import { BILLED, CLI_KINDS, CLI_NAMES, agentLabel, effortFor } from "./agents";
+import { BILLED, CLI_KINDS, CLI_NAMES, EFFORT_NAMES, agentLabel, effortFor } from "./agents";
 
 type Looks = Partial<Record<CliKind, CliAgent>>;
 type Choice = Parameters<CliAgentAccess["choose"]>;
 
 const NO_MODELS: CliAgent["models"] = [];
+const DEFAULT_EFFORT = "default";
 
 /** The model in use, as its agent lists it. Null while that agent isn't ready. */
 function modelInUse(looks: Looks, status: AgentStatus | null) {
@@ -28,7 +29,7 @@ function modelInUse(looks: Looks, status: AgentStatus | null) {
   if (!found || found.state.status !== "ready") return null;
   const { options, value } = modelChoices(found.models, status.model);
   const name = options.find((option) => option.value === value)?.label ?? value;
-  return { value, name };
+  return { value, name, listed: found.models.find(({ id }) => id === value) };
 }
 
 export interface AgentMenuProps {
@@ -71,7 +72,8 @@ export function AgentMenu(props: AgentMenuProps) {
   }, [used, look]);
 
   const named = modelInUse(looks, status);
-  const shown = agentLabel(status, named && named.value !== OWN_DEFAULT ? named.name : undefined);
+  const label = agentLabel(status, named && named.value !== OWN_DEFAULT ? named.name : undefined);
+  const shown = status?.effort ? `${label} · ${EFFORT_NAMES[status.effort]}` : label;
 
   const opening = useRef(0);
   const list = () => {
@@ -117,6 +119,15 @@ export function AgentMenu(props: AgentMenuProps) {
       setLostEffort(Boolean(now?.effort) && !effort);
       return [kind, model, effort];
     });
+  const pickEffort = (effort: Effort | null) =>
+    save((now) => {
+      if (!now?.cli) return null;
+      setLostEffort(false);
+      const wanted = { ...now, effort };
+      return [now.cli, now.model, effortFor(wanted, now.cli, modelsOf(now.cli), now.model)];
+    });
+
+  const current = listed && modelInUse(listed, status);
   return (
     <Popover
       open={open}
@@ -175,6 +186,14 @@ export function AgentMenu(props: AgentMenuProps) {
           onPick={(value) => pickModel(browsed, value)}
         />
         <Popover.Footer>
+          {current && (
+            <EffortRow
+              model={current}
+              saved={status?.effort ?? null}
+              busy={busy}
+              onPick={pickEffort}
+            />
+          )}
           <output className="wb-palette-meta">{lostEffort && "Effort is back to Default."}</output>
           {said && <Popover.Description className="wb-palette-meta">{said}</Popover.Description>}
           <Popover.Close
@@ -337,5 +356,43 @@ function WhyNot({ found }: { readonly found: CliAgent | undefined }) {
       {words}. {found?.state.status === "unusable" && `${found.state.reason} `}
       Agent settings shows what to do.
     </p>
+  );
+}
+
+interface EffortRowProps {
+  readonly model: NonNullable<ReturnType<typeof modelInUse>>;
+  readonly saved: Effort | null;
+  readonly busy: boolean;
+  readonly onPick: (effort: Effort | null) => void;
+}
+
+/** How hard the model in use thinks, from the levels it lists. */
+function EffortRow({ model: { name, listed }, saved, busy, onPick }: EffortRowProps) {
+  const own = listed?.defaultEffort;
+  const levels = listed?.efforts ?? [];
+  const gone = saved !== null && !levels.includes(saved) ? saved : null;
+  if (levels.length === 0 && !gone)
+    return <p className="wb-palette-meta">{name} has no effort setting.</p>;
+  return (
+    <RadioGroup
+      label={`Effort for ${name}`}
+      appearance="segmented"
+      selectionTone="neutral"
+      disabled={busy}
+      value={saved ?? DEFAULT_EFFORT}
+      onValueChange={(value) => onPick(levels.find((level) => level === value) ?? null)}
+    >
+      <RadioGroup.Item value={DEFAULT_EFFORT}>
+        {own ? `Default (${EFFORT_NAMES[own].toLowerCase()})` : "Default"}
+      </RadioGroup.Item>
+      {levels.map((level) => (
+        <RadioGroup.Item key={level} value={level}>
+          {EFFORT_NAMES[level]}
+        </RadioGroup.Item>
+      ))}
+      {gone && (
+        <RadioGroup.Item value={gone}>{EFFORT_NAMES[gone]} (no longer listed)</RadioGroup.Item>
+      )}
+    </RadioGroup>
   );
 }

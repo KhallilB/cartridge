@@ -105,12 +105,18 @@ const names = () => screen.queryAllByRole("option").map((found) => found.textCon
 const matches = () => screen.getAllByRole("status")[0]?.textContent;
 const active = () =>
   document.getElementById(search().getAttribute("aria-activedescendant") ?? "")?.textContent;
+const efforts = (name: string) => screen.getByRole("radiogroup", { name: `Effort for ${name}` });
 const effort = (name: string) => screen.getByRole("radio", { name });
 
 describe("AgentMenu", () => {
   it.each<[string, AgentStatus, string]>([
     ["a picked model", saved({ cli: "codex", model: "made-small" }), "Codex · Made-up Small"],
     ["the agent's default", saved({ cli: "claude_code" }), "Claude Code · Made-up Large"],
+    [
+      "an effort",
+      saved({ cli: "codex", model: "made-small", effort: "xhigh" }),
+      "Codex · Made-up Small · X-high",
+    ],
     ["a local model", saved({ provider: "open_ai_compatible", model: "made-up" }), "made-up"],
   ])("names the agent and model in use: %s", async (_, status, name) => {
     show({ status });
@@ -165,6 +171,7 @@ describe("AgentMenu", () => {
     expect(names()).toHaveLength(2);
     // The one in use is Claude Code's.
     expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    expect(efforts("Made-up Large")).toBeTruthy();
   });
 
   it("saves a pick and stays open, and does nothing for the one in use", async () => {
@@ -177,6 +184,7 @@ describe("AgentMenu", () => {
     expect(agents.choose.mock.calls).toEqual([["codex", "made-small", null]]);
     expect(onStatus).toHaveBeenCalledWith(saved({ cli: "codex", model: "made-small" }));
     expect((await item("Made-up Small")).getAttribute("aria-selected")).toBe("true");
+    expect(efforts("Made-up Small")).toBeTruthy();
   });
 
   it("says why a switch wasn't saved, and gets out of the way of it", async () => {
@@ -230,6 +238,7 @@ describe("AgentMenu", () => {
     fireEvent.click(other);
     press("ArrowDown");
     press("Enter");
+    fireEvent.click(effort("High"));
     await act(async () => {});
     expect(agents.choose).not.toHaveBeenCalled();
   });
@@ -325,6 +334,40 @@ describe("AgentMenu", () => {
   });
 
   describe("effort", () => {
+    const levels = (name: string) =>
+      within(efforts(name))
+        .getAllByRole("radio")
+        .map((radio) => radio.closest("label")?.textContent);
+
+    it("offers the levels of the model in use, and names the agent's default", async () => {
+      const { agents } = show({ status: saved({ cli: "codex" }) });
+      await open();
+      await item("Made-up Small");
+      expect(levels("Made-up Large")).toEqual(["Default (low)", "Low", "High", "X-high"]);
+      expect(effort("Default (low)").getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(effort("X-high"));
+      await trigger("Codex · Made-up Large · X-high");
+      fireEvent.click(effort("Default (low)"));
+      await trigger("Codex · Made-up Large");
+      expect(agents.choose.mock.calls).toEqual([
+        ["codex", null, "xhigh"],
+        ["codex", null, null],
+      ]);
+    });
+
+    it("says when a model has none, and shows a saved level it no longer lists", async () => {
+      const agents = makeAgents({ codex: { models: [model("made-plain", "Plain")] } });
+      show({ agents, status: saved({ cli: "codex", model: "made-plain" }) });
+      await open();
+      expect(await screen.findByText("Plain has no effort setting.")).toBeTruthy();
+      cleanup();
+
+      show({ agents, status: saved({ cli: "codex", model: "made-plain", effort: "max" }) });
+      await open();
+      await item("Plain");
+      expect(levels("Plain")).toEqual(["Default", "Max (no longer listed)"]);
+    });
+
     it.each<[string, Effort, string, CliKind, Effort | null]>([
       ["the new model lists it", "low", "Codex", "codex", "low"],
       ["the new model doesn't list it", "high", "Codex", "codex", null],
@@ -338,6 +381,15 @@ describe("AgentMenu", () => {
       expect(agents.choose.mock.calls).toEqual([[kind, "made-small", after]]);
       const said = screen.queryByText("Effort is back to Default.");
       expect(said !== null).toBe(after === null);
+    });
+
+    it("saves an effort for the model picked just before it", async () => {
+      const { agents } = show({ status: saved({ cli: "codex" }) });
+      await open();
+      fireEvent.click(await item("Made-up Small"));
+      fireEvent.click(effort("Low"));
+      await waitFor(() => expect(agents.choose).toHaveBeenCalledTimes(2));
+      expect(agents.choose).toHaveBeenLastCalledWith("codex", "made-small", "low");
     });
   });
 

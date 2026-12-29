@@ -9,7 +9,7 @@ import {
   type StudioClient,
   createPreviewStudioClient,
 } from "./ipc/client";
-import type { AgentStatus, CliKind, CliState, StudioEvent } from "./ipc/types";
+import type { AgentStatus, CliKind, CliState, ProjectSnapshot, StudioEvent } from "./ipc/types";
 import { FAKE_PROJECT_ID, createFakeStudio } from "./testing/fakeStudio";
 
 beforeEach(() => {
@@ -103,6 +103,7 @@ function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup 
   const client: StudioClient = {
     ...studio.client,
     mode: "tauri",
+    invokeCommand: withLibrary(studio.client.invokeCommand),
     agent,
     cliAgents,
     mcp,
@@ -146,6 +147,20 @@ function heldChecks(app: ReturnType<typeof agentApp>) {
     await settle();
   };
   return { held, answer };
+}
+
+/** Gives the app a library in which the open project can be deleted. */
+function withLibrary(invoke: StudioClient["invokeCommand"]): StudioClient["invokeCommand"] {
+  return async (name, params) => {
+    if (name === "project_delete") {
+      return { deleted_project_id: FAKE_PROJECT_ID, base_blob_sha256: "made-up" };
+    }
+    if (name === "rom_library_list") return { items: [], next_offset: null };
+    if (name !== "project_list") return invoke(name, params);
+    const { project, header } = (await invoke("project_get", {})) as ProjectSnapshot;
+    const layer = { layer: 1, profile_id: null, profile_title: null, downgrade_reason: null };
+    return { items: [{ ...project, created_at: 1, header, ...layer }], next_offset: null };
+  };
 }
 
 describe("first use", () => {
@@ -207,6 +222,29 @@ describe("first use", () => {
     await checks.answer();
     expect(await button("Agent settings: Codex · made-up-model")).toBeTruthy();
     expect(app.cliAgents.choose).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing when the project is closed while the agents are checked", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await waitFor(() => expect(checks.held.size).toBe(2));
+    fireEvent.click(await button("Project menu"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
+    const library = await screen.findByRole("dialog", { name: "Project library" });
+    fireEvent.click(await within(library).findByRole("button", { name: /^Delete / }));
+    fireEvent.click(await button("Delete project"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await checks.answer();
+    expect(app.cliAgents.chooseFirst).not.toHaveBeenCalled();
+  });
+
+  it("picks Codex when Claude Code's check fails", async () => {
+    const { cliAgents } = agentApp();
+    cliAgents.check.mockImplementation(async (kind) => {
+      if (kind === "claude_code") throw { code: "INTERNAL", message: "made up" };
+      return { kind, state: READY, models: [] };
+    });
+    expect(await button("Agent settings: Codex")).toBeTruthy();
   });
 
   it("offers the setup when the pick can't be saved", async () => {

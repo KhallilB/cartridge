@@ -317,6 +317,33 @@ describe("first use", () => {
     expect(rail.getAttribute("aria-description")).not.toBe("Checking the agent");
   });
 
+  it("says on the rail that it is checking, while it is", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await screen.findByText("Checking your agents…");
+    const rail = await button("Agent settings");
+    expect(rail.getAttribute("aria-description")).toBe("Checking the agent");
+    await checks.answer();
+    expect(rail.getAttribute("aria-description")).toBe("Claude Code is set up");
+  });
+
+  it("stops waiting once an agent is set up by hand", async () => {
+    const app = agentApp();
+    heldChecks(app);
+    await screen.findByText("Checking your agents…");
+    fireEvent.change(box(), { target: { value: "Who is the hardest enemy?" } });
+    const dialog = within(await openSettings());
+    fireEvent.click(dialog.getByRole("button", { name: /API key or a local model/ }));
+    const field = await dialog.findByRole("textbox", { name: "Model" });
+    fireEvent.change(field, { target: { value: "made-up-local" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Connect" }));
+    await settle();
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText("Checking your agents…")).toBeNull();
+    expect(send().disabled).toBe(false);
+  });
+
   it("shares a check that is still out with Agent settings", async () => {
     const app = agentApp();
     app.cliAgents.check.mockImplementation(() => new Promise(() => {}));

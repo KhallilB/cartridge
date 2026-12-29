@@ -354,12 +354,20 @@ fn unreadable() -> AgentError {
 /// Why a reply failed, without the program's own words.
 fn failure(result: &Value) -> AgentError {
     let said = result["result"].as_str().unwrap_or_default();
-    let sign_in = ["Failed to authenticate", "Please run /login"];
-    if result["is_error"] == true && sign_in.iter().any(|sign| said.contains(sign)) {
-        AgentError::SignedOut
-    } else {
-        AgentError::Stopped("Claude Code could not answer this message.".into())
+    let says = |words: &str| result["is_error"] == true && said.contains(words);
+    let status = result["api_error_status"].as_u64();
+    if says("/login") || says("log in again") {
+        return AgentError::SignedOut;
     }
+    // A 403 also says it failed to authenticate, and signing in again won't change it.
+    let why = if status == Some(403) {
+        "Your Claude account isn't allowed to do this."
+    } else if says("Failed to authenticate") {
+        return AgentError::SignedOut;
+    } else {
+        "Claude Code could not answer this message."
+    };
+    AgentError::Stopped(why.into())
 }
 
 /// Whether an opening report lists nothing but Cartridge's tools and server.

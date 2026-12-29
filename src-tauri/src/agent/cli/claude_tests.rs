@@ -635,3 +635,31 @@ async fn a_chat_that_cannot_reach_cartridge_ends() {
         assert_ends(program).await;
     }
 }
+
+/// The error for a reply the program marked as failed.
+async fn refused(status: Value, said: &str) -> AgentError {
+    let script = Script::new();
+    // The real program calls this a success, and marks it as an error.
+    let mut failed = result("success", true, said);
+    failed["api_error_status"] = status;
+    let mut chat = chat(
+        &script,
+        json!([heard("first"), { "print": [limited(), failed] }]),
+    )
+    .await;
+    let (reply, _) = send(&mut chat, "first").await;
+    reply.expect_err("an error")
+}
+
+#[tokio::test]
+async fn a_refusal_that_signing_in_cannot_fix_is_not_signed_out() {
+    for said in [
+        "Failed to authenticate. API Error: 403 This organization has been disabled.",
+        "Failed to authenticate. API Error: 403 made-up detail",
+    ] {
+        let error = refused(json!(403), said).await;
+        assert!(matches!(error, AgentError::Stopped(_)), "{said}: {error:?}");
+    }
+    let revoked = "Failed to authenticate: OAuth token revoked. Please log in again.";
+    assert_eq!(refused(json!(403), revoked).await, AgentError::SignedOut);
+}

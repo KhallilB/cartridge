@@ -185,6 +185,19 @@ describe("first use", () => {
     expect(cliAgents.chooseFirst).not.toHaveBeenCalled();
   });
 
+  it("asks the agent it picks only once, until the menu is opened", async () => {
+    const { cliAgents } = agentApp();
+    const models = [{ id: "made-large", name: "Made-up Large", isDefault: true }];
+    cliAgents.check.mockImplementation(async (kind) => ({ kind, state: READY, models }));
+    const used = await button("Change agent or model: Claude Code · Made-up Large");
+    await settle();
+    expect(cliAgents.check.mock.calls).toEqual([["claude_code"], ["codex"]]);
+
+    fireEvent.click(used);
+    await settle();
+    expect(cliAgents.check).toHaveBeenCalledTimes(4);
+  });
+
   it("sends nothing until you send a message", async () => {
     const { agent } = agentApp();
     await button("Change agent or model: Claude Code");

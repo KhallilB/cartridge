@@ -21,12 +21,21 @@ export function agentLabel(status: AgentStatus | null): string | null {
   return [name, status?.model].filter(Boolean).join(" · ") || null;
 }
 
+export interface SharedChecks extends CliAgentAccess {
+  /** The next check of this agent takes this answer and starts nothing. */
+  answerNext(found: CliAgent): void;
+}
+
 /** A second check of an agent ends the first in the host, so callers join the one still out. */
-export function shareChecks(agents: CliAgentAccess): CliAgentAccess {
+export function shareChecks(agents: CliAgentAccess): SharedChecks {
   const out = new Map<CliKind, Promise<CliAgent>>();
+  const next = new Map<CliKind, CliAgent>();
   return {
     ...agents,
+    answerNext: (found) => void next.set(found.kind, found),
     check(kind) {
+      const given = next.get(kind);
+      if (next.delete(kind) && given) return Promise.resolve(given);
       const waiting = out.get(kind);
       if (waiting) return waiting;
       const look: Promise<CliAgent> = agents.check(kind).finally(() => {
@@ -38,6 +47,7 @@ export function shareChecks(agents: CliAgentAccess): CliAgentAccess {
     pickProgram(kind) {
       // The host's look after a pick ends the older one.
       out.delete(kind);
+      next.delete(kind);
       return agents.pickProgram(kind);
     },
   };
@@ -45,7 +55,7 @@ export function shareChecks(agents: CliAgentAccess): CliAgentAccess {
 
 /** Saves the first agent ready with a sign-in. The host keeps anything saved by then. */
 export async function chooseFirstReady(
-  agents: CliAgentAccess,
+  agents: SharedChecks,
   isWanted: () => boolean,
 ): Promise<AgentStatus | null> {
   const checks = CLI_KINDS.map((kind) => agents.check(kind).catch(() => null));
@@ -53,7 +63,11 @@ export async function chooseFirstReady(
     const found = await check;
     // Anything else bills the person, so only they pick it.
     if (found?.state.status !== "ready" || found.state.billing !== "sign_in") continue;
-    return isWanted() ? agents.chooseFirst(found.kind) : null;
+    if (!isWanted()) return null;
+    const status = await agents.chooseFirst(found.kind);
+    // The menu appears now and asks about this agent, so it gets this answer.
+    if (status.cli === found.kind) agents.answerNext(found);
+    return status;
   }
   return null;
 }

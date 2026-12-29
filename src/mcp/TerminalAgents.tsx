@@ -1,4 +1,4 @@
-import { Button, CopyableText, Status } from "@kb.ui/react";
+import { Button, CodeBlock, Status } from "@kb.ui/react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { McpAccess } from "../ipc/client";
 import { type OutsideAgent, parseErrorPayload } from "../ipc/contracts";
@@ -176,16 +176,16 @@ export function ByHand({ access }: Props) {
   return (
     <div className="mcp-panel">
       <p className="mcp-note">For another agent, or if Connect doesn't work.</p>
-      <CopyableText label="Address" value={url} linkify={false} copyLabel="Copy address" />
+      <CodeBlock language="text" title="Address" copyLabel="Copy address">
+        {url}
+      </CodeBlock>
+      <p className="mcp-note">
+        It changes when Cartridge restarts and needs a key, so connect with a command below.
+      </p>
       {rows.map(([label, command]) => (
-        <CopyableText
-          key={label}
-          label={label}
-          value={command}
-          format="text"
-          truncate
-          copyLabel={`Copy ${label} command`}
-        />
+        <CodeBlock key={label} language="text" title={label} copyLabel={`Copy ${label} command`}>
+          {command}
+        </CodeBlock>
       ))}
       {shimPath === null && (
         <SlimAlert tone="warning" title="Cartridge's helper is missing.">

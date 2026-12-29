@@ -145,6 +145,13 @@ describe("Set up by hand", () => {
     expect(page()).not.toContain("cargo build");
   });
 
+  it("says the address is not the way to connect", async () => {
+    render(<ByHand access={makeAccess()} />);
+    await screen.findByText(CONNECTION.url);
+    expect(page()).toContain("changes when Cartridge restarts and needs a key");
+    expect(screen.getByRole("button", { name: "Copy address" })).toBeTruthy();
+  });
+
   it("says how to build the helper when it is missing", async () => {
     const connection = vi.fn(async () => ({ ...CONNECTION, shimPath: null }));
     render(<ByHand access={makeAccess([], { connection })} />);

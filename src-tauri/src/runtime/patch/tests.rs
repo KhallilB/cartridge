@@ -91,7 +91,10 @@ impl Studio {
 
     /// Writes a patch outside the project and stages it through the UI's absolute path.
     async fn import(&self, req: &str, rev: i64, patch: &[u8]) -> Result<Value, RuntimeError> {
-        let file = self.dir.path().join(format!("{}.bps", rom_sha256_hex(patch)));
+        let file = self
+            .dir
+            .path()
+            .join(format!("{}.bps", rom_sha256_hex(patch)));
         fs::write(&file, patch).expect("write patch");
         self.ui(
             "patch_apply_propose",

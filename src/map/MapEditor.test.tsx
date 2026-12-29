@@ -73,7 +73,7 @@ const rail = (name: string) =>
   within(screen.getByRole("navigation", { name: "Tools" })).getByRole("button", { name });
 const row = (name: RegExp) =>
   waitFor(() => {
-    const found = screen
+    const found = sidebar()
       .getAllByRole("button", { name })
       .find((button) => button.matches(".crt-map-event-item"));
     if (!found) throw new Error(`no row for ${name}`);
@@ -104,9 +104,14 @@ async function pick(name = /MOSS WARDEN/) {
   await part("On the map");
 }
 async function save() {
-  await waitFor(() => expect([button("Save").disabled, isOff("Save")]).toEqual([false, false]));
-  button("Save").focus();
-  fireEvent.click(button("Save"));
+  const control = await waitFor(() => {
+    const saveButton = sidebar().getByRole<HTMLButtonElement>("button", { name: "Save" });
+    expect(saveButton.disabled).toBe(false);
+    expect(saveButton.getAttribute("aria-disabled")).not.toBe("true");
+    return saveButton;
+  });
+  act(() => control.focus());
+  fireEvent.click(control);
 }
 const versionShown = () => document.querySelector(".crt-map-zoom span")?.textContent?.split(" ")[0];
 const hold = () => {

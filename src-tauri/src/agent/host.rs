@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::cli::chat::{Question, Running};
+use crate::agent::cli::chat::{ProgramChat, Question, Running};
 use crate::agent::cli::{self, CliAgent, CliKind, StartOptions};
 use crate::agent::config::{
     AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, SavedAgent,
@@ -273,13 +273,10 @@ impl AgentHost {
             let why = "Choose the agent's program file.";
             return Err(AgentError::InvalidParams(why.into()));
         }
-        let changed = self.config.program(cli).as_deref() != Some(path);
         self.config.save_program(cli, path)?;
         // A running chat would keep talking to the program it started.
-        if changed {
-            if let Some(project_id) = self.conversation.clear_program(cli) {
-                self.emit(&project_id, StudioEventKind::AgentChatCleared, json!({}));
-            }
+        if let Some(project_id) = self.conversation.clear_program(cli, path) {
+            self.emit(&project_id, StudioEventKind::AgentChatCleared, json!({}));
         }
         Ok(())
     }
@@ -363,7 +360,7 @@ impl AgentHost {
                     prompt: &prompt,
                     cancel: &turn.cancel,
                 };
-                let start = self.start_program(*cli, model.clone(), &project_id);
+                let start = self.start_program(*cli, model.clone(), &project_id, &turn.program);
                 let on_text = |text: &str| self.emit_text(&project_id, &turn_id, text);
                 let answer = turn.program.ask(start, question, on_text).await;
                 answer.map(|(content, tool_calls)| AgentTurnReply {
@@ -409,6 +406,7 @@ impl AgentHost {
         cli: CliKind,
         model: Option<String>,
         project_id: &str,
+        chat: &ProgramChat,
     ) -> Result<Running, AgentError> {
         let open_key = self.open_key.as_ref().ok_or(AgentError::NotLimited(cli))?;
         let hold = Arc::clone(&self.programs).try_read_owned();
@@ -420,8 +418,10 @@ impl AgentHost {
         let (key, helper) =
             open_key(project_id, cli.program()).map_err(|e| AgentError::Internal(e.to_string()))?;
         let chosen = self.config.program(cli);
+        let program = cli::program(&self.places(), cli, &helper, chosen.as_deref())?;
+        chat.starting(&program);
         let options = StartOptions {
-            program: cli::program(&self.places(), cli, &helper, chosen.as_deref())?,
+            program,
             helper,
             manifest: key.manifest_path().to_owned(),
             model,

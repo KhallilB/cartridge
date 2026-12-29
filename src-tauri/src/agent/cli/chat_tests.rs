@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::env::consts::EXE_SUFFIX;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
+use super::chat::ProgramChat;
 use super::process::{AgentProcess, Launch};
 use super::process_tests::{assert_ends, Lifeline, Script, DEADLINE, LONG_MS};
 use super::{CliKind, StartOptions};
@@ -377,6 +378,54 @@ async fn picking_another_program_for_the_chats_agent_ends_its_chat() {
     assert_eq!(answer(app.send("c")).await.as_deref(), Ok("One"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn picking_where_the_saved_link_leads_keeps_the_chat() {
+    let mut app = App::new(json!([
+        { "expect": "say" }, text("One"), { "print": ["done"] },
+        { "expect": "say" }, text("Two"), { "print": ["done"] },
+    ]))
+    .await;
+    let program = Path::new(scripted_agent::PROGRAM);
+    let link = app.folder.path().join("link");
+    std::os::unix::fs::symlink(program, &link).expect("link");
+    let pick = |app: &App, path| app.host.set_program(CliKind::Scripted, path);
+    pick(&app, &link).expect("picked");
+    assert_eq!(answer(app.send("a")).await.as_deref(), Ok("One"));
+
+    pick(&app, program).expect("picked");
+
+    assert_eq!(answer(app.send("b")).await.as_deref(), Ok("Two"));
+    let cleared = |e: &StudioEvent| e.kind == StudioEventKind::AgentChatCleared;
+    assert!(!app.seen_so_far().iter().any(cleared));
+}
+
+#[tokio::test]
+async fn picking_the_saved_program_once_it_is_back_ends_a_chat_that_ran_another() {
+    let program = Lifeline::new().await;
+    let mut app = App::new(json!([
+        { "connect": program.address },
+        { "expect": "say" }, text("One"), { "print": ["done"] },
+    ]))
+    .await;
+    let saved = app.folder.path().join(format!("saved{EXE_SUFFIX}"));
+    let put_back = || std::fs::copy(scripted_agent::PROGRAM, &saved).expect("copy");
+    let pick = |app: &App| app.host.set_program(CliKind::Scripted, &saved);
+    put_back();
+    pick(&app).expect("picked");
+    std::fs::remove_file(&saved).expect("removed, as by an update");
+    // The scripted kind starts its own program, as the usual search would.
+    assert_eq!(answer(app.send("a")).await.as_deref(), Ok("One"));
+    let running = program.connected().await;
+
+    put_back();
+    pick(&app).expect("picked");
+
+    assert_ends(running).await;
+    let cleared = |e: &StudioEvent| e.kind == StudioEventKind::AgentChatCleared;
+    assert!(app.seen_so_far().iter().any(cleared));
+}
+
 #[tokio::test]
 async fn a_program_that_does_not_confirm_a_stop_is_ended() {
     let lifeline = Lifeline::new().await;
@@ -497,7 +546,10 @@ async fn a_message_already_on_its_way_starts_nothing_after_quitting() {
 
     app.host.shut_down().await;
     // Where a message is once it has passed its last check for Stop.
-    let start = app.host.start_program(CliKind::Scripted, Some(model), "p1");
+    let chat = ProgramChat::default();
+    let start = app
+        .host
+        .start_program(CliKind::Scripted, Some(model), "p1", &chat);
 
     assert_eq!(start.await.err(), Some(AgentError::Cancelled));
     assert!(app.key_files().is_empty());
@@ -508,9 +560,10 @@ async fn nothing_starts_after_quitting_gave_up_waiting_for_a_program() {
     let app = App::new(json!([])).await;
     let model = app.script.save("agent.json", &json!([]));
     let model = Some(model.to_string_lossy().into_owned());
+    let chat = ProgramChat::default();
     let start = || {
         app.host
-            .start_program(CliKind::Scripted, model.clone(), "p1")
+            .start_program(CliKind::Scripted, model.clone(), "p1", &chat)
     };
     let stuck = start().await.unwrap_or_else(|e| panic!("start: {e}"));
 

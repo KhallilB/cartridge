@@ -31,6 +31,7 @@ import {
   parseMcpConnection,
   parseOutsideAgent,
   parseOutsideAgents,
+  parsePickedAgent,
   parseStudioEvent,
 } from "./contracts";
 import { madeUpGame, recordChange } from "./madeUpGames";
@@ -70,7 +71,8 @@ export interface CliAgentAccess {
   list(kind?: CliKind): Promise<readonly CliAgent[]>;
   /** A null model keeps the agent's own default. */
   choose(kind: CliKind, model: string | null): Promise<AgentStatus>;
-  setProgram(kind: CliKind, path: string): Promise<void>;
+  /** The desktop asks which file. Gives that agent's new state, or null if cancelled. */
+  pickProgram(kind: CliKind): Promise<CliAgent | null>;
 }
 
 export interface StudioClient {
@@ -282,10 +284,7 @@ export function createTauriStudioClient(
       list: (kind) => call(transport, "agent_cli_list", { kind }, parseCliAgents),
       choose: (kind, model) =>
         call(transport, "agent_choose_cli", { kind, model }, parseAgentStatus),
-      async setProgram(kind, path) {
-        const done = () => ({ ok: true as const, value: undefined });
-        await call(transport, "agent_set_program", { kind, path }, done);
-      },
+      pickProgram: (kind) => call(transport, "agent_pick_program", { kind }, parsePickedAgent),
     },
     subscribeStudioEvents(onEvent, onTransportError, onSubscribed) {
       let active = true;

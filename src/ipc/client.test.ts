@@ -22,15 +22,20 @@ describe("createTauriStudioClient", () => {
         command === "agent_cli_list" ? [] : command === "agent_choose_cli" ? status : null,
     );
     const client = createTauriStudioClient({ invoke, listen: async () => () => {} } as never);
+    const found = { kind: "claude_code", state: { status: "not_found" }, models: [] };
 
     await client.cliAgents?.list("codex");
     await client.cliAgents?.choose("codex", null);
-    await client.cliAgents?.setProgram("claude_code", "/made-up/claude");
+    // Only the desktop names the file: the window sends no path.
+    expect(await client.cliAgents?.pickProgram("claude_code")).toBeNull();
+    invoke.mockResolvedValueOnce(found);
+    expect(await client.cliAgents?.pickProgram("claude_code")).toEqual(found);
 
     expect(invoke.mock.calls).toEqual([
       ["agent_cli_list", { kind: "codex" }],
       ["agent_choose_cli", { kind: "codex", model: null }],
-      ["agent_set_program", { kind: "claude_code", path: "/made-up/claude" }],
+      ["agent_pick_program", { kind: "claude_code" }],
+      ["agent_pick_program", { kind: "claude_code" }],
     ]);
   });
 

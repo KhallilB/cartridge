@@ -181,8 +181,23 @@ impl AgentHost {
         Ok(cli::list(&kinds, LOOK_LIMIT, state, models).await)
     }
 
-    /// Keeps where the person says an agent's program is, for when the search misses it.
-    pub fn set_program(&self, cli: CliKind, path: &Path) -> Result<(), AgentError> {
+    /// What the desktop's file picker gave, and that agent looked at again. `None` if cancelled.
+    pub async fn program_picked(
+        &self,
+        cli: CliKind,
+        picked: Option<&Path>,
+        helper: &Path,
+    ) -> Result<Option<CliAgent>, AgentError> {
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        self.set_program(cli, picked)?;
+        let listed = self.list_cli(Some(cli), helper).await?;
+        Ok(listed.into_iter().next())
+    }
+
+    /// Not for the window to call: what is kept here gets run.
+    pub(super) fn set_program(&self, cli: CliKind, path: &Path) -> Result<(), AgentError> {
         let cli = cli::choosable(cli)?;
         if !cli::startable(path) {
             let why = "Choose the agent's program file.";

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { afterReply, limitName, resetWhen } from "./usage";
+import { afterRead, afterReply, limitName, resetWhen } from "./usage";
 
 beforeEach(() => {
   vi.stubEnv("TZ", "UTC");
@@ -65,5 +65,32 @@ describe("what a reply says, over the plan read", () => {
     expect(afterReply(plan(...two), [limit(null, 30)])).toEqual(plan(...two));
     expect(afterReply(plan(limit(null, 10)), two)).toEqual(plan(limit(null, 10)));
     expect(afterReply(plan(limit(null, 10)), [limit(null, 30)])).toEqual(plan(limit(null, 30)));
+  });
+});
+
+describe("two reports of one limit, in whichever order they land", () => {
+  const RESET = at("2001-02-05T15:00:00Z");
+  type Report = readonly [usedPercent: number, resetsAt: number | null];
+  const limit = ([usedPercent, resetsAt]: Report) => ({
+    minutes: 300,
+    model: null,
+    usedPercent,
+    resetsAt,
+  });
+  const plan = (report: Report) => ({ status: "limits" as const, limits: [limit(report)] });
+
+  it.each<[string, Report, Report, Report]>([
+    ["keeps the higher use before one reset", [85, RESET], [79, RESET], [85, RESET]],
+    ["allows a minute between two reset times", [85, RESET], [79, RESET + 60], [85, RESET + 60]],
+    ["takes a later reset, however little is used", [85, RESET], [5, RESET + 61], [5, RESET + 61]],
+    [
+      "keeps a later reset over an older one",
+      [5, RESET + 18_000],
+      [85, RESET],
+      [5, RESET + 18_000],
+    ],
+  ])("%s", (_, known, told, kept) => {
+    expect(afterReply(plan(known), [limit(told)])).toEqual(plan(kept));
+    expect(afterRead(plan(known), plan(told))).toEqual(plan(kept));
   });
 });

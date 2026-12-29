@@ -9,6 +9,24 @@ export interface Plan {
 
 const isSame = (a: PlanLimit) => (b: PlanLimit) => a.minutes === b.minutes && a.model === b.model;
 
+/** A minute apart is still the same reset. */
+const SAME_RESET = 60;
+
+/** Which of two reports of one limit to show, as either can land last. */
+function newest(old: PlanLimit, next: PlanLimit): PlanLimit {
+  if (old.resetsAt === null || next.resetsAt === null) return next;
+  const apart = next.resetsAt - old.resetsAt;
+  if (Math.abs(apart) > SAME_RESET) return apart > 0 ? next : old;
+  // Use only grows until the limit starts over.
+  return { ...next, usedPercent: Math.max(old.usedPercent, next.usedPercent) };
+}
+
+/** The one among `others` that is surely this limit. Two of no known length look alike. */
+function counterpart(limit: PlanLimit, its: readonly PlanLimit[], others: readonly PlanLimit[]) {
+  const found = others.filter(isSame(limit));
+  return its.filter(isSame(limit)).length === 1 && found.length === 1 ? found[0] : undefined;
+}
+
 /** A limit keeps its row, so that nothing jumps. A new one goes last. */
 export function afterRead(plan: Plan | undefined, found: PlanUsage): Plan {
   const before = plan?.limits ?? [];
@@ -19,7 +37,23 @@ export function afterRead(plan: Plan | undefined, found: PlanUsage): Plan {
     const at = before.findIndex(isSame(limit));
     return at < 0 ? before.length : at;
   };
-  return { status: found.status, limits: [...found.limits].sort((a, b) => row(a) - row(b)) };
+  const limits = found.limits.map((next) => {
+    const old = counterpart(next, found.limits, before);
+    return old ? newest(old, next) : next;
+  });
+  return { status: found.status, limits: limits.sort((a, b) => row(a) - row(b)) };
+}
+
+/** Puts what a reply named over the plan. Naming nothing means nothing new. */
+export function afterReply(plan: Plan | undefined, named: readonly PlanLimit[]): Plan | undefined {
+  if (named.length === 0) return plan;
+  const before = plan?.limits ?? [];
+  const limits = before.map((old) => {
+    const told = counterpart(old, before, named);
+    return told ? newest(old, told) : old;
+  });
+  const added = named.filter((limit) => !before.some(isSame(limit)));
+  return { status: "limits", limits: [...limits, ...added] };
 }
 
 /** A new chat, or a failure that took the chat with it. */
@@ -28,19 +62,6 @@ export function endsChat({ kind, payload }: StudioEvent): boolean {
   return (
     kind === "agent.error" && (payload as { chat_ended?: unknown } | null)?.chat_ended === true
   );
-}
-
-/** Puts what a reply named over the plan. Naming nothing means nothing new. */
-export function afterReply(plan: Plan | undefined, named: readonly PlanLimit[]): Plan | undefined {
-  if (named.length === 0) return plan;
-  const before = plan?.limits ?? [];
-  const limits = before.map((old) => {
-    const told = named.filter(isSame(old));
-    // Two of no known length look alike, so neither can be said to be this one.
-    return told.length === 1 && before.filter(isSame(old)).length === 1 ? (told[0] ?? old) : old;
-  });
-  const added = named.filter((limit) => !before.some(isSame(limit)));
-  return { status: "limits", limits: [...limits, ...added] };
 }
 
 /** Its numbers are from before it started over, so they no longer count. */

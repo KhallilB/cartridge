@@ -390,6 +390,33 @@ describe("the notice near a limit", () => {
   });
 });
 
+describe("two reports that cross", () => {
+  it("keeps a reply's number over a read that was asked for first", async () => {
+    const reads = held();
+    const named = { limits: [used(FIVE_HOUR, 85)], tokens: null };
+    show({ planUsage: reads.planUsage, send: replies(named) });
+    await open();
+    await close();
+    await say();
+    await reads.answer(limits(used(FIVE_HOUR, 79)));
+    await open();
+    expect(bars()).toEqual([["5-hour limit", "85% used · Resets at 3:40 PM"]]);
+  });
+
+  it("keeps a read's number over a reply that heard of it earlier", async () => {
+    const reads = held();
+    let end = (_: AgentTurnReply) => {};
+    const send = () => new Promise<AgentTurnReply>((resolve) => (end = resolve));
+    show({ planUsage: reads.planUsage, send });
+    await say();
+    await readAs(reads, limits(used(FIVE_HOUR, 85)));
+    const usage = { limits: [used(FIVE_HOUR, 60)], tokens: null };
+    await act(async () => end({ turn_id: "t1", content: "Done", tool_calls: 0, usage }));
+    await open();
+    expect(bars()).toEqual([["5-hour limit", "85% used · Resets at 3:40 PM"]]);
+  });
+});
+
 describe("the plan in the picker", () => {
   it("reads it for the agent in use as the picker opens", async () => {
     const reads = held();

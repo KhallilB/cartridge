@@ -94,6 +94,8 @@ pub struct StartOptions {
 }
 
 /// One running agent program and its conversation.
+// There is one per chat, so the space a smaller variant wastes doesn't matter.
+#[allow(clippy::large_enum_variant)]
 pub enum CliChat {
     ClaudeCode(claude::Chat),
     Codex(codex::Chat),

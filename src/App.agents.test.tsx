@@ -170,7 +170,9 @@ describe("Agent settings", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Close" }));
     await settle();
     expect(screen.queryByRole("dialog")).toBeTruthy();
-    expect(dialog.getByRole("button", { name: "Close" }).getAttribute("aria-disabled")).toBe("true");
+    expect(dialog.getByRole("button", { name: "Close" }).getAttribute("aria-disabled")).toBe(
+      "true",
+    );
   });
 
   it("says a switch starts a new chat only when there is one", async () => {

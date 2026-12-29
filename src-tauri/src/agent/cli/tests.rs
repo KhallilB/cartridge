@@ -1,8 +1,13 @@
 use std::env::consts::EXE_SUFFIX;
 use std::path::PathBuf;
 #[cfg(unix)]
+use std::pin::pin;
+#[cfg(unix)]
 use std::sync::Arc;
 use std::time::Duration;
+
+#[cfg(unix)]
+use futures_util::FutureExt;
 
 #[cfg(unix)]
 use super::process_tests::{assert_ends, Lifeline, Script};
@@ -206,6 +211,38 @@ async fn a_newer_look_ends_the_older_one_and_quitting_ends_them_all() {
     assert_eq!(newer.await.expect("joined"), Err(AgentError::Cancelled));
     let after = host.check_cli(CliKind::Codex, &helper).await;
     assert_eq!(after, Err(AgentError::Cancelled));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Polled by hand, so nothing is left to timing.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_newer_look_waits_until_the_older_one_has_ended() {
+    let (dir, host, ..) = setup_host("turns").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let (steps, lifeline) = (Script::new(), Lifeline::new().await);
+    stuck_codex(&folder, &steps, &lifeline);
+    let places = AgentPlaces {
+        bin_dirs: vec![folder.path().into()],
+        claude_config: PathBuf::new(),
+        codex_config: PathBuf::new(),
+    };
+    let host = Arc::into_inner(host)
+        .expect("the only one")
+        .searching(places);
+    let helper = put(&folder, "helper");
+
+    let mut older = pin!(host.check_cli(CliKind::Codex, &helper));
+    assert_eq!(older.as_mut().now_or_never(), None);
+    // Without the helper, a look that didn't wait would answer at once.
+    std::fs::remove_file(&helper).expect("removed");
+    let mut newer = pin!(host.check_cli(CliKind::Codex, &helper));
+    assert_eq!(newer.as_mut().now_or_never(), None, "did not wait");
+
+    assert_eq!(older.await, Err(AgentError::Cancelled));
+    let newer = newer.await.map(|looked| looked.state);
+    assert_eq!(newer, Ok(AgentState::HelperMissing));
+    host.shut_down().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 

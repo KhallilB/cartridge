@@ -433,7 +433,7 @@ export interface CliAgent {
 export interface PlanLimit {
   /** How long it runs. Null when the agent doesn't say. */
   readonly minutes: number | null;
-  /** Set when only this model counts towards it. */
+  /** Set when only this model counts towards it, so never show it as the whole plan's. */
   readonly model: string | null;
   /** Can go over 100. */
   readonly usedPercent: number;
@@ -446,9 +446,9 @@ export type PlanUsage =
   | { readonly status: "limits"; readonly limits: readonly PlanLimit[] }
   | { readonly status: "no_plan_limit" | "not_available" };
 
-/** The newest numbers a chat has seen. Never saved. */
+/** What a reply says about usage. Never saved. */
 export interface ChatUsage {
-  /** Only the limits the agent named in this chat, so any other one read before still holds. */
+  /** Only what arrived during this message, often nothing. Any other limit read before still holds. */
   readonly limits: readonly PlanLimit[];
   /** How full the chat is. A null window means that its size isn't known. */
   readonly tokens: { readonly used: number; readonly window: number | null } | null;

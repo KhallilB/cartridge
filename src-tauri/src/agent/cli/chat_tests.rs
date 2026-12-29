@@ -23,7 +23,7 @@ use super::{CliKind, StartOptions};
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
 use crate::agent::host::{AgentHost, AgentSendInput, AgentTurnReply};
-use crate::agent::usage::{ChatTokens, ChatUsage, PlanLimit};
+use crate::agent::usage::{ChatTokens, ChatUsage, Meter, PlanLimit};
 use crate::mcp::{start_mcp_server, McpConfig, McpServerHandle};
 use crate::persistence::store::ProjectStore;
 use crate::runtime::events::{EventBus, StudioEvent, StudioEventKind};
@@ -34,7 +34,7 @@ use crate::runtime::writer::ProjectWriter;
 const REFUSES: &str = "refuses.json";
 
 /// A made-up agent. Its model is the path of the script it plays.
-pub struct Scripted(AgentProcess, pub(super) ChatUsage);
+pub struct Scripted(AgentProcess, pub(super) Meter);
 
 pub async fn start(options: StartOptions) -> Result<Scripted, AgentError> {
     let script = PathBuf::from(options.model.expect("a script"));
@@ -49,7 +49,7 @@ pub async fn start(options: StartOptions) -> Result<Scripted, AgentError> {
         assert_eq!(agent.next_line().await?, "unlimited");
         return Err(AgentError::NotLimited(CliKind::Scripted));
     }
-    Ok(Scripted(agent, ChatUsage::default()))
+    Ok(Scripted(agent, Meter::default()))
 }
 
 impl Scripted {
@@ -61,6 +61,7 @@ impl Scripted {
         mut on_text: impl FnMut(&str) + Send,
     ) -> Result<String, AgentError> {
         self.0.send(&json!({ "say": prompt }))?;
+        self.1.begin();
         let (mut reply, mut asked_to_stop) = (String::new(), false);
         loop {
             let line = tokio::select! {
@@ -78,7 +79,13 @@ impl Scripted {
                 line => {
                     let line: Value = serde_json::from_str(line).expect("a line of JSON");
                     if let Some(usage) = line.get("usage") {
-                        self.1 = ChatUsage::deserialize(usage).expect("usage");
+                        let usage = ChatUsage::deserialize(usage).expect("usage");
+                        for limit in usage.limits {
+                            self.1.note("made-up", limit);
+                        }
+                        if let Some(tokens) = usage.tokens {
+                            self.1.fill(tokens.used, tokens.window);
+                        }
                         continue;
                     }
                     let text = line["text"].as_str().expect("text");
@@ -357,8 +364,12 @@ async fn a_reply_brings_the_newest_usage_which_no_event_or_file_holds() {
     ]))
     .await;
 
-    // The second reply names no numbers, so the first ones are still the newest.
-    for prompt in ["first", "second"] {
+    // The program names no numbers the second time. A plan read in between may know better limits.
+    let later = ChatUsage {
+        limits: Vec::new(),
+        ..usage.clone()
+    };
+    for (prompt, usage) in [("first", usage), ("second", later)] {
         let reply = within(app.send(prompt)).await.expect("join");
         assert_eq!(reply.expect("reply").usage, usage, "{prompt}");
     }

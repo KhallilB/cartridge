@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use reqwest::redirect::Policy;
-use reqwest::{Client, RequestBuilder, Response};
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -57,6 +57,9 @@ impl ChatMessage {
 
 /// Marks ids made up here for calls Gemini sent without one; they are never sent back.
 const GEMINI_LOCAL_ID: &str = "gemini_";
+
+/// Servers of OpenAI's kind say how many tokens a reply took only if this asks for it.
+const COUNT_TOKENS: &str = "stream_options";
 
 /// Thinking counts toward this, so a low limit can end a turn before any answer.
 const MAX_OUTPUT_TOKENS: u32 = 16_000;
@@ -130,18 +133,27 @@ async fn stream<F: FnMut(&str)>(
     client: &Client,
     cfg: &AgentConfig,
     secret: Option<&SecretString>,
-    (url, body): (String, Value),
+    (url, mut body): (String, Value),
     cancel: &CancellationToken,
     mut on_delta: F,
 ) -> Result<Turn, AgentError> {
-    let req = auth(client.post(&url), cfg.provider, secret).json(&body);
     let open = async {
-        let resp = req.send().await;
-        check_status(
-            resp.map_err(|e| provider_err(e.to_string(), secret))?,
-            secret,
-        )
-        .await
+        loop {
+            let req = auth(client.post(&url), cfg.provider, secret).json(&body);
+            let resp = req.send().await;
+            let resp = resp.map_err(|e| provider_err(e.to_string(), secret))?;
+            let code = resp.status();
+            if code.is_success() {
+                return Ok(resp);
+            }
+            let said = resp.text().await.unwrap_or_default();
+            // Some servers refuse a field they don't know, and the count isn't worth the reply.
+            let refused = matches!(code.as_u16(), 400 | 422) && said.contains(COUNT_TOKENS);
+            let fields = body.as_object_mut().filter(|_| refused);
+            if fields.and_then(|f| f.remove(COUNT_TOKENS)).is_none() {
+                return Err(status_err(code, &said, secret));
+            }
+        }
     };
     let resp = tokio::select! {
         _ = cancel.cancelled() => return Err(AgentError::Cancelled),
@@ -185,12 +197,16 @@ async fn check_status(
         return Ok(resp);
     }
     let code = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    match provider_err(format!("HTTP {code}: {body}"), secret) {
+    let said = resp.text().await.unwrap_or_default();
+    Err(status_err(code, &said, secret))
+}
+
+fn status_err(code: StatusCode, said: &str, secret: Option<&SecretString>) -> AgentError {
+    match provider_err(format!("HTTP {code}: {said}"), secret) {
         AgentError::Provider(msg) if matches!(code.as_u16(), 400 | 413) => {
-            Err(AgentError::Rejected(msg))
+            AgentError::Rejected(msg)
         }
-        err => Err(err),
+        err => err,
     }
 }
 
@@ -252,7 +268,7 @@ fn build_request(
             let t: Vec<Value> = tools.iter().map(|s| json!({"type": "function", "function": {"name": s.name, "description": s.description, "parameters": s.input_schema}})).collect();
             (
                 format!("{base}/chat/completions"),
-                json!({"model": cfg.model, "stream": true, "messages": m, "tools": t}),
+                json!({"model": cfg.model, "stream": true, COUNT_TOKENS: {"include_usage": true}, "messages": m, "tools": t}),
             )
         }
     }

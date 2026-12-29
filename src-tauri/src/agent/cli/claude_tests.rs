@@ -8,7 +8,8 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use super::claude::{
-    check_with, epoch_seconds, models_with, plan_usage_with, reset_seconds, start_with, Chat,
+    check_with, epoch_seconds, models_with, plan_usage_with, reset_seconds, start_with, window_of,
+    Chat,
 };
 use super::process_tests::{assert_ends, Lifeline, Script, DEADLINE, LONG_MS};
 use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions};
@@ -461,11 +462,18 @@ async fn every_start_carries_every_limit() {
         signed_in(Value::Null),
         json!({ "account": account, "models": [] }),
     ));
+    steps.extend([
+        json!({ "expect": "get_usage" }),
+        json!({ "print": [replies("usage", json!({ "rate_limits": {} }))] }),
+    ]);
     let program = script.launch(&json!(steps));
     within(check_with(&program.program, &program.env)).await;
     within(models_with(&program.program, &program.env))
         .await
         .expect("models");
+    within(plan_usage_with(&program.program, &program.env))
+        .await
+        .expect("the plan");
     let script = Script::new();
     let program = script.launch(&json!([
         record,
@@ -488,8 +496,8 @@ async fn every_start_carries_every_limit() {
         .lines()
         .map(|line| serde_json::from_str(line).expect("JSON"))
         .collect();
-    let [status, checked, listed, chatted] = &recorded[..] else {
-        panic!("four starts: {recorded:?}");
+    let [status, checked, listed, metered, chatted] = &recorded[..] else {
+        panic!("five starts: {recorded:?}");
     };
     assert_eq!(
         status["args"],
@@ -497,6 +505,7 @@ async fn every_start_carries_every_limit() {
     );
     assert_eq!(checked["args"], json!(LIMITS));
     assert_eq!(listed["args"], json!(LIMITS));
+    assert_eq!(metered["args"], json!(LIMITS));
     let mut args: Vec<String> = serde_json::from_value(chatted["args"].clone()).expect("args");
     assert_eq!(args.pop().as_deref(), Some("--model=made-up-model"));
     let server = args.pop().expect("the server");
@@ -1025,17 +1034,21 @@ fn a_reset_is_read_however_the_service_writes_it() {
 async fn a_chat_keeps_the_newest_limits_and_how_full_it_is() {
     let told = |info: Value| json!({ "type": "rate_limit_event", "rate_limit_info": info });
     let window = |used: f64, resets: u64| json!({ "utilization": used, "resetsAt": resets });
-    let started = event(json!({ "type": "message_start", "message": { "usage": {
-        "input_tokens": 10, "cache_creation_input_tokens": 200,
-        "cache_read_input_tokens": 3000, "output_tokens": 1,
-    }}}));
+    let started = event(
+        json!({ "type": "message_start", "message": { "model": "made-up-model", "usage": {
+            "input_tokens": 10, "cache_creation_input_tokens": 200,
+            "cache_read_input_tokens": 3000, "output_tokens": 1,
+        }}}),
+    );
     let written = |tokens: u64| {
         event(json!({ "type": "message_delta", "usage": { "output_tokens": tokens } }))
     };
     let mut whole = done();
     // Totals of the whole chat, which must not count as how full it is.
     whole["usage"] = json!({ "input_tokens": 900_000, "output_tokens": 900_000 });
-    whole["modelUsage"] = json!({ "made-up-model": { "contextWindow": 200_000 } });
+    whole["modelUsage"] = json!({
+        "a-helper": { "contextWindow": 1 }, "made-up-model": { "contextWindow": 200_000 },
+    });
     let mut two_models = done();
     two_models["modelUsage"] = json!({ "a": { "contextWindow": 1 }, "b": { "contextWindow": 2 } });
     let script = Script::new();
@@ -1053,6 +1066,8 @@ async fn a_chat_keeps_the_newest_limits_and_how_full_it_is() {
             ]},
             heard("second"),
             { "print": [
+                // Left over from the message before, so a plan read since may know better.
+                told(json!({ "rateLimitType": "seven_day", "utilization": 0.9, "resetsAt": 600 })),
                 limited(),
                 told(json!({ "rateLimitType": "five_hour", "utilization": 0.75, "resetsAt": 500 })),
                 told(json!("strange")),
@@ -1069,13 +1084,42 @@ async fn a_chat_keeps_the_newest_limits_and_how_full_it_is() {
         used,
         window: Some(200_000),
     };
-    let week = limit(10_080, None, 50, 400);
-    assert_eq!(chat.usage.limits, [limit(300, None, 25, 300), week.clone()]);
-    assert_eq!(chat.usage.tokens, Some(tokens(3_217)));
+    let usage = chat.meter.usage();
+    let expected = [limit(300, None, 25, 300), limit(10_080, None, 50, 400)];
+    assert_eq!(usage.limits, expected);
+    assert_eq!(usage.tokens, Some(tokens(3_217)));
 
     let (second, _) = send(&mut chat, "second").await;
     assert_eq!(second.as_deref(), Ok("Two"));
-    assert_eq!(chat.usage.limits, [limit(300, None, 75, 500), week]);
+    let usage = chat.meter.usage();
+    assert_eq!(usage.limits, [limit(300, None, 75, 500)]);
     // This time nothing said how much was read, so the earlier count stays.
-    assert_eq!(chat.usage.tokens, Some(tokens(3_217)));
+    assert_eq!(usage.tokens, Some(tokens(3_217)));
+}
+
+/// The totals go by the name that was asked for, and the reply by the one that answered.
+#[test]
+fn the_size_is_the_answering_models() {
+    let sized = |models: &[(&str, u64)]| {
+        let models = models.iter().map(|&(name, size)| {
+            let canonical = name.replace("alias", "made-up");
+            let model = json!({ "contextWindow": size, "canonicalModel": canonical });
+            (name.to_owned(), model)
+        });
+        json!({ "modelUsage": models.collect::<serde_json::Map<_, _>>() })
+    };
+    for (models, size) in [
+        (&[("made-up-4", 200), ("helper", 1)][..], Some(200)),
+        (&[("made-up-4[1m]", 200), ("helper", 1)], Some(200)),
+        (&[("alias-4", 200), ("helper", 1)], Some(200)),
+        // Without a match, only a single model leaves no doubt.
+        (&[("elsewhere", 200)], Some(200)),
+        (&[("made-up-4-5", 200), ("helper", 1)], None),
+        (&[("made-up-4", 200), ("made-up-4[1m]", 1_000)], None),
+        (&[], None),
+    ] {
+        for named in ["made-up-4", "made-up-4-20010203"] {
+            assert_eq!(window_of(named, &sized(models)), size, "{named} {models:?}");
+        }
+    }
 }

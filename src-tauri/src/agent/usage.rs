@@ -1,5 +1,7 @@
 //! How much of the person's plan and of a chat is used. Kept in memory only: never store or log it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -55,21 +57,61 @@ pub struct ChatTokens {
     pub window: Option<u64>,
 }
 
-/// The newest numbers a chat has seen.
+/// What a reply brings along.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatUsage {
-    /// Only the limits the agent has named in this chat, so often fewer than the plan has.
+    /// Only those the agent named during this message, so an older one can't replace a newer read.
     pub limits: Vec<PlanLimit>,
     pub tokens: Option<ChatTokens>,
 }
 
-impl ChatUsage {
-    /// Takes the place of an older number for the same limit.
-    pub fn note(&mut self, limit: PlanLimit) {
-        let same = |old: &&mut PlanLimit| old.minutes == limit.minutes && old.model == limit.model;
-        match self.limits.iter_mut().find(same) {
-            Some(old) => *old = limit,
-            None => self.limits.push(limit),
+/// What an agent program has said about usage during one chat.
+#[derive(Default)]
+pub struct Meter {
+    /// By the agent's own name for each, as two limits can look the same.
+    limits: BTreeMap<String, PlanLimit>,
+    /// The names heard during this message.
+    heard: BTreeSet<String>,
+    tokens: Option<ChatTokens>,
+}
+
+impl Meter {
+    /// Call once whatever was left over from the message before has been read.
+    pub fn begin(&mut self) {
+        self.heard.clear();
+    }
+
+    pub fn knows(&self, name: &str) -> bool {
+        self.limits.contains_key(name)
+    }
+
+    /// An agent may leave out what it said before, which then still holds.
+    pub fn note(&mut self, name: &str, mut limit: PlanLimit) {
+        if let Some(old) = self.limits.remove(name) {
+            limit.minutes = limit.minutes.or(old.minutes);
+            limit.model = limit.model.or(old.model);
+            limit.resets_at = limit.resets_at.or(old.resets_at);
+        }
+        self.limits.insert(name.into(), limit);
+        self.heard.insert(name.into());
+    }
+
+    pub fn fill(&mut self, used: u64, window: Option<u64>) {
+        let window = window.or(self.tokens.as_ref().and_then(|old| old.window));
+        self.tokens = Some(ChatTokens { used, window });
+    }
+
+    pub fn set_window(&mut self, window: Option<u64>) {
+        if let Some(tokens) = &mut self.tokens {
+            tokens.window = window.or(tokens.window);
+        }
+    }
+
+    pub fn usage(&self) -> ChatUsage {
+        let heard = self.heard.iter().filter_map(|name| self.limits.get(name));
+        ChatUsage {
+            limits: heard.cloned().collect(),
+            tokens: self.tokens.clone(),
         }
     }
 }

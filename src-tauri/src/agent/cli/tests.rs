@@ -871,3 +871,33 @@ async fn reading_the_plan_leaves_nothing_behind_and_disturbs_no_look() {
     assert_eq!(after, PlanUsage::NotAvailable);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_newer_plan_read_ends_the_older_one_and_quitting_ends_them_all() {
+    let (dir, host, ..) = setup_host("plan-reads").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let (steps, lifeline) = (Script::new(), Lifeline::new().await);
+    let agent = stuck_agent(&folder, &steps, &lifeline);
+    host.set_program(CliKind::Codex, &agent).expect("picked");
+    let helper = put(&folder, "helper");
+    let read = || {
+        let (host, helper) = (Arc::clone(&host), helper.clone());
+        tokio::spawn(async move { host.plan_usage(CliKind::Codex, &helper).await })
+    };
+
+    let older = read();
+    let first = lifeline.connected().await;
+    let newer = read();
+    // Sooner than the 20 seconds after which Codex is given up anyway.
+    let ended = tokio::time::timeout(Duration::from_secs(10), assert_ends(first));
+    ended.await.expect("the newer one ended it");
+    assert_eq!(older.await.expect("joined"), PlanUsage::NotAvailable);
+
+    let second = lifeline.connected().await;
+    assert!(!newer.is_finished(), "the newer one ended too");
+    host.shut_down().await;
+    assert!(has_ended(second), "quitting left a program running");
+    assert_eq!(newer.await.expect("joined"), PlanUsage::NotAvailable);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -133,12 +133,18 @@ async fn a_reply_says_how_many_tokens_the_provider_counted() {
             vec![json!({"choices": [], "usage": {"total_tokens": tokens}})]
         }
     };
-    for provider in [ProviderKind::Anthropic, ProviderKind::Gemini, LOCAL] {
+    let ask = json!({"include_usage": true});
+    for (provider, asks) in [
+        (ProviderKind::Anthropic, Value::Null),
+        (ProviderKind::Gemini, Value::Null),
+        (ProviderKind::OpenAi, ask.clone()),
+        (LOCAL, ask),
+    ] {
         let (dir, host, _writer, _events) = setup_host("counted").await;
         let first = [call(provider), counted(provider, 100)].concat();
         let last = [answer(provider, "Done."), counted(provider, 150)].concat();
         let silent = answer(provider, "Again.");
-        let (_script, base_url) = Script::serve(vec![first, last, silent]).await;
+        let (script, base_url) = Script::serve(vec![first, last, silent]).await;
         configure(&host, provider, "m", &base_url);
 
         for used in [Some(150), None] {
@@ -151,6 +157,7 @@ async fn a_reply_says_how_many_tokens_the_provider_counted() {
             let limits = Vec::new();
             assert_eq!(reply.usage, ChatUsage { limits, tokens }, "{provider:?}");
         }
+        assert_eq!(script.body(0)["stream_options"], asks, "{provider:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

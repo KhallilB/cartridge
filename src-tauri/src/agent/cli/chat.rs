@@ -90,7 +90,7 @@ impl ProgramChat {
         };
         let ended = !matches!(answer, Some(Ok(_) | Err(AgentError::Cancelled)));
         let answer = answer.unwrap_or(Err(AgentError::Cancelled));
-        let answer = answer.map(|(text, calls)| (text, calls, running.chat.usage().clone()));
+        let answer = answer.map(|(text, calls)| (text, calls, running.chat.usage()));
         if !ended {
             *slot = Some(running);
         }

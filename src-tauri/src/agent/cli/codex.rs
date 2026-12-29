@@ -333,6 +333,8 @@ impl Chat {
                 "item/started" if item["type"] == "mcpToolCall" && !in_turn => {
                     return Err(stopped("Codex went on with an earlier message."));
                 }
+                // The screen keeps the words before this as a message of their own.
+                "item/started" if item["server"] == SERVER_NAME => reply = Reply::default(),
                 "item/agentMessage/delta" if in_turn => {
                     reply.show(&params["itemId"], &params["delta"], &mut on_text);
                 }
@@ -379,7 +381,7 @@ fn is_allowed(item: &Value) -> bool {
     }
 }
 
-/// The messages of one turn. Codex may send one again, so only finished ones are the reply.
+/// The messages since the last tool call. Codex may send one again, so only finished ones are the reply.
 #[derive(Default)]
 struct Reply {
     finished: Vec<(Value, String)>,

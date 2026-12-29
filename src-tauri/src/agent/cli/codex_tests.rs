@@ -156,7 +156,7 @@ impl Answers {
     }
 }
 
-/// A chat that passes every check and then plays these steps. Its next request is number 7.
+/// A chat that passes every check and then plays these steps. Its next request is number 6.
 async fn chatting(steps: Vec<Value>) -> (Codex, Chat) {
     let codex = Codex::new([Answers::default().steps(), steps].concat());
     let chat = codex.start().await.expect("start");
@@ -165,7 +165,7 @@ async fn chatting(steps: Vec<Value>) -> (Codex, Chat) {
 
 /// A chat whose first message, turn `one`, gets these events.
 async fn answering(events: Value) -> (Codex, Chat) {
-    let mut steps = begins(7, "one");
+    let mut steps = begins(6, "one");
     steps.push(json!({ "print": events }));
     chatting(steps).await
 }
@@ -462,11 +462,12 @@ async fn streams_a_reply() {
         delta("one", "a", "look."),
         whole("a", "I will look."),
         tool("one", SERVER_NAME, "made_up_tool"),
-        // Codex's own, which asks each server that is on. Only Cartridge's is.
-        tool("one", "codex", "list_mcp_resources"),
         delta("another", "x", "not this reply"),
         // Not every model streams its text.
         whole("b", "It has two maps."),
+        // Codex's own, which asks each server that is on. The screen doesn't show it.
+        tool("one", "codex", "list_mcp_resources"),
+        whole("c", "One is a cave."),
         completed("one"),
     ]))
     .await;
@@ -474,8 +475,10 @@ async fn streams_a_reply() {
 
     let reply = send(&mut chat, |text| shown.push(text.to_owned())).await;
 
-    assert_eq!(reply.as_deref(), Ok("I will look.\n\nIt has two maps."));
-    assert_eq!(shown, ["I will ", "look.", "\n\nIt has two maps."]);
+    // The screen already keeps the words before a tool call as a message of their own.
+    assert_eq!(reply.as_deref(), Ok("It has two maps.\n\nOne is a cave."));
+    let expected = ["I will ", "look.", "It has two maps.", "\n\nOne is a cave."];
+    assert_eq!(shown, expected);
 }
 
 #[tokio::test]
@@ -530,14 +533,14 @@ async fn a_reply_is_what_codex_finished_not_what_it_streamed() {
 
 #[tokio::test]
 async fn a_reply_without_words_keeps_the_chat() {
-    let mut steps = begins(7, "one");
+    let mut steps = begins(6, "one");
     let quiet = [
+        whole("a", "I will look."),
         tool("one", SERVER_NAME, "made_up_tool"),
-        whole("a", ""),
         completed("one"),
     ];
     steps.push(json!({ "print": quiet }));
-    steps.extend(begins(8, "two"));
+    steps.extend(begins(7, "two"));
     let answer = json!({ "type": "agentMessage", "id": "b", "text": "next" });
     steps.push(json!({ "print": [item("item/completed", "two", answer), completed("two")] }));
     let (_codex, mut chat) = chatting(steps).await;
@@ -571,10 +574,10 @@ fn interrupted(id: u64, turn: &str) -> Vec<Value> {
 
 #[tokio::test]
 async fn stop_keeps_the_conversation() {
-    let mut steps = begins(7, "one");
+    let mut steps = begins(6, "one");
     steps.push(json!({ "print": [delta("one", "a", "stopped")] }));
-    steps.extend(interrupted(8, "one"));
-    steps.extend(begins(9, "two"));
+    steps.extend(interrupted(7, "one"));
+    steps.extend(begins(8, "two"));
     let next = json!({ "type": "agentMessage", "id": "b", "text": "next" });
     steps.push(json!({ "print": [
         whole("a", "stopped too late"),
@@ -589,9 +592,9 @@ async fn stop_keeps_the_conversation() {
 
 #[tokio::test]
 async fn stop_waits_until_codex_has_named_the_turn() {
-    let mut steps = begins(7, "one");
+    let mut steps = begins(6, "one");
     steps.insert(1, json!({ "sleep_ms": 100 }));
-    steps.extend(interrupted(8, "one"));
+    steps.extend(interrupted(7, "one"));
     let (_codex, mut chat) = chatting(steps).await;
 
     let cancel = CancellationToken::new();
@@ -605,7 +608,7 @@ async fn stop_waits_until_codex_has_named_the_turn() {
 #[tokio::test]
 async fn only_codex_confirming_a_stop_counts_as_one() {
     // It finished first, so a script it started may still be running.
-    let mut steps = begins(7, "one");
+    let mut steps = begins(6, "one");
     steps.push(json!({ "print": [delta("one", "a", "done")] }));
     steps.push(json!({ "expect": "turn/interrupt" }));
     steps.push(json!({ "print": [completed("one")] }));
@@ -620,7 +623,7 @@ async fn only_codex_confirming_a_stop_counts_as_one() {
 #[tokio::test]
 async fn a_name_after_a_dollar_sign_stays_text() {
     let sent = "/look at $\u{200b}made-up, $\u{200b}$\u{200b}two and [$\u{200b}three](/a/file) for $ 5 or 5$";
-    let mut steps = begins(7, "one");
+    let mut steps = begins(6, "one");
     steps[0] = json!({ "expect": json!({ "type": "text", "text": sent }).to_string() });
     steps.push(json!({ "print": [completed("one")] }));
     let (_codex, mut chat) = chatting(steps).await;

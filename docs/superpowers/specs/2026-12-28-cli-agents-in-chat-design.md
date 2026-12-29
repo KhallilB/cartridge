@@ -110,7 +110,7 @@ flowchart LR
 - Chats need `mcp-stdio-shim` beside the app. Nothing builds it with the app today, so the first PR that needs it makes the dev and build commands do so.
 - Saved settings from today must still load. A saved choice names the agent, model and effort, and holds no secret.
 - **Effort:** Cartridge knows `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. Any other level is never offered, saved or sent. Codex's `ultra` is one of those, because it hands work to other agents.
-- **A saved effort the model no longer lists** doesn't stop the chat. Codex then gets no effort, so its own default applies. Claude Code uses the nearest lower level by itself. **(call)**
+- **A saved effort the model no longer lists** doesn't stop the chat. Codex then gets no effort, so its own default applies. Claude Code runs an unsupported `max` or `xhigh` as `high`, and ignores `none` and `minimal`, so its own default applies. **(call)**
 
 ### Limiting an agent
 | Agent | Turned off | Checked before anything is trusted |

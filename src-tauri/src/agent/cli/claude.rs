@@ -191,7 +191,7 @@ pub(super) async fn start_with(options: StartOptions, env: &Env) -> Result<Chat,
     let server = json!({ "type": "stdio", "command": helper, "args": ["--manifest", manifest] });
     let servers = json!({ "mcpServers": { SERVER_NAME: server } });
     let model = options.model.map(|model| format!("--model={model}"));
-    // For a level the model lacks, Claude Code itself uses the nearest lower one.
+    // Claude Code runs an unsupported `max` or `xhigh` as `high`, and ignores `none` and `minimal`.
     let effort = json!(options.effort);
     let effort = effort.as_str().map(|effort| format!("--effort={effort}"));
     let server = iter::once(format!("--mcp-config={servers}"));

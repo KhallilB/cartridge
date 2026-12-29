@@ -30,7 +30,7 @@ New screens should fit this shape before adding another pane or window. The reas
 ## Documentation
 
 - [Architecture Decision Records](docs/adrs/README.md) — Core architectural choices (Tauri + Rust, 3-layer adapters, embedded `libmgba`, MCP).
-- [Contributing & Waveboard Workflow](docs/contributing.md) — How to pick up tickets, run checks, and work in isolated worktrees.
+- [Run Cartridge and contribute](docs/contributing.md) — Set up the desktop app, preview the WebView or pick up a ticket.
 - [Third-Party Licenses](THIRD_PARTY_LICENSES.md) — MPL-2.0 notice for embedded `libmgba` (`third_party/mgba`).
 
 ## Roadmap

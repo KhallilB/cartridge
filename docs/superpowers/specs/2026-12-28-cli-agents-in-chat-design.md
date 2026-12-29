@@ -151,7 +151,7 @@ The owner approved this on 2026-12-29: live numbers only, with nothing saved and
 - For each limit Cartridge keeps how long it runs, its model if it has one, how much is used and when it starts over. It takes nothing else from the answer, such as the account, plan name or credits.
 - A chat billed to an API key or another service has no plan limit. If the program is old, slow, signed out or answers in another way, the numbers are not available and the chat goes on.
 - The numbers travel in the answer to the message, never in an event, because a project's events can be kept on disk. They are never logged.
-- With an API key or local model, the reply says how many tokens the chat holds if the provider sends that by itself. OpenAI's own service sends it only when asked, and Cartridge doesn't ask. **(call)**
+- With an API key or local model, the reply says how many tokens the chat holds if the provider counts them. OpenAI's own service and servers of its kind, such as Ollama, count only when asked, so Cartridge asks. If a server refuses the request because of that, Cartridge sends it once more without asking.
 - **Not tested:** Claude Code's real answers, because it was signed out on the Mac used. They were read from its own description of them.
 
 ### agy comes last

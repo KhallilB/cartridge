@@ -39,9 +39,8 @@ type Looks = Partial<Record<CliKind, { state?: CliState; models?: CliModel[] }>>
 /** Each agent is ready, with no list of models, unless a test says otherwise. */
 function makeAgents(looks: Looks = {}): CliAgentAccess {
   return {
-    list: vi.fn(async (kind?: CliKind): Promise<CliAgent[]> => {
-      const asked = kind ?? "codex";
-      return [{ kind: asked, state: ready(), models: [], ...looks[asked] }];
+    check: vi.fn(async (kind: CliKind): Promise<CliAgent> => {
+      return { kind, state: ready(), models: [], ...looks[kind] };
     }),
     choose: vi.fn(async (cli, chosen) => ({
       ...NOTHING_SAVED,
@@ -219,12 +218,12 @@ describe("AgentPicker", () => {
     const agents = makeAgents(looks);
     show(agents);
     const again = await row("Codex").findByRole("button", { name: "Check Codex again" });
-    vi.mocked(agents.list).mockClear();
+    vi.mocked(agents.check).mockClear();
     looks.codex = {};
 
     fireEvent.click(again);
     expect(await row("Codex").findByText("Ready")).toBeTruthy();
-    expect(vi.mocked(agents.list).mock.calls).toEqual([["codex"]]);
+    expect(vi.mocked(agents.check).mock.calls).toEqual([["codex"]]);
   });
 
   it("shows what the desktop found once a program is chosen", async () => {
@@ -249,9 +248,9 @@ describe("AgentPicker", () => {
 
   it("shows one agent while the other is still being checked", async () => {
     const agents = makeAgents();
-    const ready = vi.mocked(agents.list).getMockImplementation();
-    vi.mocked(agents.list).mockImplementation((kind) =>
-      kind === "codex" ? new Promise(() => {}) : (ready?.(kind) ?? Promise.resolve([])),
+    const ready = vi.mocked(agents.check).getMockImplementation();
+    vi.mocked(agents.check).mockImplementation((kind) =>
+      kind === "codex" ? new Promise(() => {}) : (ready?.(kind) ?? new Promise(() => {})),
     );
     show(agents);
     expect(await row("Claude Code").findByText("Ready")).toBeTruthy();
@@ -290,6 +289,47 @@ describe("AgentPicker", () => {
     expect(await screen.findByRole("button", { name: "Copy address" })).toBeTruthy();
   });
 
+  it("moves the choice with arrow keys only from a radio", async () => {
+    const agents = makeAgents();
+    show(agents, { ...NOTHING_SAVED, configured: true, cli: "claude_code" });
+    const words = await row("Codex").findByText("Ready");
+    await row("Claude Code").findByText("Ready");
+    // The row takes the focus after Check again, and when its words are clicked.
+    const group = screen.getByRole("group", { name: "Codex" });
+    for (const from of [group, words]) {
+      group.focus();
+      fireEvent.keyDown(from, { key: "ArrowDown" });
+    }
+    await new Promise((done) => setTimeout(done, 50));
+    expect(agents.choose).not.toHaveBeenCalled();
+
+    radio("Claude Code").focus();
+    fireEvent.keyDown(radio("Claude Code"), { key: "ArrowDown" });
+    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", null));
+  });
+
+  it("treats an end date it can't read as no date", async () => {
+    show(makeAgents({ codex: { state: ready({ signInEnds: "made up" }) } }));
+    expect(await row("Codex").findByText("Ready")).toBeTruthy();
+    expect(row("Codex").queryByRole("button", { name: "Show me how" })).toBeNull();
+  });
+
+  it("says why a picked program was refused", async () => {
+    const agents = makeAgents({ codex: { state: { status: "not_found" } } });
+    const refused = { code: "INVALID_PARAMS", message: "That isn't Codex." };
+    vi.mocked(agents.pickProgram).mockRejectedValue(refused);
+    show(agents);
+    fireEvent.click(await row("Codex").findByRole("button", { name: "Choose the Codex program…" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("That isn't Codex.");
+  });
+
+  it("doesn't fill the API form from an agent's choice", async () => {
+    show(makeAgents(), { ...NOTHING_SAVED, configured: true, cli: "codex", model: "made-up" });
+    fireEvent.click(screen.getByRole("button", { name: /API key or a local model/ }));
+    const field = await screen.findByLabelText("Model", { exact: true });
+    expect(field.getAttribute("value")).toBe("");
+  });
+
   it("says when a choice wasn't saved", async () => {
     const agents = makeAgents();
     vi.mocked(agents.choose).mockRejectedValue({ code: "INTERNAL", message: "disk is full" });
@@ -300,17 +340,17 @@ describe("AgentPicker", () => {
   });
 
   it("drops an answer to a check that a newer one has replaced", async () => {
-    const slow = held<CliAgent[]>();
+    const slow = held<CliAgent>();
     const first = makeAgents();
-    const list = vi.mocked(first.list).getMockImplementation();
-    vi.mocked(first.list).mockImplementation((kind) =>
-      kind === "codex" ? slow.promise : (list?.(kind) ?? Promise.resolve([])),
+    const check = vi.mocked(first.check).getMockImplementation();
+    vi.mocked(first.check).mockImplementation((kind) =>
+      kind === "codex" ? slow.promise : (check?.(kind) ?? new Promise(() => {})),
     );
     const { askAgain } = show(first);
     askAgain(makeAgents());
     await row("Codex").findByText("Ready");
 
-    slow.give([codex({ status: "signed_out" })]);
+    slow.give(codex({ status: "signed_out" }));
     await new Promise((done) => setTimeout(done, 0));
     expect(codexSays()).toContain("Ready");
   });
@@ -336,8 +376,8 @@ describe("AgentPicker", () => {
     show(agents);
     const again = await row("Codex").findByRole("button", { name: "Check Codex again" });
     const said = output();
-    const answer = held<CliAgent[]>();
-    vi.mocked(agents.list).mockReturnValue(answer.promise);
+    const answer = held<CliAgent>();
+    vi.mocked(agents.check).mockReturnValue(answer.promise);
 
     again.focus();
     fireEvent.click(again);
@@ -345,24 +385,24 @@ describe("AgentPicker", () => {
     expect(again.getAttribute("aria-busy")).toBe("true");
     expect(document.activeElement).toBe(again);
 
-    answer.give([codex(ready())]);
+    answer.give(codex(ready()));
     await waitFor(() => expect(said?.textContent).toContain("Ready"));
     expect(document.activeElement).toBe(screen.getByRole("group", { name: "Codex" }));
   });
 
   it("says when an agent couldn't be checked, and checks it again", async () => {
     const agents = makeAgents();
-    const list = vi.mocked(agents.list).getMockImplementation();
-    vi.mocked(agents.list).mockImplementation((kind) =>
+    const check = vi.mocked(agents.check).getMockImplementation();
+    vi.mocked(agents.check).mockImplementation((kind) =>
       kind === "codex"
         ? Promise.reject({ code: "INTERNAL", message: "no answer in time" })
-        : (list?.(kind) ?? Promise.resolve([])),
+        : (check?.(kind) ?? new Promise(() => {})),
     );
     show(agents);
     expect(await row("Codex").findByText("Couldn't check")).toBeTruthy();
     expect(row("Codex").getByText("no answer in time")).toBeTruthy();
 
-    vi.mocked(agents.list).mockImplementation(list ?? (async () => []));
+    vi.mocked(agents.check).mockImplementation(check ?? (() => new Promise(() => {})));
     fireEvent.click(row("Codex").getByRole("button", { name: "Check Codex again" }));
     expect(await row("Codex").findByText("Ready")).toBeTruthy();
   });
@@ -377,7 +417,10 @@ describe("AgentPicker", () => {
   it("still shows a saved model that is no longer listed", async () => {
     const agents = makeAgents({ codex: { models: [model("made-a", "Made A", true)] } });
     show(agents, { ...NOTHING_SAVED, configured: true, cli: "codex", model: "made-gone" });
-    expect((await row("Codex").findByRole("combobox")).textContent).toContain("made-gone");
+    const menu = await row("Codex").findByRole("combobox");
+    expect(menu.textContent).toContain("made-gone");
+    fireEvent.click(menu);
+    expect(await screen.findByRole("option", { name: "made-gone" })).toBeTruthy();
   });
 
   it("clears the last failure when something else is chosen", async () => {

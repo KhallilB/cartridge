@@ -14,6 +14,7 @@ use crate::runtime::registry::ErrorPayload;
 
 pub const AGENT_CONFIG_FILENAME: &str = "agent-config.json";
 const AGENT_PROGRAMS_FILENAME: &str = "agent-programs.json";
+const DAMAGED_PROGRAMS_FILENAME: &str = "agent-programs.damaged.json";
 const KEYCHAIN_SERVICE: &str = "dev.cartridge.workbench.agent";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -82,7 +83,7 @@ pub enum AgentError {
     NotConfigured,
     /// `agent-config.json` is there but can't be understood.
     DamagedSettings,
-    /// The same for `agent-programs.json`.
+    /// `agent-programs.json` can't be read, nor moved out of the way.
     DamagedPrograms,
     Cancelled,
     Provider(String),
@@ -302,19 +303,26 @@ impl AgentConfigStore {
         write_json_atomic(&self.config_path, agent)
     }
 
-    /// Where the person said this agent's program is.
-    pub fn program(&self, cli: CliKind) -> Result<Option<PathBuf>, AgentError> {
-        Ok(self.programs()?.remove(&cli))
+    /// Where the person said this agent's program is. A list that can't be read says nothing.
+    pub fn program(&self, cli: CliKind) -> Option<PathBuf> {
+        self.programs().ok()?.remove(&cli)
     }
 
+    /// A list that can't be read is set aside, never erased.
     pub fn save_program(&self, cli: CliKind, path: &Path) -> Result<(), AgentError> {
-        let mut programs = self.programs()?;
-        programs.insert(cli, path.to_owned());
         let file = self.config_path.with_file_name(AGENT_PROGRAMS_FILENAME);
+        let mut programs = match self.programs() {
+            Ok(programs) => programs,
+            Err(damaged) => {
+                let aside = file.with_file_name(DAMAGED_PROGRAMS_FILENAME);
+                fs::rename(&file, aside).map_err(|_| damaged)?;
+                BTreeMap::new()
+            }
+        };
+        programs.insert(cli, path.to_owned());
         write_json_atomic(&file, &programs)
     }
 
-    /// Only a missing file is empty, so that the next pick can't erase one it couldn't read.
     fn programs(&self) -> Result<BTreeMap<CliKind, PathBuf>, AgentError> {
         let file = self.config_path.with_file_name(AGENT_PROGRAMS_FILENAME);
         match fs::read(file) {

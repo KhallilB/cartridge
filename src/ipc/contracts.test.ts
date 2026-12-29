@@ -6,7 +6,7 @@ import {
   parseCheckpointListResponse,
   parseCheckpointPinnedEvent,
   parseCheckpointRecord,
-  parseCliAgents,
+  parseCliAgent,
   parseCommandMetaList,
   parseEntitySchemasResponse,
   parseEntitySearchResponse,
@@ -558,7 +558,7 @@ describe("agent programs", () => {
   const agent = (state: unknown, kind = "codex") => ({ kind, state, models: [] });
 
   it("reads each state an agent can be in, and refuses agy or a state it doesn't know", () => {
-    const listed = parseCliAgents([
+    const looked = [
       {
         kind: "claude_code",
         state: { status: "ready", billing: "api_key", sign_in_ends: "2001-02-03T04:05:06Z" },
@@ -569,8 +569,8 @@ describe("agent programs", () => {
       agent({ status: "signed_out" }),
       agent({ status: "not_found" }),
       agent({ status: "helper_missing" }),
-    ]);
-    expect(listed.ok && listed.value.map(({ state }) => state)).toEqual([
+    ].map(parseCliAgent);
+    expect(looked.map((one) => one.ok && one.value.state)).toEqual([
       { status: "ready", billing: "api_key", signInEnds: "2001-02-03T04:05:06Z" },
       { status: "ready", billing: "other", signInEnds: null },
       { status: "unusable", reason: "Too old." },
@@ -578,11 +578,11 @@ describe("agent programs", () => {
       { status: "not_found" },
       { status: "helper_missing" },
     ]);
-    expect(listed.ok && listed.value[0]?.models).toEqual([
+    expect(looked[0]?.ok && looked[0].value.models).toEqual([
       { id: "made-up", name: "Made Up", isDefault: true },
     ]);
     for (const wrong of [agent({ status: "signed_out" }, "agy"), agent({ status: "asleep" })]) {
-      expect(parseCliAgents([wrong]).ok).toBe(false);
+      expect(parseCliAgent(wrong).ok).toBe(false);
     }
   });
 

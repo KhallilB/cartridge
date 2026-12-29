@@ -56,16 +56,17 @@ Pair each lane with its focused standards before writing code:
 
 ## 4. CI & release policy
 
-PR CI stays fast by running Ubuntu-only checks by default and gating the heavier macOS/Windows matrix to native FFI changes and `main`:
+PR CI stays fast by running Ubuntu-only checks by default. Windows also runs on PRs with native FFI changes, and the full macOS/Windows matrix runs on `main`:
 
 | Workflow | Runners | Runs on PR when… | Runs on `main` |
 | --- | --- | --- | --- |
 | `ci-ios.yml` | `macos-latest` | `ios/**`, `third_party/**`, `fixtures/{shared,homebrew,play_test}/**`, `src-tauri/src/emulator/**`, the moment probe, and what builds the emulator | Same paths |
 | `ci-frontend.yml` | `ubuntu-latest` | `src/**`, `fixtures/shared/**`, `scripts/**`, `index.html`, `package*.json`, `tsconfig.json`, `vite.config.ts`, `biome.json` | Yes (+ `npm run build`) |
 | `ci-rust.yml` | `ubuntu-latest` | `Cargo.*`, `rust-toolchain.toml`, `src-tauri/**`, `crates/**`, `profiles/**`, `fixtures/**`, `third_party/**` | Yes |
-| `ci-cross-platform.yml` | `macos-latest`, `windows-latest` | Native/FFI paths only: `third_party/**`, `rust-toolchain.toml`, `src-tauri/build.rs`, `src-tauri/wrapper.h`, `src-tauri/src/emulator/**` | Always (+ `workflow_dispatch`) |
+| `ci-cross-platform.yml` | `windows-latest` before merging; `macos-latest`, `windows-latest` on `main` | Native/FFI paths only: `third_party/**`, `rust-toolchain.toml`, `src-tauri/build.rs`, `src-tauri/wrapper.h`, `src-tauri/src/emulator/**`, the workflow itself. Start it by hand (`workflow_dispatch`) for other PRs that need Windows | Always |
 
 - **Keep PRs lightweight:** Never widen `ci-cross-platform.yml` to run on all PRs; macOS runners queue frequently and Windows MSVC builds take ~3–5 minutes.
+- **Check macOS after merging:** GitHub's macOS runners are sometimes never given out, so this workflow doesn't use them before a merge. Run the macOS checks locally first, then check the `main` run. If its macOS job was cancelled with no steps, GitHub had no runner: rerun it, because nothing was tested.
 - **Cancel stale PR runs:** All workflows set `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` so new pushes cancel superseded PR runs without cancelling `main`.
 - **Releases & bundling:** Full desktop bundles (macOS arm64 `.dmg` and Windows x64 installer, including `THIRD_PARTY_LICENSES.md` and `third_party/mgba/LICENSE`) run on `main` / release tags rather than PRs (tracked in `CRT-015`).
 

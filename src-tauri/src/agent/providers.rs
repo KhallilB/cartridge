@@ -147,8 +147,10 @@ async fn stream<F: FnMut(&str)>(
                 return Ok(resp);
             }
             let said = resp.text().await.unwrap_or_default();
-            // Some servers refuse a field they don't know, and the count isn't worth the reply.
-            let refused = matches!(code.as_u16(), 400 | 422) && said.contains(COUNT_TOKENS);
+            // Some servers refuse a field they don't know, often without naming it.
+            let unclear = cfg.provider == ProviderKind::OpenAiCompatible;
+            let refused =
+                matches!(code.as_u16(), 400 | 422) && (unclear || said.contains(COUNT_TOKENS));
             let fields = body.as_object_mut().filter(|_| refused);
             if fields.and_then(|f| f.remove(COUNT_TOKENS)).is_none() {
                 return Err(status_err(code, &said, secret));

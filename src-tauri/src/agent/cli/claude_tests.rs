@@ -755,17 +755,17 @@ async fn a_long_reply_and_a_full_chat_are_named() {
         (
             json!(400),
             "Prompt is too long · made-up detail",
-            "too full",
+            "chat or message is too long",
         ),
         (
             Value::Null,
             "API Error: The model has reached its context window limit.",
-            "too full",
+            "chat or message is too long",
         ),
         (
             json!(413),
             "Request too large (max 32MB). Made-up detail",
-            "too full",
+            "chat or message is too long",
         ),
     ] {
         let message = refused(status, said).await.to_string();

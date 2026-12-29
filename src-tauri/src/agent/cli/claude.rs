@@ -359,7 +359,7 @@ fn unreadable() -> AgentError {
 fn failure(result: &Value) -> AgentError {
     let said = result["result"].as_str().unwrap_or_default();
     let says = |words: &str| result["is_error"] == true && said.contains(words);
-    let full = "This chat is too full for Claude Code. Your next message starts a new one.";
+    let full = "This chat or message is too long for Claude Code. Your next message starts over.";
     let why = match result["api_error_status"].as_u64() {
         // A limit's own message may offer `/login`, so it is looked at first.
         Some(429) => "Claude Code has reached a usage limit. Try again later.",

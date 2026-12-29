@@ -143,10 +143,13 @@ async fn look(
         AgentState::Ready { .. } => timeout(limit, models).await.ok().and_then(Result::ok),
         _ => None,
     };
+    let mut models = models.unwrap_or_default();
+    // The window refuses the whole list over one blank id or name.
+    models.retain(|model| !model.id.trim().is_empty() && !model.name.trim().is_empty());
     CliAgent {
         kind,
         state,
-        models: models.unwrap_or_default(),
+        models,
     }
 }
 

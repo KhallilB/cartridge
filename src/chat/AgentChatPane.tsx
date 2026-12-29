@@ -616,8 +616,11 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   // Said before anything is sent, as a send would only come back.
   const used = agentStatus?.cli;
   const signedOut = used && heard[used]?.state.status === "signed_out" && used;
+  // A sign-in asked of an agent you have left is not yours to do now.
+  const failure = error?.signIn && error.signIn !== used ? null : error;
   const notice =
-    error ?? (signedOut ? { title: "Sign in again.", text: <SignInFix kind={signedOut} /> } : null);
+    failure ??
+    (signedOut ? { title: "Sign in again.", text: <SignInFix kind={signedOut} /> } : null);
   // Hidden once anything is typed, so a starter never replaces the user's words.
   const isHidden = streaming || draft.text !== "";
   const isEmpty = rows.length === 0;

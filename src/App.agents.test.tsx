@@ -565,6 +565,26 @@ describe("in the chat", () => {
     expect(notices()).toHaveLength(0);
   });
 
+  it("asks for no sign-in to an agent you switched away from", async () => {
+    const app = agentApp({ saved: claudeSaved });
+    await button("Change agent or model: Claude Code");
+    failsWith(app, "AGENT_SIGNED_OUT", SIGNED_OUT_ERROR);
+    await say("Who is the hardest enemy?");
+    await screen.findByText("Sign in again.");
+    app.cliAgents.check.mockImplementation(async (kind) => ({
+      kind,
+      state: kind === "codex" ? READY : SIGNED_OUT,
+      models: [],
+    }));
+    const dialog = within(await openSettings());
+    fireEvent.click(await dialog.findByRole("radio", { name: "Codex" }));
+    await settle();
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await button("Change agent or model: Codex");
+    expect(notices()).toHaveLength(0);
+    expect(box().value).toBe("Who is the hardest enemy?");
+  });
+
   it("returns the message and offers the fix when the sign-in has ended", async () => {
     const app = agentApp({ saved: codexSaved });
     await button("Change agent or model: Codex · made-up-model");

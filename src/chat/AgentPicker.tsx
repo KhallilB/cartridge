@@ -1,10 +1,11 @@
 import { Button, CopyableText, Disclosure, Link, RadioGroup, Select, Status } from "@kb.ui/react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useState } from "react";
-import type { CliAgentAccess } from "../ipc/client";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
+import type { AgentAccess, CliAgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, CliAgent, CliKind, CliModel } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
+import { AgentOnboarding } from "./AgentOnboarding";
 import "./chat.css";
 
 const CHOICES = [
@@ -32,13 +33,19 @@ const OWN_DEFAULT = "cartridge:default";
 
 export interface AgentPickerProps {
   readonly agents: CliAgentAccess;
+  readonly agent: AgentAccess;
   readonly status: AgentStatus | null;
   readonly onStatus: (status: AgentStatus) => void;
+  /** While the API form saves or tests. */
+  readonly onBusyChange?: (busy: boolean) => void;
+  /** "Use Cartridge from your terminal", under the chat choice. */
+  readonly terminal?: ReactNode;
+  readonly byHand?: ReactNode;
 }
 
-/** The chat's agent: Claude Code or Codex, each with its state and models. */
+/** The one screen of Agent settings: the chat's agent first, the other ways folded below. */
 export function AgentPicker(props: AgentPickerProps) {
-  const { agents, status, onStatus } = props;
+  const { agents, agent, status, onStatus, onBusyChange, terminal, byHand } = props;
   const [looks, setLooks] = useState<Partial<Record<CliKind, Look>>>({});
   const [error, setError] = useState<string | null>(null);
 
@@ -83,6 +90,7 @@ export function AgentPicker(props: AgentPickerProps) {
   const helperMissing = Object.values(looks).some(
     (look) => look && "state" in look && look.state.status === "helper_missing",
   );
+  const apiInUse = Boolean(status?.provider);
 
   return (
     <div className="crt-cli-picker">
@@ -117,6 +125,26 @@ export function AgentPicker(props: AgentPickerProps) {
         <SlimAlert tone="danger" title="That wasn't saved.">
           {error}
         </SlimAlert>
+      )}
+      {terminal}
+      <Disclosure>
+        <Disclosure.Trigger>
+          Use an API key or a local model{apiInUse && " · In use"}
+        </Disclosure.Trigger>
+        <Disclosure.Panel>
+          <AgentOnboarding
+            agent={agent}
+            initialStatus={apiInUse ? status : null}
+            onConfigured={onStatus}
+            onBusyChange={onBusyChange}
+          />
+        </Disclosure.Panel>
+      </Disclosure>
+      {byHand && (
+        <Disclosure>
+          <Disclosure.Trigger>Set up by hand</Disclosure.Trigger>
+          <Disclosure.Panel>{byHand}</Disclosure.Panel>
+        </Disclosure>
       )}
     </div>
   );

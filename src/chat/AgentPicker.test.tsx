@@ -2,7 +2,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CliAgentAccess } from "../ipc/client";
+import type { AgentAccess, CliAgentAccess } from "../ipc/client";
 import type { AgentStatus, CliAgent, CliKind, CliModel, CliState } from "../ipc/types";
 import { AgentPicker } from "./AgentPicker";
 
@@ -21,6 +21,14 @@ const NOTHING_SAVED: AgentStatus = {
   has_key: false,
   cli: null,
 };
+const API_SAVED: AgentStatus = {
+  ...NOTHING_SAVED,
+  configured: true,
+  provider: "open_ai_compatible",
+  model: "made-up-local",
+  base_url: "http://127.0.0.1:1/v1",
+};
+
 const ready = (more: Partial<CliState & { status: "ready" }> = {}): CliState => ({
   status: "ready",
   billing: "sign_in",
@@ -50,7 +58,8 @@ function makeAgents(looks: Looks = {}): CliAgentAccess {
 
 function show(agents: CliAgentAccess, status: AgentStatus = NOTHING_SAVED) {
   const onStatus = vi.fn();
-  render(<AgentPicker agents={agents} status={status} onStatus={onStatus} />);
+  const agent = { findLocalModels: vi.fn(async () => []) } as unknown as AgentAccess;
+  render(<AgentPicker agents={agents} agent={agent} status={status} onStatus={onStatus} />);
   return { onStatus };
 }
 
@@ -159,6 +168,20 @@ describe("AgentPicker", () => {
     expect((await row("Codex").findByRole("combobox")).textContent).toContain("Made B");
     expect(checked("Codex")).toBe(true);
     expect(checked("Claude Code")).toBe(false);
+  });
+
+  it("keeps an existing API setup selected", async () => {
+    const agents = makeAgents();
+    show(agents, API_SAVED);
+    await row("Codex").findByText("Ready");
+
+    expect(checked("Claude Code") || checked("Codex")).toBe(false);
+    expect(agents.choose).not.toHaveBeenCalled();
+    const fold = screen.getByRole("button", { name: /API key or a local model.*In use/ });
+    fireEvent.click(fold);
+    expect((await screen.findByLabelText("Model", { exact: true })).getAttribute("value")).toBe(
+      "made-up-local",
+    );
   });
 
   it("checks only the one agent again", async () => {

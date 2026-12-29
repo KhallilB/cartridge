@@ -260,6 +260,11 @@ impl Chat {
                     if !only_cartridge(&message) {
                         return Err(NOT_LIMITED);
                     }
+                    // A server that failed, or was too slow, leaves the chat without its tools.
+                    if message["mcp_servers"][0]["status"] != "connected" {
+                        let unreached = "Claude Code could not reach Cartridge.";
+                        return Err(AgentError::Stopped(unreached.into()));
+                    }
                     self.limited = true;
                 }
                 // Nothing counts until a report has confirmed the limits.

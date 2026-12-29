@@ -607,3 +607,31 @@ fn a_date_is_read_as_seconds_since_1970() {
         assert_eq!(epoch_seconds(date), seconds, "{date}");
     }
 }
+
+#[tokio::test]
+async fn a_chat_that_cannot_reach_cartridge_ends() {
+    let server = |status: &str| json!([{ "name": "cartridge_chat", "status": status }]);
+    for servers in [server("failed"), server("pending"), json!([])] {
+        let lifeline = Lifeline::new().await;
+        let script = Script::new();
+        let report = init(json!([]), servers.clone());
+        let mut chat = chat(
+            &script,
+            json!([
+                { "connect": lifeline.address },
+                heard("first"),
+                { "print": [report, delta("made up"), wrote("made up"), done()] },
+                { "sleep_ms": LONG_MS },
+            ]),
+        )
+        .await;
+        let program = lifeline.connected().await;
+
+        let (reply, shown) = send(&mut chat, "first").await;
+
+        let unreached = AgentError::Stopped("Claude Code could not reach Cartridge.".into());
+        assert_eq!(reply, Err(unreached), "{servers}");
+        assert_eq!(shown, Vec::<String>::new(), "{servers}");
+        assert_ends(program).await;
+    }
+}

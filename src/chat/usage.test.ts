@@ -106,6 +106,9 @@ describe("two reports of one limit, in whichever order they land", () => {
     ["drops a reset time that has passed", [85, now / 1000 - 60], [3, null], [3, null]],
   ])("%s", (_, known, told, kept) => {
     expect(afterReply(plan(known), [limit(told)], now)).toEqual(plan(kept));
-    expect(afterRead(plan(known), plan(told), now)).toEqual(plan(kept));
+    // A read that a reply came during.
+    expect(afterRead(plan(known), plan(told), now, true)).toEqual(plan(kept));
+    // With none, nothing of the old report is left.
+    expect(afterRead(plan(known), plan(told), now, false)).toEqual(plan(told));
   });
 });

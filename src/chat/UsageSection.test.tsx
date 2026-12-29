@@ -513,6 +513,48 @@ describe("two reports that cross", () => {
     await open();
     expect(bars()).toEqual([["5-hour limit", "85% used · Resets at 3:40 PM"]]);
   });
+
+  it("takes a read as it is when the reply during it named no limit", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage, send: replies({ limits: [], tokens: null }) });
+    await readAs(reads, limits(used(FIVE_HOUR, 95)));
+    await open();
+    await close();
+    await say();
+    await reads.answer(limits(used(FIVE_HOUR, 10)));
+    await open();
+    expect(bars()).toEqual([["5-hour limit", "10% used · Resets at 3:40 PM"]]);
+  });
+});
+
+// Another account, or a changed plan, since the last read.
+it.each<[string, PlanLimit, PlanLimit, string]>([
+  [
+    "less used, and no reset time yet",
+    used(FIVE_HOUR, 100),
+    { ...FIVE_HOUR, usedPercent: 0, resetsAt: null },
+    "0% used",
+  ],
+  [
+    "a reset that comes sooner",
+    used(WEEKLY, 95),
+    { ...WEEKLY, usedPercent: 10, resetsAt: at("2001-02-07T00:00:00Z") },
+    "10% used · Resets Wednesday",
+  ],
+  [
+    "less used before the same reset",
+    used(WEEKLY, 95),
+    used(WEEKLY, 19),
+    "19% used · Resets Friday",
+  ],
+])("shows a later read as it is: %s", async (_, first, later, said) => {
+  const reads = held();
+  show({ planUsage: reads.planUsage });
+  await readAs(reads, limits(first));
+  await readAs(reads, limits(later));
+  await open();
+  expect(bars().map(([, value]) => value)).toEqual([said]);
+  expect(notice()).toBeUndefined();
 });
 
 it("keeps the reset time that a reply leaves out", async () => {

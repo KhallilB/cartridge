@@ -29,8 +29,13 @@ function counterpart(limit: PlanLimit, its: readonly PlanLimit[], others: readon
   return its.filter(isSame(limit)).length === 1 && found.length === 1 ? found[0] : undefined;
 }
 
-/** A limit keeps its row, so that nothing jumps. A new one goes last. */
-export function afterRead(plan: Plan | undefined, found: PlanUsage, now: number): Plan {
+/** A limit keeps its row. Old numbers count only if a reply came during the read. */
+export function afterRead(
+  plan: Plan | undefined,
+  found: PlanUsage,
+  now: number,
+  isCrossed: boolean,
+): Plan {
   const before = plan?.limits ?? [];
   if (found.status !== "limits") {
     return { status: found.status, limits: found.status === "no_plan_limit" ? [] : before };
@@ -40,7 +45,8 @@ export function afterRead(plan: Plan | undefined, found: PlanUsage, now: number)
     return at < 0 ? before.length : at;
   };
   const limits = found.limits.map((next) => {
-    const old = counterpart(next, found.limits, before);
+    // Otherwise the account or its plan may have changed since.
+    const old = isCrossed ? counterpart(next, found.limits, before) : undefined;
     return old ? newest(old, next, now) : next;
   });
   return { status: found.status, limits: limits.sort((a, b) => row(a) - row(b)) };

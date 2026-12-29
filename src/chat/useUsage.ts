@@ -14,6 +14,8 @@ export function useUsage(
 ) {
   const [plans, setPlans] = useState<Partial<Record<CliKind, Plan>>>({});
   const reads = useRef<Partial<Record<CliKind, number>>>({});
+  /** How many replies have named limits. */
+  const replies = useRef<Partial<Record<CliKind, number>>>({});
   /** Reset times that no further read is owed. */
   const asked = useRef(new Set<string>());
   const settle = useCallback((kind: CliKind, limits: readonly PlanLimit[]) => {
@@ -26,13 +28,18 @@ export function useUsage(
     async (kind: CliKind, afterReset = false) => {
       const turn = (reads.current[kind] ?? 0) + 1;
       reads.current[kind] = turn;
+      const heardBefore = replies.current[kind];
       const found = await agents?.planUsage?.(kind).catch(() => NOT_AVAILABLE);
       // A newer read ends this one in the host, so only the newest answer counts.
       if (reads.current[kind] !== turn) return;
       const usage = found ?? NOT_AVAILABLE;
       // Asking again for one that came back already past would never end.
       if (afterReset && usage.status === "limits") settle(kind, usage.limits);
-      setPlans((prev) => ({ ...prev, [kind]: afterRead(prev[kind], usage, Date.now()) }));
+      const isCrossed = replies.current[kind] !== heardBefore;
+      setPlans((prev) => ({
+        ...prev,
+        [kind]: afterRead(prev[kind], usage, Date.now(), isCrossed),
+      }));
     },
     [agents, settle],
   );
@@ -81,6 +88,7 @@ export function useUsage(
   const heard = useCallback((kind: CliKind | null, told: ChatUsage) => {
     if (told.tokens) setTokens(told.tokens);
     if (!kind) return;
+    if (told.limits.length > 0) replies.current[kind] = (replies.current[kind] ?? 0) + 1;
     setPlans((prev) => ({ ...prev, [kind]: afterReply(prev[kind], told.limits, Date.now()) }));
   }, []);
   return { plan, tokens, read, heard };

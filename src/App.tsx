@@ -309,6 +309,7 @@ export function App({
       .finally(() => active && setIsLooking(false));
     return () => {
       active = false;
+      setIsLooking(false);
     };
   }, [agent, cliAgents, isReady]);
 

@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 
 use crate::agent::cli::CliKind;
 use crate::agent::config::{
-    AgentConfigStore, AgentConfigureInput, AgentError, ProviderKind, SecretStore,
+    AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, ProviderKind, SecretStore,
     AGENT_CONFIG_FILENAME,
 };
 use crate::agent::config_tests::MemorySecretStore;
@@ -638,13 +638,23 @@ fn local_model() -> AgentConfigureInput {
 #[tokio::test]
 async fn first_use_never_overwrites_a_setup_saved_at_the_same_time() {
     let (dir, host, ..) = setup_host("first-use-race").await;
-    for _ in 0..200 {
-        let _ = std::fs::remove_file(dir.join(AGENT_CONFIG_FILENAME));
-        std::thread::scope(|scope| {
-            scope.spawn(|| host.configure(local_model()).expect("configured"));
-            scope.spawn(|| host.choose_first_cli(CliKind::Codex).expect("first"));
-        });
-        assert_eq!(host.status().expect("status").cli, None);
+    type ByHand = fn(&AgentHost) -> Result<AgentStatus, AgentError>;
+    let by_hand: [(ByHand, Option<CliKind>); 2] = [
+        (|host| host.configure(local_model()), None),
+        (
+            |host| host.choose_cli(CliKind::ClaudeCode, None),
+            Some(CliKind::ClaudeCode),
+        ),
+    ];
+    for (save, kept) in by_hand {
+        for _ in 0..200 {
+            let _ = std::fs::remove_file(dir.join(AGENT_CONFIG_FILENAME));
+            std::thread::scope(|scope| {
+                scope.spawn(|| save(&host).expect("saved"));
+                scope.spawn(|| host.choose_first_cli(CliKind::Codex).expect("first"));
+            });
+            assert_eq!(host.status().expect("status").cli, kept);
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

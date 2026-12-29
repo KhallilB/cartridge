@@ -155,6 +155,10 @@ private struct Places {
   var heights: ClosedRange<Double>?
 
   init(upright size: CGSize, safeArea: Insets, scale: Double, lift: Double) {
+    // Dynamic Island safe areas (59–62 pt) include ~10 pt of status-bar padding below the pill.
+    let isDynamicIsland = safeArea.leading == 0 && safeArea.trailing == 0
+      && safeArea.top >= 59 && safeArea.top <= 68
+    let gameTop = isDynamicIsland ? safeArea.top - 10 : safeArea.top
     /// For a layout this wide. `squeeze` goes from 0 to 1 on a short screen: first the dock gives way, and with it the
     /// top row. `room` is what is left for the D-pad.
     func rows(_ width: CGFloat, _ squeeze: CGFloat) -> (
@@ -163,7 +167,7 @@ private struct Places {
       let unit = width / 393
       let dockScale = unit * (0.65 - 0.25 * squeeze)
       let row = unit * (1 - squeeze / 4)
-      let top = safeArea.top + width / 1.5 + 199.25 * dockScale
+      let top = gameTop + width / 1.5 + 199.25 * dockScale
       let thumbs = top + 70.2 * row + max(44, 52 * row) / 2
       return (dockScale, top, row, thumbs, size.height - safeArea.bottom - 2 * unit - max(44, 44 * unit) - thumbs)
     }
@@ -184,7 +188,7 @@ private struct Places {
     level = 56 * unit
     let left = safeArea.leading + (across - width) / 2
     let (middle, right) = (left + width / 2, left + width)
-    game = CGRect(x: left, y: safeArea.top, width: width, height: width / 1.5)
+    game = CGRect(x: left, y: gameTop, width: width, height: width / 1.5)
     let edge = 14 * unit
     let lowTouch = CGSize(width: 60 * unit, height: max(44, 44 * unit))
     let lowTop = thumbs + room

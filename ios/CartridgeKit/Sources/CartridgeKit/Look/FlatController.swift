@@ -14,6 +14,10 @@ public enum FlatController {
     context.setFillColor(stone)
     context.fill(CGRect(origin: .zero, size: stage.size))
     let (layout, scene) = (stage.layout, stage.layout.scene)
+    if !stage.isAttached && !layout.isSideways {
+      context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+      context.fill(CGRect(x: layout.gameFrame.minX, y: 0, width: layout.gameFrame.width, height: layout.gameFrame.maxY))
+    }
     if stage.isAttached {
       guard stage.isDockShown else { return }
       drawDock(stage, layout.attachedDockFrame, seat: seat, context)

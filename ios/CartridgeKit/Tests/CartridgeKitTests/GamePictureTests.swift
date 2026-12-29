@@ -45,20 +45,47 @@ private let device = MTLCreateSystemDefaultDevice()
     return bytes
   }
 
-  /// How many rows don't hold the game's pixel under the middle of each of theirs.
+  /// How many rows don't match sharp-bilinear sampling of `Self.picture`.
   /// A graphics chip may round a colour by one step.
   private func wrongRows(width: Int, height: Int) throws -> Int {
     let bytes = try drawn(width: width, height: height)
-    let rows = (0..<160).map { y in
-      (0..<width).flatMap { x in
-        let from = (y * 240 + (2 * x + 1) * 240 / (2 * width)) * 4
-        return Self.picture[from..<from + 4]
+    let (scaleX, scaleY) = (Double(width) / 240.0, Double(height) / 160.0)
+    let xMap: [(i0: Int, i1: Int, b: Double)] = (0..<width).map { x in
+      let px = (Double(x) + 0.5) / scaleX - 0.5
+      let ix = Int(floor(px))
+      let bx = min(max((px - Double(ix) - 0.5) * max(scaleX, 1) + 0.5, 0), 1)
+      return (min(max(ix, 0), 239), min(max(ix + 1, 0), 239), bx)
+    }
+    let yMap: [(i0: Int, i1: Int, b: Double)] = (0..<height).map { y in
+      let py = (Double(y) + 0.5) / scaleY - 0.5
+      let iy = Int(floor(py))
+      let by = min(max((py - Double(iy) - 0.5) * max(scaleY, 1) + 0.5, 0), 1)
+      return (min(max(iy, 0), 159), min(max(iy + 1, 0), 159), by)
+    }
+    let pic = Self.picture
+    var wrong = 0
+    for y in 0..<height {
+      let ym = yMap[y]
+      let r0 = ym.i0 * 240, r1 = ym.i1 * 240, by = ym.b, invBy = 1 - by
+      let rowOffset = y * width * 4
+      var bad = false
+      for x in 0..<width {
+        let xm = xMap[x]
+        let bx = xm.b, invBx = 1 - bx
+        let p00 = (r0 + xm.i0) * 4, p10 = (r0 + xm.i1) * 4
+        let p01 = (r1 + xm.i0) * 4, p11 = (r1 + xm.i1) * 4
+        let dst = rowOffset + x * 4
+        for c in 0..<3 {
+          let top = Double(pic[p00 + c]) * invBx + Double(pic[p10 + c]) * bx
+          let bot = Double(pic[p01 + c]) * invBx + Double(pic[p11 + c]) * bx
+          let expected = Int((top * invBy + bot * by).rounded())
+          if abs(Int(bytes[dst + c]) - expected) > 2 { bad = true; break }
+        }
+        if bad { break }
       }
+      if bad { wrong += 1 }
     }
-    return (0..<height).count { y in
-      let (row, expected) = (bytes[y * width * 4..<(y + 1) * width * 4], rows[(2 * y + 1) * 160 / (2 * height)])
-      return row != expected[...] && zip(row, expected).contains { abs(Int($0) - Int($1)) > 1 }
-    }
+    return wrong
   }
 
   @Test(arguments: Screen.every, [2, 3] as [CGFloat])
@@ -76,11 +103,22 @@ private let device = MTLCreateSystemDefaultDevice()
     }
   }
 
-  /// Points across, and pixels across when drawn at 3 pixels a point.
-  @Test(arguments: [(402, 1200), (410, 1200), (393, 1179), (440, 1320), (240, 720)] as [(CGFloat, CGFloat)])
-  func everyPixelIsAsWideAsTheNextWhenThatCostsLittle(points: CGFloat, pixels: CGFloat) {
-    let frame = CGRect(x: 0, y: 62, width: points, height: points / 1.5)
+  /// Points across, and full 3:2 pixels across when drawn at 3 pixels a point.
+  @Test(arguments: [(402, 1206), (410, 1230), (393, 1179), (440, 1320), (240, 720)] as [(CGFloat, CGFloat)])
+  func fillsFullThreeByTwoWidthInPixels(points: CGFloat, pixels: CGFloat) {
+    let frame = CGRect(x: 0, y: 52, width: points, height: points / 1.5)
     #expect(GameRenderer.pixels(in: frame, scale: 3).width == pixels)
+  }
+
+  /// Hand-worked 1.5x sharp-bilinear check: interior pixels stay pure, straddling pixels blend 50/50.
+  @Test func sharpBilinearKeepsInteriorsExactAndBlendsOnlyStraddlingEdges() throws {
+    let bytes = try drawn(width: 360, height: 240)
+    // Row 0 (pure texel row 0): texel 0 has blue 40, texel 1 has blue 220.
+    // x=0 is pure texel 0 (40), x=1 straddles 0|1 (130), x=2 is pure texel 1 (220).
+    let b0 = Int(bytes[0 * 4 + 2]), b1 = Int(bytes[1 * 4 + 2]), b2 = Int(bytes[2 * 4 + 2])
+    #expect(abs(b0 - 40) <= 1, "x=0 should be pure texel 0, got \(b0)")
+    #expect(abs(b1 - 130) <= 2, "x=1 should be 50/50 blend (130), got \(b1)")
+    #expect(abs(b2 - 220) <= 1, "x=2 should be pure texel 1, got \(b2)")
   }
 
   /// The screen may still show one picture while the next is on its way.

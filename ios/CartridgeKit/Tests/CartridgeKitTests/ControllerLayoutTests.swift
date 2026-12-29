@@ -68,9 +68,9 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
 @Suite struct InputLayoutTests {
   @Test func theApprovedScreenLooksAsApproved() {
     let layout = Screen.approved.layout()
-    #expect(isClose(layout.gameFrame, CGRect(x: 0, y: 59, width: 393, height: 262)))
-    #expect(isClose(layout.cartridge, CGRect(x: 132.8, y: 328.8, width: 127.4, height: 80.6)))
-    #expect(isClose(layout.roundKey, around(196.5, 520.7, 52, 52)))
+    #expect(isClose(layout.gameFrame, CGRect(x: 0, y: 49, width: 393, height: 262)))
+    #expect(isClose(layout.cartridge, CGRect(x: 132.8, y: 318.8, width: 127.4, height: 80.6)))
+    #expect(isClose(layout.roundKey, around(196.5, 510.7, 52, 52)))
     #expect(isClose(layout.attachedGameFrame, CGRect(x: 0, y: 307.5, width: 393, height: 262)))
     #expect(isClose(layout.attachedRoundKey, around(292.5, 640.3, 52, 52)))
     #expect(abs(layout.attachedDockFrame.minY + 148 * 0.6 - 660.7) < 0.6)
@@ -80,13 +80,23 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
       (.b, around(268, 673.6, 64, 58.9), around(268, 673.6, 74, 74)),
       (.select, around(165.5, 794, 46, 29), around(165.5, 794, 60, 44)),
       (.start, around(227.5, 794, 46, 29), around(227.5, 794, 60, 44)),
-      (.r, around(319, 489.2, 104, 34), around(319, 489.2, 120, 52)),
-      (.l, around(74, 489.2, 104, 34), around(74, 489.2, 120, 52)),
+      (.r, around(319, 479.2, 104, 34), around(319, 479.2, 120, 52)),
+      (.l, around(74, 479.2, 104, 34), around(74, 479.2, 120, 52)),
     ]
     for (area, (key, drawn, touch)) in zip(layout.keys, expected) {
       #expect(area.key == key)
       #expect(isClose(area.drawn, drawn) && isClose(area.touch, touch), "\(area)")
     }
+  }
+
+  @Test func uprightDynamicIslandTightensTopClearanceAndPreservesNonIslandScreens() {
+    #expect(Screen.approved.layout().gameFrame.minY == 49)
+    #expect(Screen.upright[4].layout().gameFrame.minY == 52)
+    #expect(Screen.upright[5].layout().gameFrame.minY == 52)
+    // Notch, non-notch, and Duo screens keep their full top safe-area inset.
+    #expect(Screen.upright[2].layout().gameFrame.minY == 50)
+    #expect(Screen.upright[1].layout().gameFrame.minY == 20)
+    #expect(Screen.tight[6].layout().gameFrame.minY == 82)
   }
 
   /// `cartridge` is how wide it is drawn. The thumbs' keys are where they were when it was larger.
@@ -245,7 +255,8 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
       for game in [layout.gameFrame, layout.attachedGameFrame] {
         #expect(abs(game.width / game.height - 1.5) < 0.001)
         #expect(game.minX >= screen.safeArea.leading && game.maxX <= screen.size.width - screen.safeArea.trailing)
-        #expect(game.minY >= screen.safeArea.top)
+        let top = game == layout.gameFrame ? uprightTopClearance(for: screen, isSideways: layout.isSideways) : screen.safeArea.top
+        #expect(game.minY >= top)
         // Standard sideways iPhones let only the Home bar's thin line cross the picture.
         let bottom = safeBounds(for: screen, isSideways: layout.isSideways).bottom
         #expect(game.maxY <= screen.size.height - bottom)
@@ -357,6 +368,12 @@ private func safeBounds(for screen: Screen, isSideways: Bool) -> Insets {
   let s = screen.safeArea
   let isIsland = isSideways && s.top == 0 && s.bottom <= 21 && s.leading == s.trailing && s.leading <= 68
   return isIsland ? Insets() : s
+}
+
+private func uprightTopClearance(for screen: Screen, isSideways: Bool) -> CGFloat {
+  let s = screen.safeArea
+  let isDynamicIsland = !isSideways && s.leading == 0 && s.trailing == 0 && s.top >= 59 && s.top <= 68
+  return isDynamicIsland ? s.top - 10 : s.top
 }
 
 private func isApart(_ a: CGRect, _ b: CGRect) -> Bool {

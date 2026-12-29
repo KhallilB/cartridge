@@ -125,20 +125,18 @@ const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)))
 
 /** Checks that answer when the test says so. */
 function heldChecks(app: ReturnType<typeof agentApp>) {
-  const held: (() => void)[] = [];
-  app.cliAgents.check.mockImplementation(async (kind) => {
-    await new Promise<void>((resolve) => held.push(resolve));
-    return { kind, state: READY, models: [] };
-  });
-  return {
-    held,
-    answer: async () => {
-      await act(async () => {
-        for (const give of held) give();
-      });
-      await settle();
-    },
+  const held = new Map<CliKind, (state: CliState) => void>();
+  app.cliAgents.check.mockImplementation(
+    (kind) =>
+      new Promise((resolve) => held.set(kind, (state) => resolve({ kind, state, models: [] }))),
+  );
+  const answer = async (states: States = { claude_code: READY, codex: READY }) => {
+    await act(async () => {
+      for (const [kind, state] of Object.entries(states)) held.get(kind as CliKind)?.(state);
+    });
+    await settle();
   };
+  return { held, answer };
 }
 
 describe("first use", () => {
@@ -195,7 +193,7 @@ describe("first use", () => {
   it("keeps what you set up while the agents were being checked", async () => {
     const app = agentApp();
     const checks = heldChecks(app);
-    await waitFor(() => expect(checks.held).toHaveLength(2));
+    await waitFor(() => expect(checks.held.size).toBe(2));
     app.agent.status.mockResolvedValue(codexSaved);
     await checks.answer();
     expect(app.cliAgents.choose).not.toHaveBeenCalled();
@@ -205,10 +203,59 @@ describe("first use", () => {
   it("chooses nothing when the settings can no longer be read", async () => {
     const app = agentApp();
     const checks = heldChecks(app);
-    await waitFor(() => expect(checks.held).toHaveLength(2));
+    await waitFor(() => expect(checks.held.size).toBe(2));
     app.agent.status.mockRejectedValue({ code: "AGENT_SETTINGS", message: "made up" });
     await checks.answer();
     expect(app.cliAgents.choose).not.toHaveBeenCalled();
+  });
+
+  const setUp = () => screen.queryByRole("button", { name: /set up/i });
+  const send = () => screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+
+  it("holds Send and offers no setup while the agents are checked", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    expect(await screen.findByText("Checking your agents…")).toBeTruthy();
+    expect(setUp()).toBeNull();
+    fireEvent.change(box(), { target: { value: "Who is the hardest enemy?" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await settle();
+    expect(send().disabled).toBe(true);
+    expect(app.agent.sendMessage).not.toHaveBeenCalled();
+
+    await checks.answer();
+    expect(screen.queryByText("Checking your agents…")).toBeNull();
+    expect(box().value).toBe("Who is the hardest enemy?");
+    expect(send().disabled).toBe(false);
+  });
+
+  it("shows the setup only once every check has ended without a pick", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await screen.findByText("Checking your agents…");
+    await checks.answer({ claude_code: SIGNED_OUT });
+    expect(setUp()).toBeNull();
+    await checks.answer({ codex: SIGNED_OUT });
+    expect(screen.getByRole("button", { name: "Set up an agent" })).toBeTruthy();
+    expect(screen.queryByText("Checking your agents…")).toBeNull();
+  });
+
+  it("waits for Claude Code, and not for an agent after it", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await waitFor(() => expect(checks.held.size).toBe(2));
+    await checks.answer({ codex: READY });
+    expect(app.cliAgents.choose).not.toHaveBeenCalled();
+    await checks.answer({ claude_code: READY });
+    expect(await button("Agent settings: Claude Code")).toBeTruthy();
+    cleanup();
+
+    const other = agentApp();
+    const later = heldChecks(other);
+    await waitFor(() => expect(later.held.size).toBe(2));
+    await later.answer({ claude_code: READY });
+    expect(await button("Agent settings: Claude Code")).toBeTruthy();
+    expect(screen.queryByText("Checking your agents…")).toBeNull();
   });
 
   it("shares a check that is still out with Agent settings", async () => {

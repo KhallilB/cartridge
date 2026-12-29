@@ -102,7 +102,7 @@ describe("AgentPicker", () => {
   it.each<[string, CliState, string]>([
     ["a sign-in", ready(), "Ready"],
     ["an API key", ready({ billing: "api_key" }), "Ready · uses an API key"],
-    ["another service", ready({ billing: "other" }), "Ready"],
+    ["another service", ready({ billing: "other" }), "Ready · uses another service"],
   ])("offers the models of an agent that is ready with %s", async (_, state, words) => {
     show(makeAgents({ codex: { state } }));
     expect(await row("Codex").findByText(words)).toBeTruthy();

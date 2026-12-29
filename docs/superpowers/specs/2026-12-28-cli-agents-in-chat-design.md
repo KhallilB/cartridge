@@ -70,6 +70,7 @@ The last line became its own part of this screen (CRT-142): "Use Cartridge from 
 |---|---|---|
 | Ready | Ready | Model list |
 | Ready, billed to an API key | Ready · uses an API key | Model list |
+| Ready, through another service | Ready · uses another service | Model list |
 | Sign-in ends within 7 days **(call)** | Ready · sign-in ends Jan 27 | Show me how |
 | Signed out or expired | Sign in again | The command to copy, and Check again |
 | Not found | Not found on this computer | Choose the program…, and the install address to copy |

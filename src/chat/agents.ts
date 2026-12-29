@@ -5,6 +5,13 @@ export const CLI_NAMES = { claude_code: "Claude Code", codex: "Codex" } as const
 
 const FIRST_USE_ORDER: readonly CliKind[] = ["claude_code", "codex"];
 
+/** What a reply bills, when the agent's own sign-in doesn't cover it. */
+export const BILLED = {
+  sign_in: null,
+  api_key: "uses an API key",
+  other: "uses another service",
+} as const;
+
 /** The agent and model in use, in a few words. Null when neither is known. */
 export function agentLabel(status: AgentStatus | null): string | null {
   const name = status?.cli && CLI_NAMES[status.cli];

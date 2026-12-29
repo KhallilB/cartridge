@@ -12,6 +12,7 @@ use crate::agent::cli::{choosable, CliAgent, CliKind, Effort};
 use crate::agent::config::{AgentConfigureInput, AgentStatus};
 use crate::agent::host::{AgentHost, AgentSendInput, AgentTurnReply};
 use crate::agent::local::{find_models, local_client, LocalModel, LOCAL_SERVERS};
+use crate::agent::usage::PlanUsage;
 use crate::mcp::connection::current_connection;
 use crate::mcp::McpServerHandle;
 use crate::runtime::events::EventBus;
@@ -119,6 +120,17 @@ pub async fn agent_cli_check(
     let helper = current_connection(&server).shim_path.unwrap_or_default();
     let looked = agent.check_cli(kind, Path::new(&helper)).await;
     looked.map_err(|e| e.to_payload())
+}
+
+/// Read when asked and kept nowhere.
+#[tauri::command]
+pub async fn agent_plan_usage(
+    kind: CliKind,
+    agent: State<'_, Arc<AgentHost>>,
+    server: State<'_, McpServerHandle>,
+) -> Result<PlanUsage, ErrorPayload> {
+    let helper = current_connection(&server).shim_path.unwrap_or_default();
+    Ok(agent.plan_usage(kind, Path::new(&helper)).await)
 }
 
 #[tauri::command]

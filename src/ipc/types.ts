@@ -429,6 +429,31 @@ export interface CliAgent {
   readonly models: readonly CliModel[];
 }
 
+/** One limit of a plan, which starts over when its time is up. */
+export interface PlanLimit {
+  /** How long it runs. Null when the agent doesn't say. */
+  readonly minutes: number | null;
+  /** Set when only this model counts towards it. */
+  readonly model: string | null;
+  /** Can go over 100. */
+  readonly usedPercent: number;
+  /** Seconds since 1970. Null when the agent doesn't say. */
+  readonly resetsAt: number | null;
+}
+
+/** `no_plan_limit` is an API key or another service. */
+export type PlanUsage =
+  | { readonly status: "limits"; readonly limits: readonly PlanLimit[] }
+  | { readonly status: "no_plan_limit" | "not_available" };
+
+/** The newest numbers a chat has seen. Never saved. */
+export interface ChatUsage {
+  /** Only the limits the agent named in this chat, so any other one read before still holds. */
+  readonly limits: readonly PlanLimit[];
+  /** How full the chat is. A null window means that its size isn't known. */
+  readonly tokens: { readonly used: number; readonly window: number | null } | null;
+}
+
 export interface AgentStatus {
   readonly configured: boolean;
   readonly provider: ProviderKind | null;
@@ -463,4 +488,6 @@ export interface AgentTurnReply {
   readonly turn_id: string;
   readonly content: string;
   readonly tool_calls: number;
+  /** Absent when it can't be read, which never loses the reply. */
+  readonly usage?: ChatUsage;
 }

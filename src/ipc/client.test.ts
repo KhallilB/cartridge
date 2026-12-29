@@ -65,6 +65,21 @@ describe("createTauriStudioClient", () => {
     ]);
   });
 
+  it("reads an agent's plan, and calls whatever goes wrong not available", async () => {
+    const invoke = vi.fn(
+      async (_command: string, _args: unknown): Promise<unknown> => ({ status: "no_plan_limit" }),
+    );
+    const client = createTauriStudioClient({ invoke, listen: async () => () => {} } as never);
+    const notAvailable = { status: "not_available" };
+
+    expect(await client.cliAgents?.planUsage?.("codex")).toEqual({ status: "no_plan_limit" });
+    expect(invoke.mock.calls).toEqual([["agent_plan_usage", { kind: "codex" }]]);
+    invoke.mockResolvedValueOnce({ status: "made_up" });
+    expect(await client.cliAgents?.planUsage?.("codex")).toEqual(notAvailable);
+    invoke.mockRejectedValueOnce({ code: "INTERNAL", message: "made up" });
+    expect(await client.cliAgents?.planUsage?.("codex")).toEqual(notAvailable);
+  });
+
   it("asks for pictures by the desktop's own names, and refuses a reply that isn't bytes", async () => {
     const reply = new ArrayBuffer(4);
     const invoke = vi.fn(async (_command: string, _args: unknown): Promise<unknown> => reply);

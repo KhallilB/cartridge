@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::{redact_secrets, AgentConfig, AgentError, ProviderKind, SecretString};
 use crate::agent::guidance::GUIDANCE;
+use crate::agent::usage::AnthropicTokens;
 use crate::runtime::registry::CommandMeta;
 
 #[derive(Debug, Clone)]
@@ -33,6 +34,9 @@ pub enum ChatMessage {
         is_error: bool,
     },
 }
+
+/// The text, the tools it asks for, and how many tokens the chat holds if the provider says.
+type Turn = (String, Vec<ToolCall>, Option<u64>);
 
 impl ChatMessage {
     /// Roughly how many bytes this message adds to a request.
@@ -93,7 +97,7 @@ pub async fn stream_turn<F: FnMut(&str)>(
     tools: &[CommandMeta],
     cancel: &CancellationToken,
     on_delta: F,
-) -> Result<(String, Vec<ToolCall>), AgentError> {
+) -> Result<Turn, AgentError> {
     let request = build_request(cfg.effective_base_url()?, cfg, messages, tools);
     stream(client, cfg, secret, request, cancel, on_delta).await
 }
@@ -108,7 +112,7 @@ pub async fn stream_words_only<F: FnMut(&str)>(
     tools: &[CommandMeta],
     cancel: &CancellationToken,
     on_delta: F,
-) -> Result<(String, Vec<ToolCall>), AgentError> {
+) -> Result<Turn, AgentError> {
     let mut request = build_request(cfg.effective_base_url()?, cfg, messages, tools);
     let (field, off) = match cfg.provider {
         ProviderKind::Anthropic => ("tool_choice", json!({"type": "none"})),
@@ -129,7 +133,7 @@ async fn stream<F: FnMut(&str)>(
     (url, body): (String, Value),
     cancel: &CancellationToken,
     mut on_delta: F,
-) -> Result<(String, Vec<ToolCall>), AgentError> {
+) -> Result<Turn, AgentError> {
     let req = auth(client.post(&url), cfg.provider, secret).json(&body);
     let open = async {
         let resp = req.send().await;
@@ -350,10 +354,12 @@ struct StreamAcc {
     pending: BTreeMap<usize, (String, String, String)>,
     calls: Vec<ToolCall>,
     stopped_early: Option<String>,
+    anthropic: AnthropicTokens,
+    tokens: Option<u64>,
 }
 
 impl StreamAcc {
-    fn finish(mut self) -> Result<(String, Vec<ToolCall>), AgentError> {
+    fn finish(mut self) -> Result<Turn, AgentError> {
         // Checked first: tool arguments cut off mid-way would otherwise read as malformed.
         if let Some(reason) = self.stopped_early {
             return Err(AgentError::Provider(format!(
@@ -382,7 +388,7 @@ impl StreamAcc {
                 });
             }
         }
-        Ok((self.text, self.calls))
+        Ok((self.text, self.calls, self.tokens))
     }
 }
 
@@ -424,6 +430,14 @@ fn handle_sse_line<F: FnMut(&str)>(
     if let Some(reason) = stop {
         acc.stopped_early = Some(reason.to_owned());
     }
+    let tokens = match p {
+        ProviderKind::Anthropic => acc.anthropic.count(&v),
+        ProviderKind::Gemini => v["usageMetadata"]["totalTokenCount"].as_u64(),
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => {
+            v["usage"]["total_tokens"].as_u64()
+        }
+    };
+    acc.tokens = tokens.or(acc.tokens);
     let mut emit = |t: &str| {
         acc.text.push_str(t);
         on_delta(t);

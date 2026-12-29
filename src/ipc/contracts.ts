@@ -6,6 +6,7 @@ import type {
   BitFlagSpec,
   CapabilityDescriptor,
   CapabilityKind,
+  ChatUsage,
   CheckpointKind,
   CheckpointListResponse,
   CheckpointPinnedEvent,
@@ -40,6 +41,8 @@ import type {
   NumberKind,
   OutsideAgent,
   ParseResult,
+  PlanLimit,
+  PlanUsage,
   ProjectListItem,
   ProjectSnapshot,
   ProjectSummary,
@@ -1097,6 +1100,39 @@ export function parsePickedAgent(raw: unknown): ParseResult<CliAgent | null> {
   return raw === null ? ok(null) : parseCliAgent(raw);
 }
 
+const isNullableCount = (v: unknown): v is number | null => v === null || isNonNegInt(v);
+
+function parsePlanLimit(raw: unknown): ParseResult<PlanLimit> {
+  if (!isRecord(raw)) return fail("invalid plan limit");
+  const { minutes, model, used_percent: usedPercent, resets_at: resetsAt } = raw;
+  return isNullableCount(minutes) &&
+    (model === null || isNonEmpty(model)) &&
+    isNonNegInt(usedPercent) &&
+    isNullableCount(resetsAt)
+    ? ok({ minutes, model, usedPercent, resetsAt })
+    : fail("invalid plan limit");
+}
+
+export function parsePlanUsage(raw: unknown): ParseResult<PlanUsage> {
+  if (!isRecord(raw)) return fail("invalid plan usage");
+  const { status } = raw;
+  if (status === "no_plan_limit" || status === "not_available") return ok({ status });
+  if (status !== "limits") return fail("invalid plan usage");
+  const limits = parseArray(raw.limits, "plan limits", parsePlanLimit);
+  return limits.ok ? ok({ status, limits: limits.value }) : limits;
+}
+
+function parseChatUsage(raw: unknown): ParseResult<ChatUsage> {
+  if (!isRecord(raw)) return fail("invalid chat usage");
+  const limits = parseArray(raw.limits, "plan limits", parsePlanLimit);
+  if (!limits.ok) return limits;
+  const { tokens } = raw;
+  if (tokens === null) return ok({ limits: limits.value, tokens });
+  return isRecord(tokens) && isNonNegInt(tokens.used) && isNullableCount(tokens.window)
+    ? ok({ limits: limits.value, tokens: { used: tokens.used, window: tokens.window } })
+    : fail("invalid chat tokens");
+}
+
 export function parseAgentTestResult(raw: unknown): ParseResult<AgentTestResult> {
   if (
     !isRecord(raw) ||
@@ -1126,5 +1162,7 @@ export function parseAgentTurnReply(raw: unknown): ParseResult<AgentTurnReply> {
   ) {
     return fail("invalid AgentTurnReply");
   }
-  return ok({ turn_id: raw.turn_id, content: raw.content, tool_calls: raw.tool_calls });
+  const reply = { turn_id: raw.turn_id, content: raw.content, tool_calls: raw.tool_calls };
+  const usage = parseChatUsage(raw.usage);
+  return ok(usage.ok ? { ...reply, usage: usage.value } : reply);
 }

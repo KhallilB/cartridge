@@ -13,12 +13,17 @@ use tokio_util::sync::CancellationToken;
 use super::process::{self, AgentProcess, Launch};
 use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
+use crate::agent::usage::{AnthropicTokens, ChatTokens, ChatUsage, PlanLimit, PlanUsage};
 
 /// How long a command, or the program's introduction, may take.
 const LIMIT: Duration = Duration::from_secs(30);
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::ClaudeCode);
 const INTRODUCE: &str = "initialize";
 const STOP: &str = "stop";
+const USAGE: &str = "usage";
+/// Claude Code names its two main limits by how long they run.
+const SESSION: (&str, u64) = ("five_hour", 5 * 60);
+const WEEK: (&str, u64) = ("seven_day", 7 * 24 * 60);
 
 /// Chats and the checks before them all start with these, so they see one setup.
 const OPTIONS: [&str; 13] = [
@@ -50,6 +55,7 @@ pub struct Chat {
     limited: bool,
     /// The tools that report named.
     tools: Vec<Value>,
+    pub(super) usage: ChatUsage,
 }
 
 pub async fn check(program: &Path) -> AgentState {
@@ -58,6 +64,70 @@ pub async fn check(program: &Path) -> AgentState {
 
 pub async fn models(program: &Path) -> Result<Vec<AgentModel>, AgentError> {
     models_with(program, &[]).await
+}
+
+pub async fn plan_usage(program: &Path) -> Result<PlanUsage, AgentError> {
+    plan_usage_with(program, &[]).await
+}
+
+pub(super) async fn plan_usage_with(program: &Path, env: &Env) -> Result<PlanUsage, AgentError> {
+    let mut agent = AgentProcess::start(launch(program, env, chat_args([]))).await?;
+    let usage = read_limits(&mut agent).await;
+    agent.end().await;
+    usage
+}
+
+#[derive(Deserialize)]
+struct PlanLimits {
+    five_hour: Option<Window>,
+    seven_day: Option<Window>,
+    model_scoped: Option<Vec<ModelWindow>>,
+}
+
+#[derive(Deserialize)]
+struct Window {
+    utilization: Option<f64>,
+    resets_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ModelWindow {
+    display_name: String,
+    #[serde(flatten)]
+    window: Window,
+}
+
+impl Window {
+    fn limit(self, minutes: u64) -> Option<PlanLimit> {
+        let resets_at = self.resets_at.as_deref().and_then(reset_seconds);
+        PlanLimit::new(Some(minutes), self.utilization?, resets_at)
+    }
+}
+
+async fn read_limits(agent: &mut AgentProcess) -> Result<PlanUsage, AgentError> {
+    let introduction = ask(agent, INTRODUCE, &control(INTRODUCE, "initialize")).await?;
+    match billing(&introduction["account"]) {
+        Ok(Billing::SignIn) => {}
+        Ok(_) => return Ok(PlanUsage::NoPlanLimit),
+        Err(_) => return Ok(PlanUsage::NotAvailable),
+    }
+    let mut request = control(USAGE, "get_usage");
+    // Without this, Claude Code reads the person's chats of the last seven days.
+    request["request"]["skip_behaviors"] = json!(true);
+    let limits = ask(agent, USAGE, &request).await?["rate_limits"].take();
+    let limits: PlanLimits = serde_json::from_value(limits).map_err(|_| unreadable())?;
+    let main = [(limits.five_hour, SESSION.1), (limits.seven_day, WEEK.1)];
+    let main = main
+        .into_iter()
+        .filter_map(|(window, minutes)| window?.limit(minutes));
+    let scoped = limits.model_scoped.into_iter().flatten();
+    let scoped = scoped.filter(|scoped| !scoped.display_name.trim().is_empty());
+    let scoped = scoped.filter_map(|scoped| {
+        let model = Some(scoped.display_name);
+        let limit = scoped.window.limit(WEEK.1)?;
+        Some(PlanLimit { model, ..limit })
+    });
+    Ok(PlanUsage::of(main.chain(scoped).collect()))
 }
 
 pub async fn start(options: StartOptions) -> Result<Chat, AgentError> {
@@ -122,6 +192,14 @@ pub(super) fn epoch_seconds(utc: &str) -> Option<u64> {
     Some(days.checked_sub(719_469)? * 86_400 + time)
 }
 
+/// The service writes `+00:00` for `Z`, and any number of digits after the seconds.
+pub(super) fn reset_seconds(utc: &str) -> Option<u64> {
+    let (time, rest) = utc.split_at_checked("9999-99-99T99:99:99".len())?;
+    let zone = rest.trim_start_matches(|char: char| char == '.' || char.is_ascii_digit());
+    let is_utc = matches!(zone, "Z" | "+00:00");
+    is_utc.then(|| epoch_seconds(&format!("{time}Z")))?
+}
+
 /// How a chat would be billed, from the `account` in the program's introduction.
 fn billing(account: &Value) -> Result<Billing, AgentState> {
     let field = |name: &str| account[name].as_str();
@@ -171,17 +249,23 @@ pub(super) async fn models_with(program: &Path, env: &Env) -> Result<Vec<AgentMo
 /// What the program says about itself when started for a chat, before any message.
 async fn introduce(program: &Path, env: &Env) -> Result<Value, AgentError> {
     let mut agent = AgentProcess::start(launch(program, env, chat_args([]))).await?;
-    agent.send(&control(INTRODUCE, "initialize"))?;
+    let answer = ask(&mut agent, INTRODUCE, &control(INTRODUCE, "initialize")).await;
+    agent.end().await;
+    answer
+}
+
+/// The answer to one request. `Null` if the program refuses it.
+async fn ask(agent: &mut AgentProcess, id: &str, request: &Value) -> Result<Value, AgentError> {
+    agent.send(request)?;
     let answered = async {
         loop {
-            let mut message = read(&mut agent).await?;
-            if answers(&message, INTRODUCE) {
+            let mut message = read(agent).await?;
+            if answers(&message, id) {
                 return Ok(message["response"]["response"].take());
             }
         }
     };
     let answer = timeout(LIMIT, answered).await;
-    agent.end().await;
     answer.unwrap_or_else(|_| Err(unreadable()))
 }
 
@@ -206,6 +290,7 @@ pub(super) async fn start_with(options: StartOptions, env: &Env) -> Result<Chat,
         program: Some(program),
         limited: false,
         tools: Vec::new(),
+        usage: ChatUsage::default(),
     })
 }
 
@@ -270,6 +355,7 @@ impl Chat {
         let (mut reply, mut shown, mut used_tool) = (Vec::new(), false, false);
         // What has reached the screen of the part now being written.
         let mut streamed = String::new();
+        let mut tokens = AnthropicTokens::default();
         // A stopped reply has ended once both of these have arrived.
         let (mut stopping, mut stop_answered, mut ended) = (false, false, false);
         loop {
@@ -313,7 +399,12 @@ impl Chat {
                         shown = true;
                     }
                     streamed.push_str(event["delta"]["text"].as_str().unwrap_or_default());
+                    if let Some(used) = tokens.count(event) {
+                        let window = self.usage.tokens.as_ref().and_then(|old| old.window);
+                        self.usage.tokens = Some(ChatTokens { used, window });
+                    }
                 }
+                Some("rate_limit_event") => note_limits(&mut self.usage, &message),
                 Some("assistant") => {
                     let content = message["message"]["content"].as_array();
                     for block in content.into_iter().flatten() {
@@ -368,6 +459,9 @@ impl Chat {
                     if !self.limited {
                         return Err(NOT_LIMITED);
                     }
+                    if let Some(tokens) = &mut self.usage.tokens {
+                        tokens.window = only_window(&message).or(tokens.window);
+                    }
                     let reply = reply.join("\n\n");
                     // As in an API chat, a turn that used a tool may end without words.
                     if reply.trim().is_empty() && !used_tool {
@@ -383,6 +477,29 @@ impl Chat {
             }
         }
     }
+}
+
+/// Here a share is part of 1, not of 100 as in `get_usage`.
+fn note_limits(usage: &mut ChatUsage, message: &Value) {
+    let info = &message["rate_limit_info"];
+    for (name, minutes) in [SESSION, WEEK] {
+        let window = &info["unifiedWindows"][name];
+        // Without the full list, the event still tells of the limit it is about.
+        let is_about = window.is_null() && info["rateLimitType"] == name;
+        let window = if is_about { info } else { window };
+        let used = window["utilization"].as_f64().map(|used| used * 100.0);
+        let limit = |used| PlanLimit::new(Some(minutes), used, window["resetsAt"].as_u64());
+        if let Some(limit) = used.and_then(limit) {
+            usage.note(limit);
+        }
+    }
+}
+
+/// How much the model can hold. `None` if several models worked, as it isn't clear which one.
+fn only_window(result: &Value) -> Option<u64> {
+    let models = result["modelUsage"].as_object()?;
+    let model = models.values().next().filter(|_| models.len() == 1)?;
+    model["contextWindow"].as_u64()
 }
 
 fn control(id: &str, subtype: &str) -> Value {

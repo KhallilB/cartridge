@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::process::{run, AgentProcess, Launch};
 use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
+use crate::agent::usage::{ChatTokens, ChatUsage, PlanLimit, PlanUsage};
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::Codex);
 const COMMAND_LIMIT: Duration = Duration::from_secs(20);
@@ -57,11 +58,15 @@ async fn billing(codex: Command<'_>) -> Result<Billing, AgentError> {
     if !status.success && answer["requiresOpenaiAuth"] != false {
         return Err(AgentError::SignedOut);
     }
+    billed(&answer)
+}
+
+fn billed(answer: &Value) -> Result<Billing, AgentError> {
     match answer["account"]["type"].as_str() {
         Some("chatgpt") => Ok(Billing::SignIn),
         Some("apiKey") => Ok(Billing::ApiKey),
         Some(other) => Ok(Billing::Other(other.into())),
-        None if needs_no_sign_in(&answer) => Ok(Billing::Other("no sign-in".into())),
+        None if needs_no_sign_in(answer) => Ok(Billing::Other("no sign-in".into())),
         None => Err(AgentError::SignedOut),
     }
 }
@@ -114,6 +119,31 @@ fn efforts(model: &Value) -> Vec<Effort> {
     levels
         .filter_map(|level| Effort::known(&level["reasoningEffort"]))
         .collect()
+}
+
+pub async fn plan_usage(program: &Path) -> Result<PlanUsage, AgentError> {
+    plan_usage_with(&installed(program)).await
+}
+
+pub(super) async fn plan_usage_with(codex: Command<'_>) -> Result<PlanUsage, AgentError> {
+    let mut server = Server::start(codex, None).await?;
+    if billed(&server.ask("account/read", json!({})).await?)? != Billing::SignIn {
+        return Ok(PlanUsage::NoPlanLimit);
+    }
+    // Leaves out the details of what the person may have bought on top.
+    let request = json!({ "excludeResetCreditDetails": true });
+    let answer = server.ask("account/rateLimits/read", request).await?;
+    Ok(PlanUsage::of(limits_in(&answer["rateLimits"])))
+}
+
+fn limits_in(limits: &Value) -> Vec<PlanLimit> {
+    let windows = [&limits["primary"], &limits["secondary"]];
+    let limits = windows.into_iter().filter_map(|window| {
+        let minutes = window["windowDurationMins"].as_u64();
+        let used = window["usedPercent"].as_f64()?;
+        PlanLimit::new(minutes, used, window["resetsAt"].as_u64())
+    });
+    limits.collect()
 }
 
 pub async fn start(options: StartOptions) -> Result<Chat, AgentError> {
@@ -175,6 +205,7 @@ pub(super) async fn start_with(
         server,
         thread,
         effort,
+        usage: ChatUsage::default(),
     })
 }
 
@@ -335,6 +366,7 @@ pub struct Chat {
     server: Server,
     thread: Value,
     effort: Option<Effort>,
+    pub(super) usage: ChatUsage,
 }
 
 impl Chat {
@@ -390,6 +422,23 @@ impl Chat {
                 }
                 "item/completed" if in_turn && item["type"] == "agentMessage" => {
                     reply.finish(&item["id"], &item["text"], &mut on_text);
+                }
+                "account/rateLimits/updated" => {
+                    let limits = &params["rateLimits"];
+                    // Others belong to a single model, and would read as the whole plan's.
+                    if limits["limitId"].is_null() || limits["limitId"] == "codex" {
+                        for limit in limits_in(limits) {
+                            self.usage.note(limit);
+                        }
+                    }
+                }
+                "thread/tokenUsage/updated" if params["threadId"] == self.thread => {
+                    let usage = &params["tokenUsage"];
+                    // `total` adds up every request, so only the last one says how full it is.
+                    if let Some(used) = usage["last"]["totalTokens"].as_u64() {
+                        let window = usage["modelContextWindow"].as_u64();
+                        self.usage.tokens = Some(ChatTokens { used, window });
+                    }
                 }
                 "turn/completed" if turn.is_string() && params["turn"]["id"] == turn => {
                     return match (params["turn"]["status"].as_str(), stopping) {

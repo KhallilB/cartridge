@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::test::{mock_builder, mock_context, noop_assets};
 use tokio::sync::{broadcast, Semaphore};
@@ -22,6 +23,7 @@ use super::{CliKind, StartOptions};
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
 use crate::agent::host::{AgentHost, AgentSendInput, AgentTurnReply};
+use crate::agent::usage::{ChatTokens, ChatUsage, PlanLimit};
 use crate::mcp::{start_mcp_server, McpConfig, McpServerHandle};
 use crate::persistence::store::ProjectStore;
 use crate::runtime::events::{EventBus, StudioEvent, StudioEventKind};
@@ -32,7 +34,7 @@ use crate::runtime::writer::ProjectWriter;
 const REFUSES: &str = "refuses.json";
 
 /// A made-up agent. Its model is the path of the script it plays.
-pub struct Scripted(AgentProcess);
+pub struct Scripted(AgentProcess, pub(super) ChatUsage);
 
 pub async fn start(options: StartOptions) -> Result<Scripted, AgentError> {
     let script = PathBuf::from(options.model.expect("a script"));
@@ -47,7 +49,7 @@ pub async fn start(options: StartOptions) -> Result<Scripted, AgentError> {
         assert_eq!(agent.next_line().await?, "unlimited");
         return Err(AgentError::NotLimited(CliKind::Scripted));
     }
-    Ok(Scripted(agent))
+    Ok(Scripted(agent, ChatUsage::default()))
 }
 
 impl Scripted {
@@ -75,6 +77,10 @@ impl Scripted {
                 "unlimited" => return Err(AgentError::NotLimited(CliKind::Scripted)),
                 line => {
                     let line: Value = serde_json::from_str(line).expect("a line of JSON");
+                    if let Some(usage) = line.get("usage") {
+                        self.1 = ChatUsage::deserialize(usage).expect("usage");
+                        continue;
+                    }
                     let text = line["text"].as_str().expect("text");
                     on_text(text);
                     reply.push_str(text);
@@ -311,6 +317,62 @@ async fn one_program_answers_each_message_with_the_chats_own_key() {
         (1, key),
         "the same chat and key"
     );
+}
+
+/// Every file under the folder whose text holds one of these.
+pub(super) fn files_with(folder: &std::path::Path, marks: &[&str]) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).expect("folder");
+    let entries = entries.map(|entry| entry.expect("entry").path());
+    entries
+        .flat_map(|path| match path.is_dir() {
+            true => files_with(&path, marks),
+            false => {
+                let text = std::fs::read(&path).unwrap_or_default();
+                let text = String::from_utf8_lossy(&text);
+                let found = marks.iter().any(|mark| text.contains(mark));
+                found.then_some(path).into_iter().collect()
+            }
+        })
+        .collect()
+}
+
+/// The project's events are kept on disk, so these numbers may travel with the reply only.
+#[tokio::test]
+async fn a_reply_brings_the_newest_usage_which_no_event_or_file_holds() {
+    let usage = ChatUsage {
+        limits: vec![PlanLimit {
+            minutes: Some(300),
+            model: None,
+            used_percent: 41,
+            resets_at: Some(7_100_200_300),
+        }],
+        tokens: Some(ChatTokens {
+            used: 7_400_500_600,
+            window: Some(7_700_800_900),
+        }),
+    };
+    let mut app = App::new(json!([
+        { "expect": "first" }, text("One"), { "print": [{ "usage": usage }, "done"] },
+        { "expect": "second" }, text("Two"), { "print": ["done"] },
+    ]))
+    .await;
+
+    // The second reply names no numbers, so the first ones are still the newest.
+    for prompt in ["first", "second"] {
+        let reply = within(app.send(prompt)).await.expect("join");
+        assert_eq!(reply.expect("reply").usage, usage, "{prompt}");
+    }
+
+    let marks = ["7100200300", "7400500600", "7700800900"];
+    let seen = app.seen_so_far();
+    let told = |e: &&StudioEvent| {
+        marks
+            .iter()
+            .any(|mark| e.payload.to_string().contains(mark))
+    };
+    assert!(!seen.is_empty());
+    assert_eq!(seen.iter().find(told), None);
+    assert_eq!(files_with(app.folder.path(), &marks), Vec::<PathBuf>::new());
 }
 
 #[tokio::test]

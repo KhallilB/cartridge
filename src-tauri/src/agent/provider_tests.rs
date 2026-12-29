@@ -117,7 +117,7 @@ async fn anthropic_openai_gemini_stream_text_tool_calls_and_redact_errors() {
     assert!(!err.to_string().contains("sk-ant-bad"));
 
     let mut deltas = Vec::new();
-    let (text, calls) = stream_turn(
+    let (text, calls, _) = stream_turn(
         &client,
         &ant_cfg,
         Some(&ant_key),
@@ -140,7 +140,7 @@ async fn anthropic_openai_gemini_stream_text_tool_calls_and_redact_errors() {
         model: "local".into(),
         base_url: Some(base.clone()),
     };
-    let (oai_text, _) = stream_turn(
+    let (oai_text, ..) = stream_turn(
         &client,
         &oai_cfg,
         None,
@@ -159,7 +159,7 @@ async fn anthropic_openai_gemini_stream_text_tool_calls_and_redact_errors() {
         model: "gemini-2.5-pro".into(),
         base_url: Some(base),
     };
-    let (gem_text, gem_calls) = stream_turn(
+    let (gem_text, gem_calls, _) = stream_turn(
         &client,
         &gem_cfg,
         Some(&SecretString::new("good-gem-key")),
@@ -262,7 +262,7 @@ async fn preserves_gemini_thought_signature_rejects_inline_sse_errors_and_malfor
         model: "gemini-2.5-pro".into(),
         base_url: Some(base.clone()),
     };
-    let (_, calls) = stream_turn(
+    let (_, calls, _) = stream_turn(
         &client,
         &gem_cfg,
         Some(&SecretString::new("gem-key")),
@@ -292,7 +292,7 @@ async fn preserves_gemini_thought_signature_rejects_inline_sse_errors_and_malfor
             is_error: false,
         },
     ];
-    let (reply, _) = stream_turn(
+    let (reply, ..) = stream_turn(
         &client,
         &gem_cfg,
         Some(&SecretString::new("gem-key")),
@@ -374,7 +374,7 @@ async fn turn(
     let client = http_client()?;
     stream_turn(&client, cfg, Some(&key), &user, tools, cancel, |_| {})
         .await
-        .map(|(text, _)| text)
+        .map(|(text, ..)| text)
 }
 
 #[tokio::test]

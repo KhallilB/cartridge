@@ -1,0 +1,222 @@
+// @vitest-environment jsdom
+import { open } from "@tauri-apps/plugin-dialog";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CliAgentAccess } from "../ipc/client";
+import type { AgentStatus, CliAgent, CliKind, CliModel, CliState } from "../ipc/types";
+import { AgentPicker } from "./AgentPicker";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+const NOTHING_SAVED: AgentStatus = {
+  configured: false,
+  provider: null,
+  model: null,
+  base_url: null,
+  has_key: false,
+  cli: null,
+};
+const ready = (more: Partial<CliState & { status: "ready" }> = {}): CliState => ({
+  status: "ready",
+  billing: "sign_in",
+  signInEnds: null,
+  ...more,
+});
+const model = (id: string, name: string, isDefault = false): CliModel => ({ id, name, isDefault });
+
+type Looks = Partial<Record<CliKind, { state?: CliState; models?: CliModel[] }>>;
+
+/** Each agent is ready, with no list of models, unless a test says otherwise. */
+function makeAgents(looks: Looks = {}): CliAgentAccess {
+  return {
+    list: vi.fn(async (kind?: CliKind): Promise<CliAgent[]> => {
+      const asked = kind ?? "codex";
+      return [{ kind: asked, state: ready(), models: [], ...looks[asked] }];
+    }),
+    choose: vi.fn(async (cli, chosen) => ({
+      ...NOTHING_SAVED,
+      configured: true,
+      cli,
+      model: chosen,
+    })),
+    setProgram: vi.fn(async () => {}),
+  };
+}
+
+function show(agents: CliAgentAccess, status: AgentStatus = NOTHING_SAVED) {
+  const onStatus = vi.fn();
+  render(<AgentPicker agents={agents} status={status} onStatus={onStatus} />);
+  return { onStatus };
+}
+
+const row = (name: "Claude Code" | "Codex") => within(screen.getByRole("group", { name }));
+const radio = (name: string) => screen.getByRole("radio", { name });
+const checked = (name: string) => radio(name).getAttribute("aria-checked") === "true";
+
+async function pickModel(name: "Claude Code" | "Codex", option: string) {
+  fireEvent.click(await row(name).findByRole("combobox", { name: `${name} model` }));
+  const found = await screen.findByRole("option", { name: option });
+  fireEvent.pointerDown(found, { pointerType: "mouse" });
+  fireEvent.click(found, { detail: 1 });
+}
+
+describe("AgentPicker", () => {
+  it.each<[string, CliState, string]>([
+    ["a sign-in", ready(), "Ready"],
+    ["an API key", ready({ billing: "api_key" }), "Ready · uses an API key"],
+    ["another service", ready({ billing: "other" }), "Ready"],
+  ])("offers the models of an agent that is ready with %s", async (_, state, words) => {
+    show(makeAgents({ codex: { state } }));
+    expect(await row("Codex").findByText(words)).toBeTruthy();
+    expect(row("Codex").getByRole("combobox", { name: "Codex model" })).toBeTruthy();
+    expect(screen.queryByText(/sign.in/i)).toBeNull();
+  });
+
+  it.each<[CliKind, "Claude Code" | "Codex", string]>([
+    ["claude_code", "Claude Code", "claude auth login"],
+    ["codex", "Codex", "codex login"],
+  ])("gives the sign-in command for a signed out %s", async (kind, name, command) => {
+    show(makeAgents({ [kind]: { state: { status: "signed_out" } } }));
+    expect(await row(name).findByText("Sign in again")).toBeTruthy();
+    expect(row(name).getByText(command)).toBeTruthy();
+    expect(row(name).getByRole("button", { name: `Check ${name} again` })).toBeTruthy();
+    expect((radio(name) as HTMLElement).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("links to the install page of an agent that isn't found", async () => {
+    show(makeAgents({ codex: { state: { status: "not_found" } } }));
+    expect(await row("Codex").findByText("Not found on this computer")).toBeTruthy();
+    const link = row("Codex").getByRole("link", { name: "How to install Codex" });
+    expect(link.getAttribute("href")).toBe("https://developers.openai.com/codex/cli");
+  });
+
+  it("says why an agent can't be used", async () => {
+    const reason = "Cartridge can't limit this version of Codex to its own tools.";
+    show(makeAgents({ codex: { state: { status: "unusable", reason } } }));
+    expect(await row("Codex").findByText("Can't be used here yet")).toBeTruthy();
+    expect(row("Codex").getByText(reason)).toBeTruthy();
+    expect(row("Codex").queryByRole("combobox")).toBeNull();
+  });
+
+  it("says how to build the helper only when it is missing", async () => {
+    show(makeAgents({ codex: { state: { status: "helper_missing" } } }));
+    expect(await row("Codex").findByText("Cartridge's helper is missing")).toBeTruthy();
+    expect(screen.getByText("cargo build -p mcp-stdio-shim")).toBeTruthy();
+    cleanup();
+    show(makeAgents());
+    await row("Codex").findByText("Ready");
+    expect(screen.queryByText("cargo build -p mcp-stdio-shim")).toBeNull();
+  });
+
+  it.each([
+    ["2027-01-27T12:00:00Z", "Ready · sign-in ends Jan 27", true],
+    ["2027-01-27T12:00:01Z", "Ready", false],
+  ])("warns from seven days before a sign-in ends (%s)", async (signInEnds, words, offered) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-20T12:00:00Z"));
+    show(makeAgents({ claude_code: { state: ready({ signInEnds }) } }));
+    expect(await row("Claude Code").findByText(words)).toBeTruthy();
+    const how = row("Claude Code").queryByRole("button", { name: "Show me how" });
+    expect(how !== null).toBe(offered);
+    if (how) {
+      fireEvent.click(how);
+      expect(await row("Claude Code").findByText("claude auth login")).toBeTruthy();
+    }
+  });
+
+  it("offers each agent's own models, and saves the one picked", async () => {
+    const agents = makeAgents({
+      claude_code: { models: [model("made-a", "Made A", true), model("made-b", "Made B")] },
+      codex: { models: [model("made-c", "Made C", true), model("made-d", "Made D")] },
+    });
+    const { onStatus } = show(agents);
+    await pickModel("Codex", "Made D");
+
+    expect(screen.queryByRole("option", { name: "Made B" })).toBeNull();
+    await waitFor(() => expect(onStatus).toHaveBeenCalled());
+    expect(agents.choose).toHaveBeenCalledWith("codex", "made-d");
+    expect(row("Claude Code").getByRole("combobox").textContent).toContain("Made A");
+  });
+
+  it("still offers the default model when the list can't be read", async () => {
+    const agents = makeAgents();
+    show(agents);
+    const select = await row("Codex").findByRole("combobox");
+    expect(select.textContent).toContain("Default model");
+    fireEvent.click(radio("Codex"));
+    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", null));
+  });
+
+  it("shows the saved agent and model as chosen", async () => {
+    const models = [model("made-a", "Made A", true), model("made-b", "Made B")];
+    const saved = { ...NOTHING_SAVED, configured: true, cli: "codex" as const, model: "made-b" };
+    show(makeAgents({ codex: { models } }), saved);
+    expect((await row("Codex").findByRole("combobox")).textContent).toContain("Made B");
+    expect(checked("Codex")).toBe(true);
+    expect(checked("Claude Code")).toBe(false);
+  });
+
+  it("checks only the one agent again", async () => {
+    const looks: Looks = { codex: { state: { status: "signed_out" } } };
+    const agents = makeAgents(looks);
+    show(agents);
+    const again = await row("Codex").findByRole("button", { name: "Check Codex again" });
+    vi.mocked(agents.list).mockClear();
+    looks.codex = {};
+
+    fireEvent.click(again);
+    expect(await row("Codex").findByText("Ready")).toBeTruthy();
+    expect(vi.mocked(agents.list).mock.calls).toEqual([["codex"]]);
+  });
+
+  it("saves a program chosen by hand, then checks that agent", async () => {
+    const looks: Looks = { codex: { state: { status: "not_found" } } };
+    const agents = makeAgents(looks);
+    vi.mocked(open).mockResolvedValue("/made-up/codex");
+    vi.mocked(agents.setProgram).mockImplementation(async () => {
+      looks.codex = {};
+    });
+    show(agents);
+
+    fireEvent.click(await row("Codex").findByRole("button", { name: "Choose the Codex program…" }));
+    expect(await row("Codex").findByText("Ready")).toBeTruthy();
+    expect(agents.setProgram).toHaveBeenCalledWith("codex", "/made-up/codex");
+  });
+
+  it("shows one agent while the other is still being checked", async () => {
+    const agents = makeAgents();
+    const ready = vi.mocked(agents.list).getMockImplementation();
+    vi.mocked(agents.list).mockImplementation((kind) =>
+      kind === "codex" ? new Promise(() => {}) : (ready?.(kind) ?? Promise.resolve([])),
+    );
+    show(agents);
+    expect(await row("Claude Code").findByText("Ready")).toBeTruthy();
+    expect(row("Codex").getByText("Checking…")).toBeTruthy();
+  });
+
+  it("keeps the choice when arrow keys are pressed in a model list", async () => {
+    const agents = makeAgents();
+    show(agents, { ...NOTHING_SAVED, configured: true, cli: "claude_code" });
+    const select = await row("Claude Code").findByRole("combobox");
+    await row("Codex").findByRole("combobox");
+    select.focus();
+    fireEvent.keyDown(select, { key: "ArrowDown" });
+    fireEvent.keyDown(select, { key: "ArrowRight" });
+    await new Promise((done) => setTimeout(done, 50));
+    expect(agents.choose).not.toHaveBeenCalled();
+  });
+
+  it("says when a choice wasn't saved", async () => {
+    const agents = makeAgents();
+    vi.mocked(agents.choose).mockRejectedValue({ code: "INTERNAL", message: "disk is full" });
+    show(agents);
+    await row("Codex").findByText("Ready");
+    fireEvent.click(radio("Codex"));
+    expect((await screen.findByRole("alert")).textContent).toContain("disk is full");
+  });
+});

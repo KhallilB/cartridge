@@ -16,6 +16,40 @@
   gap: var(--crt-space-3);
 }
 
+.crt-cli-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-3);
+}
+
+.crt-cli-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--crt-space-2) var(--crt-space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.crt-cli-name {
+  min-width: 9rem;
+}
+
+.crt-cli-offer {
+  display: flex;
+  flex: 1 1 16rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--crt-space-2);
+}
+
+.crt-cli-offer > p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 .crt-agent-actions {
   display: flex;
   flex-wrap: wrap;

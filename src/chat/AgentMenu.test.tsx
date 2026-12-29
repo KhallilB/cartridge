@@ -365,6 +365,30 @@ describe("AgentMenu", () => {
       ]);
     });
 
+    it("moves with the arrows, and saves only on Enter, Space or a click", async () => {
+      const { agents } = show({ status: saved({ cli: "codex" }) });
+      await open();
+      await item("Made-up Small");
+      const moveTo = async (from: string, to: string) => {
+        act(() => effort(from).focus());
+        press("ArrowRight", effort(from));
+        await waitFor(() => expect(document.activeElement).toBe(effort(to)));
+      };
+      await moveTo("Default (low)", "Low");
+      await moveTo("Low", "High");
+      await act(async () => {});
+      expect(agents.choose).not.toHaveBeenCalled();
+      expect(effort("Default (low)").getAttribute("aria-checked")).toBe("true");
+
+      press("Enter", effort("High"));
+      await trigger("Codex · Made-up Large · High");
+      await moveTo("High", "X-high");
+      press(" ", effort("X-high"));
+      fireEvent.keyUp(effort("X-high"), { key: " " });
+      await trigger("Codex · Made-up Large · X-high");
+      expect(agents.choose).toHaveBeenCalledTimes(2);
+    });
+
     it("says when a model has none, and shows a saved level it no longer lists", async () => {
       const agents = makeAgents({ codex: { models: [model("made-plain", "Plain")] } });
       show({ agents, status: saved({ cli: "codex", model: "made-plain" }) });

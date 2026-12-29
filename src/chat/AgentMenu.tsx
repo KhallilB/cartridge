@@ -1,5 +1,6 @@
 import { Button, Input, Popover, RadioGroup } from "@kb.ui/react";
 import {
+  type ComponentProps,
   type KeyboardEvent,
   type RefObject,
   useCallback,
@@ -22,6 +23,16 @@ type Choice = Parameters<CliAgentAccess["choose"]>;
 
 const NO_MODELS: CliAgent["models"] = [];
 const DEFAULT_EFFORT = "default";
+/** A choice ends the chat, so arrows only move. A plain radio chooses when it gets the focus. */
+const CHOOSES_WHEN_PRESSED: Pick<
+  ComponentProps<typeof RadioGroup.Item>,
+  "onFocus" | "onKeyDown"
+> = {
+  onFocus: (e) => e.preventBaseUIHandler(),
+  onKeyDown: (e) => {
+    if (e.key === "Enter" && !e.repeat) e.currentTarget.click();
+  },
+};
 
 /** The model in use, as its agent lists it. Null while that agent isn't ready. */
 function modelInUse(looks: Looks, status: AgentStatus | null) {
@@ -383,16 +394,18 @@ function EffortRow({ model: { name, listed }, saved, busy, onPick }: EffortRowPr
       value={saved ?? DEFAULT_EFFORT}
       onValueChange={(value) => onPick(levels.find((level) => level === value) ?? null)}
     >
-      <RadioGroup.Item value={DEFAULT_EFFORT}>
+      <RadioGroup.Item value={DEFAULT_EFFORT} {...CHOOSES_WHEN_PRESSED}>
         {own ? `Default (${EFFORT_NAMES[own].toLowerCase()})` : "Default"}
       </RadioGroup.Item>
       {levels.map((level) => (
-        <RadioGroup.Item key={level} value={level}>
+        <RadioGroup.Item key={level} value={level} {...CHOOSES_WHEN_PRESSED}>
           {EFFORT_NAMES[level]}
         </RadioGroup.Item>
       ))}
       {gone && (
-        <RadioGroup.Item value={gone}>{EFFORT_NAMES[gone]} (no longer listed)</RadioGroup.Item>
+        <RadioGroup.Item value={gone} {...CHOOSES_WHEN_PRESSED}>
+          {EFFORT_NAMES[gone]} (no longer listed)
+        </RadioGroup.Item>
       )}
     </RadioGroup>
   );

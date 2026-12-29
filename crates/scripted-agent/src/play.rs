@@ -38,6 +38,11 @@ enum Step {
     LeaveSession,
     /// Prints the process id, the current folder and these environment variables as JSON.
     Report(Vec<String>),
+    /// Adds the arguments and these environment variables to a file, as one line of JSON.
+    Record {
+        to: PathBuf,
+        env: Vec<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -110,17 +115,27 @@ pub fn play(script: &Path) {
                 assert_ne!(unsafe { libc::setsid() }, -1);
             }
             Step::Report(names) => {
-                let env: Map<String, Value> = names
-                    .into_iter()
-                    .map(|name| (name.clone(), env::var(name).ok().into()))
-                    .collect();
                 let folder = env::current_dir().expect("folder");
-                let report = json!({ "id": process::id(), "folder": folder, "env": env });
+                let report =
+                    json!({ "id": process::id(), "folder": folder, "env": variables(names) });
                 write(&Stream::Stdout, format!("{report}\n").as_bytes());
+            }
+            Step::Record { to, env } => {
+                let args: Vec<String> = env::args().skip(1).collect();
+                let record = json!({ "args": args, "env": variables(env) });
+                let file = fs::OpenOptions::new().create(true).append(true).open(to);
+                writeln!(file.expect("record file"), "{record}").expect("record");
             }
         }
     }
     wait_for_close();
+}
+
+fn variables(names: Vec<String>) -> Map<String, Value> {
+    names
+        .into_iter()
+        .map(|name| (name.clone(), env::var(name).ok().into()))
+        .collect()
 }
 
 fn wait_for_close() {

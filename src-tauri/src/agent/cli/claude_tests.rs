@@ -739,3 +739,31 @@ async fn a_turn_that_used_a_tool_may_end_without_words() {
     assert_eq!(first.as_deref(), Ok(""));
     assert!(matches!(second, Err(AgentError::Stopped(_))), "{second:?}");
 }
+
+#[tokio::test]
+async fn a_leading_slash_is_not_a_command() {
+    let sent = [
+        ("/help", " /help"),
+        ("/compact now", " /compact now"),
+        ("\n\n  /cost", " \n\n  /cost"),
+        ("\t/help", " \t/help"),
+        ("see /help", "see /help"),
+    ];
+    let steps: Vec<Value> = sent
+        .iter()
+        .flat_map(|(_, expected)| {
+            let reply = json!({ "print": [limited(), wrote("made up"), done()] });
+            [heard(expected), reply]
+        })
+        .collect();
+    let script = Script::new();
+    let mut chat = chat(&script, json!(steps)).await;
+
+    for (prompt, _) in sent {
+        let (reply, _) = send(&mut chat, prompt).await;
+        assert!(
+            reply.is_ok(),
+            "{prompt:?} was not sent as expected: {reply:?}"
+        );
+    }
+}

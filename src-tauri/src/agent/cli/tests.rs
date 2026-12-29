@@ -1,20 +1,17 @@
 use std::env::consts::EXE_SUFFIX;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use tokio::sync::Barrier;
 
 use super::{find, list, AgentModel, AgentState, Billing, CliAgent, CliKind, CHOICES};
-use crate::agent::config::{AgentConfigStore, AgentError};
-use crate::agent::config_tests::MemorySecretStore;
-use crate::agent::host_tests::setup_host;
+use crate::agent::config::AgentError;
 use crate::mcp::outside_agents::AgentPlaces;
 
 /// A file that can be started, as far as finding it goes.
 fn put(folder: &tempfile::TempDir, name: &str) -> PathBuf {
     let path = folder.path().join(name);
-    std::fs::write(&path, "#!/bin/sh\n").expect("file");
+    std::fs::write(&path, "").expect("file");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -33,7 +30,7 @@ fn an_agent_needs_its_program_and_cartridges_helper() {
         codex_config: PathBuf::new(),
     };
     let helper = folder.path().join("helper");
-    let find = || find(&places, CliKind::Codex, &helper, None);
+    let find = || find(&places, CliKind::Codex, &helper);
 
     assert_eq!(find(), Err(AgentState::NotFound));
     if cfg!(windows) {
@@ -44,65 +41,6 @@ fn an_agent_needs_its_program_and_cartridges_helper() {
     assert_eq!(find(), Err(AgentState::HelperMissing));
     put(&folder, "helper");
     assert_eq!(find(), Ok(program));
-}
-
-#[test]
-fn a_program_chosen_by_hand_serves_while_it_is_there() {
-    let folder = tempfile::tempdir().expect("folder");
-    let places = AgentPlaces {
-        bin_dirs: Vec::new(),
-        claude_config: PathBuf::new(),
-        codex_config: PathBuf::new(),
-    };
-    let helper = put(&folder, "helper");
-    let chosen = put(&folder, &format!("chosen{EXE_SUFFIX}"));
-    let find = || find(&places, CliKind::Codex, &helper, Some(&chosen));
-
-    assert_eq!(find(), Ok(chosen.clone()));
-    std::fs::remove_file(&chosen).expect("removed, as by an update");
-    assert_eq!(find(), Err(AgentState::NotFound));
-}
-
-#[tokio::test]
-async fn only_a_program_that_starts_without_a_shell_can_be_chosen() {
-    let (dir, host, ..) = setup_host("choose-program").await;
-    let folder = tempfile::tempdir().expect("folder");
-    let good = put(&folder, &format!("made-up{EXE_SUFFIX}"));
-    let mut refused = vec![
-        PathBuf::from("made-up"),
-        folder.path().into(),
-        folder.path().join("missing"),
-    ];
-    if cfg!(unix) {
-        let plain = folder.path().join("not-a-program");
-        std::fs::write(&plain, "#!/bin/sh\n").expect("file");
-        // The system would hand this one to a shell.
-        let headerless = put(&folder, "headerless");
-        std::fs::write(&headerless, "echo made-up\n").expect("file");
-        refused.extend([plain, headerless]);
-    }
-
-    for path in refused {
-        let error = host.set_program(CliKind::Codex, &path);
-        assert!(
-            matches!(error, Err(AgentError::InvalidParams(_))),
-            "{path:?}"
-        );
-    }
-    let agy = host.set_program(CliKind::Agy, &good);
-    assert_eq!(agy, Err(AgentError::NotLimited(CliKind::Agy)));
-    // A compiled program has no `#!` line.
-    let built = Path::new(scripted_agent::PROGRAM);
-    host.set_program(CliKind::ClaudeCode, built).expect("built");
-    host.set_program(CliKind::Codex, &good).expect("script");
-
-    let restarted = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
-    assert_eq!(
-        restarted.program(CliKind::ClaudeCode).as_deref(),
-        Some(built)
-    );
-    assert_eq!(restarted.program(CliKind::Codex), Some(good));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn ready() -> AgentState {
@@ -165,33 +103,7 @@ async fn an_agent_that_hangs_or_cant_list_models_hides_nothing() {
     assert_eq!(listed, expected);
 }
 
-#[tokio::test]
-async fn a_picked_program_is_kept_and_its_agent_looked_at_again() {
-    let (dir, host, ..) = setup_host("picked-program").await;
-    let folder = tempfile::tempdir().expect("folder");
-    let picked = put(&folder, &format!("made-up{EXE_SUFFIX}"));
-    // With no helper beside the app, no agent program is started.
-    let no_helper = folder.path().join("missing");
-    let saved = || AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
-
-    let cancelled = host.program_picked(CliKind::Codex, None, &no_helper);
-    assert_eq!(cancelled.await, Ok(None));
-    let refused = host.program_picked(CliKind::Codex, Some(folder.path()), &no_helper);
-    assert!(matches!(refused.await, Err(AgentError::InvalidParams(_))));
-    assert_eq!(saved().program(CliKind::Codex), None);
-
-    let looked = host.program_picked(CliKind::Codex, Some(&picked), &no_helper);
-    let expected = CliAgent {
-        kind: CliKind::Codex,
-        state: AgentState::HelperMissing,
-        models: Vec::new(),
-    };
-    assert_eq!(looked.await, Ok(Some(expected)));
-    assert_eq!(saved().program(CliKind::Codex), Some(picked));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// The window may ask for the file picker, but never names what Cartridge will run.
+/// The window never names what Cartridge will run.
 #[test]
 fn no_agent_command_takes_a_path_from_the_window() {
     let bridge = include_str!("../../runtime/bridge.rs");

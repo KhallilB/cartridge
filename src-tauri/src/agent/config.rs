@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Write;
@@ -13,7 +12,6 @@ use crate::agent::cli::CliKind;
 use crate::runtime::registry::ErrorPayload;
 
 pub const AGENT_CONFIG_FILENAME: &str = "agent-config.json";
-const AGENT_PROGRAMS_FILENAME: &str = "agent-programs.json";
 const KEYCHAIN_SERVICE: &str = "dev.cartridge.workbench.agent";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -294,26 +292,6 @@ impl AgentConfigStore {
 
     pub fn save(&self, agent: &SavedAgent) -> Result<(), AgentError> {
         write_json_atomic(&self.config_path, agent)
-    }
-
-    /// Where the person said this agent's program is.
-    pub fn program(&self, cli: CliKind) -> Option<PathBuf> {
-        self.programs().remove(&cli)
-    }
-
-    pub fn save_program(&self, cli: CliKind, path: &Path) -> Result<(), AgentError> {
-        let mut programs = self.programs();
-        programs.insert(cli, path.to_owned());
-        let file = self.config_path.with_file_name(AGENT_PROGRAMS_FILENAME);
-        write_json_atomic(&file, &programs)
-    }
-
-    /// A damaged file counts as empty: the agents are then searched for as usual.
-    fn programs(&self) -> BTreeMap<CliKind, PathBuf> {
-        let file = self.config_path.with_file_name(AGENT_PROGRAMS_FILENAME);
-        let bytes = fs::read(file).ok();
-        let saved = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        saved.unwrap_or_default()
     }
 
     /// Reads settings without saving them; a missing key falls back to the endpoint's saved one.

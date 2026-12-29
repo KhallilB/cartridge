@@ -1078,11 +1078,6 @@ export function parseCliAgents(raw: unknown): ParseResult<readonly CliAgent[]> {
   return parseArray(raw, "agents", parseCliAgent);
 }
 
-/** Null means the file picker was cancelled. */
-export function parsePickedAgent(raw: unknown): ParseResult<CliAgent | null> {
-  return raw === null ? ok(null) : parseCliAgent(raw);
-}
-
 export function parseAgentTestResult(raw: unknown): ParseResult<AgentTestResult> {
   if (
     !isRecord(raw) ||

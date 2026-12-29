@@ -3,12 +3,10 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
+use tauri::{AppHandle, Emitter, State};
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::oneshot;
 
-use crate::agent::cli::{choosable, CliAgent, CliKind};
+use crate::agent::cli::{CliAgent, CliKind};
 use crate::agent::config::{AgentConfigureInput, AgentStatus};
 use crate::agent::host::{AgentHost, AgentSendInput, AgentTurnReply};
 use crate::agent::local::{find_models, local_client, LocalModel, LOCAL_SERVERS};
@@ -128,25 +126,6 @@ pub fn agent_choose_cli(
     agent: State<'_, Arc<AgentHost>>,
 ) -> Result<AgentStatus, ErrorPayload> {
     agent.choose_cli(kind, model).map_err(|e| e.to_payload())
-}
-
-/// The desktop asks for the file, so the window never names something for Cartridge to run.
-#[tauri::command]
-pub async fn agent_pick_program(
-    kind: CliKind,
-    window: WebviewWindow,
-    agent: State<'_, Arc<AgentHost>>,
-    server: State<'_, McpServerHandle>,
-) -> Result<Option<CliAgent>, ErrorPayload> {
-    let kind = choosable(kind).map_err(|e| e.to_payload())?;
-    let (send, picked) = oneshot::channel();
-    let title = format!("Choose the {} program", kind.name());
-    let dialog = window.dialog().file().set_title(title).set_parent(&window);
-    dialog.pick_file(move |file| drop(send.send(file)));
-    let file = picked.await.ok().flatten().and_then(|f| f.into_path().ok());
-    let helper = current_connection(&server).shim_path.unwrap_or_default();
-    let looked = agent.program_picked(kind, file.as_deref(), Path::new(&helper));
-    looked.await.map_err(|e| e.to_payload())
 }
 
 #[tauri::command]

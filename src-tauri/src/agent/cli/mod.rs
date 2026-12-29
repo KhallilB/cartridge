@@ -15,9 +15,7 @@ mod process_tests;
 mod tests;
 
 use std::env::consts::EXE_SUFFIX;
-use std::fs::File;
 use std::future::Future;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -27,7 +25,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::AgentError;
-use crate::mcp::outside_agents::{is_program, AgentPlaces};
+use crate::mcp::outside_agents::AgentPlaces;
 
 /// What an agent calls Cartridge's tool server. The person may already have a `cartridge` one.
 pub const SERVER_NAME: &str = "cartridge_chat";
@@ -200,8 +198,8 @@ impl CliChat {
 }
 
 /// What the person would see for this agent. Sends nothing to a model.
-pub async fn check(cli: CliKind, helper: &Path, chosen: Option<&Path>) -> AgentState {
-    match (cli, installed(cli, helper, chosen)) {
+pub async fn check(cli: CliKind, helper: &Path) -> AgentState {
+    match (cli, installed(cli, helper)) {
         (_, Err(state)) => state,
         (CliKind::ClaudeCode, Ok(program)) => claude::check(&program).await,
         (CliKind::Codex, Ok(program)) => codex::check(&program).await,
@@ -228,12 +226,12 @@ fn not_yet() -> AgentState {
 }
 
 /// The program to start for a chat.
-pub fn program(cli: CliKind, helper: &Path, chosen: Option<&Path>) -> Result<PathBuf, AgentError> {
+pub fn program(cli: CliKind, helper: &Path) -> Result<PathBuf, AgentError> {
     #[cfg(test)]
     if cli == CliKind::Scripted {
         return Ok(scripted_agent::PROGRAM.into());
     }
-    installed(cli, helper, chosen).map_err(|state| {
+    installed(cli, helper).map_err(|state| {
         AgentError::Stopped(match state {
             AgentState::Unusable { reason } => reason,
             AgentState::HelperMissing => "Cartridge's helper is missing.".into(),
@@ -242,44 +240,15 @@ pub fn program(cli: CliKind, helper: &Path, chosen: Option<&Path>) -> Result<Pat
     })
 }
 
-fn installed(cli: CliKind, helper: &Path, chosen: Option<&Path>) -> Result<PathBuf, AgentState> {
+fn installed(cli: CliKind, helper: &Path) -> Result<PathBuf, AgentState> {
     let places = AgentPlaces::on_this_computer().map_err(|_| AgentState::NotFound)?;
-    find(&places, cli, helper, chosen)
-}
-
-/// Whether the system starts this file itself. One with no header would be handed to `/bin/sh`.
-pub fn startable(path: &Path) -> bool {
-    if !path.is_absolute() || !is_program(path) {
-        return false;
-    }
-    if cfg!(windows) {
-        let ending = path.extension();
-        return ending.is_some_and(|ending| ending.eq_ignore_ascii_case("exe"));
-    }
-    // A script's `#!` line, or the start of a Linux or macOS program.
-    let headers: [&[u8]; 5] = [
-        b"#!",
-        b"\x7fELF",
-        b"\xcf\xfa\xed\xfe",
-        b"\xce\xfa\xed\xfe",
-        b"\xca\xfe\xba\xbe",
-    ];
-    let mut start = Vec::new();
-    let read = File::open(path).and_then(|file| file.take(4).read_to_end(&mut start));
-    read.is_ok() && headers.iter().any(|header| start.starts_with(header))
+    find(&places, cli, helper)
 }
 
 /// The program to start, or why this agent can't be used.
-fn find(
-    places: &AgentPlaces,
-    cli: CliKind,
-    helper: &Path,
-    chosen: Option<&Path>,
-) -> Result<PathBuf, AgentState> {
+fn find(places: &AgentPlaces, cli: CliKind, helper: &Path) -> Result<PathBuf, AgentState> {
     let name = cli.program();
-    // A chosen file that an update moved away gives way to the usual search.
-    let chosen = chosen.filter(|path| startable(path)).map(Path::to_owned);
-    match chosen.or_else(|| places.find_program(&format!("{name}{EXE_SUFFIX}"))) {
+    match places.find_program(&format!("{name}{EXE_SUFFIX}")) {
         Some(_) if !helper.is_file() => Err(AgentState::HelperMissing),
         Some(program) => Ok(program),
         // On Windows this is a `.cmd`, which only a shell can start.

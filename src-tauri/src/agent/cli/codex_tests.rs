@@ -1,0 +1,389 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde_json::{json, Value};
+use tokio::time::timeout;
+
+use super::codex::{check_with, models_with, start_with, Chat};
+use super::process::Launch;
+use super::process_tests::{Script, DEADLINE};
+use super::{AgentState, Billing, CliKind, StartOptions, SERVER_NAME};
+use crate::agent::config::AgentError;
+
+const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::Codex);
+const FEATURES: &str = "code_mode_host   stable             true
+shell_tool       stable             true
+made_up_feature  under development  true
+quiet_feature    under development  false";
+
+/// A stand-in Codex: one script for each of its commands. Keeps the arguments it was given.
+struct Codex {
+    scripts: Script,
+    paths: BTreeMap<&'static str, PathBuf>,
+    given: Mutex<Vec<Vec<String>>>,
+}
+
+impl Codex {
+    fn new(app_server: Vec<Value>) -> Self {
+        let codex = Self {
+            scripts: Script::new(),
+            paths: BTreeMap::new(),
+            given: Mutex::default(),
+        };
+        codex
+            .on("app-server", json!(app_server))
+            .on("features", prints(FEATURES))
+            .on("mcp", prints("[]"))
+    }
+
+    fn on(mut self, command: &'static str, steps: Value) -> Self {
+        let path = self.scripts.save(&format!("{command}.json"), &steps);
+        self.paths.insert(command, path);
+        self
+    }
+
+    fn launch(&self, args: Vec<String>) -> Launch {
+        let script = self.paths[args[0].as_str()].clone();
+        self.given.lock().expect("given").push(args);
+        Launch {
+            program: scripted_agent::PROGRAM.into(),
+            args: Vec::new(),
+            env: vec![("SCRIPTED_AGENT".into(), script.into())],
+        }
+    }
+
+    async fn start(&self) -> Result<Chat, AgentError> {
+        let options = StartOptions {
+            program: PathBuf::new(),
+            helper: "made up/helper".into(),
+            manifest: "made up/chat.json".into(),
+            model: Some("made-up-model".into()),
+        };
+        let launch = |args| self.launch(args);
+        let started = start_with(&launch, options);
+        timeout(DEADLINE, started).await.expect("started in time")
+    }
+
+    /// The arguments of `codex app-server`, if it was started.
+    fn server_args(&self) -> Option<Vec<String>> {
+        let given = self.given.lock().expect("given");
+        given.iter().find(|args| args[0] == "app-server").cloned()
+    }
+}
+
+fn prints(text: &str) -> Value {
+    json!([{ "print": [text] }, { "exit": 0 }])
+}
+
+/// Waits for a request, then answers it. The chat counts its requests from 1.
+fn answers(id: u64, method: &str, result: Value) -> Vec<Value> {
+    let asked = format!("\"method\":\"{method}\"");
+    vec![
+        json!({ "expect": asked }),
+        json!({ "print": [{ "id": id, "result": result }] }),
+    ]
+}
+
+fn feature(name: &str, stage: &str) -> Value {
+    json!({ "name": name, "stage": stage, "enabled": true })
+}
+
+fn ours() -> Value {
+    json!({ "name": SERVER_NAME, "tools": { "made_up_tool": {} }, "runtimeStatus": "connected" })
+}
+
+/// What Codex answers before the first message. By default every limit holds.
+struct Answers {
+    thread: Value,
+    features: Value,
+    servers: Value,
+    settings: Value,
+}
+
+impl Default for Answers {
+    fn default() -> Self {
+        // None of these offers a tool.
+        let still_on = [
+            feature("code_mode_host", "stable"),
+            feature("unified_exec", "stable"),
+            feature("daemon_updates", "stable"),
+            feature("old_feature", "removed"),
+        ];
+        Self {
+            thread: json!({
+                "thread": { "id": "t1", "environments": [] },
+                "approvalPolicy": "never",
+                "sandbox": { "type": "readOnly" },
+            }),
+            features: json!({ "data": still_on }),
+            servers: json!({ "data": [ours()] }),
+            settings: json!({
+                "web_search": "disabled",
+                "agents": { "enabled": false, "max_depth": null },
+                "notify": [],
+                "skills": { "include_instructions": false, "bundled": null },
+            }),
+        }
+    }
+}
+
+impl Answers {
+    fn steps(self) -> Vec<Value> {
+        let limits = json!({
+            "approvalPolicy": "never",
+            "approvalsReviewer": "user",
+            "ephemeral": true,
+            "environments": [],
+            "sandbox": "read-only",
+            "model": "made-up-model",
+        });
+        let mut thread = answers(2, "thread/start", self.thread);
+        thread[0] = json!({ "expect": limits.to_string() });
+        let mut hello = answers(1, "initialize", json!({}));
+        // Without this, Codex refuses `environments`.
+        hello[0] = json!({ "expect": "\"capabilities\":{\"experimentalApi\":true}" });
+        let steps = [
+            hello,
+            // Asking for `skills/list` here would start a program of the person's.
+            thread,
+            answers(3, "experimentalFeature/list", self.features),
+            answers(4, "mcpServerStatus/list", self.servers),
+            answers(5, "config/read", json!({ "config": self.settings })),
+        ];
+        steps.concat()
+    }
+}
+
+/// How a chat fails to start after one change to what Codex answers.
+async fn refusal(change: impl FnOnce(&mut Answers)) -> Option<AgentError> {
+    let mut answers = Answers::default();
+    change(&mut answers);
+    Codex::new(answers.steps()).start().await.err()
+}
+
+#[tokio::test]
+async fn lists_models_without_a_message() {
+    let model = |id: &str, hidden: bool, is_default: bool| json!({ "id": id, "displayName": id.to_uppercase(), "hidden": hidden, "isDefault": is_default });
+    let listed = [
+        model("elsewhere", false, true),
+        model("small", false, false),
+        model("large", false, false),
+        model("secret", true, false),
+    ];
+    let bundled = r#"{"models":[{"slug":"small"},{"slug":"large"}]}"#;
+    let list = async |settings: Value| {
+        let steps = [
+            answers(1, "initialize", json!({})),
+            answers(
+                2,
+                "model/list",
+                json!({ "data": listed, "nextCursor": null }),
+            ),
+            answers(3, "config/read", json!({ "config": settings })),
+        ];
+        let codex = Codex::new(steps.concat()).on("debug", prints(bundled));
+        let models = models_with(&|args| codex.launch(args)).await;
+        models
+            .expect("models")
+            .into_iter()
+            .map(|m| (m.id, m.is_default))
+            .collect::<Vec<_>>()
+    };
+    let named = |models: &[(&str, bool)]| -> Vec<(String, bool)> {
+        models
+            .iter()
+            .map(|&(id, is_default)| (id.into(), is_default))
+            .collect()
+    };
+
+    let models = list(json!({})).await;
+    assert_eq!(
+        models,
+        named(&[("elsewhere", true), ("small", false), ("large", false)])
+    );
+    // Models that a settings file adds belong to another service.
+    let models = list(json!({ "model": "large", "model_catalog_json": "/made/up.json" })).await;
+    assert_eq!(models, named(&[("small", false), ("large", true)]));
+}
+
+#[tokio::test]
+async fn reads_sign_in() {
+    let ready = |billing| AgentState::Ready {
+        billing,
+        sign_in_ends: None,
+    };
+    for (kind, exit, expected) in [
+        ("chatgpt", 0, ready(Billing::SignIn)),
+        ("apiKey", 0, ready(Billing::ApiKey)),
+        ("gcp", 0, ready(Billing::Other("gcp".into()))),
+        ("chatgpt", 1, AgentState::SignedOut),
+    ] {
+        let account = json!({ "account": { "type": kind } });
+        let steps = [
+            answers(1, "initialize", json!({})),
+            answers(2, "account/read", account),
+        ];
+        let codex = Codex::new(steps.concat()).on("login", json!([{ "exit": exit }]));
+        assert_eq!(check_with(&|args| codex.launch(args)).await, expected);
+    }
+}
+
+#[tokio::test]
+async fn turns_off_every_feature_but_the_tool_link() {
+    let codex = Codex::new(Answers::default().steps());
+    codex.start().await.expect("start");
+
+    let args = codex.server_args().expect("started");
+    let off = args.iter().filter(|arg| arg.starts_with("--disable"));
+    let off: Vec<_> = off.collect();
+    assert_eq!(off, ["--disable=shell_tool", "--disable=made_up_feature"]);
+    for setting in [
+        "web_search=\"disabled\"",
+        "agents.enabled=false",
+        "notify=[]",
+        "skills.include_instructions=false",
+    ] {
+        assert!(args.iter().any(|arg| arg == setting), "{setting}");
+    }
+
+    let nothing = json!([{ "exit": 0 }]);
+    let failed = json!([{ "print": [FEATURES] }, { "exit": 1 }]);
+    let unclear = |line: &str| prints(&format!("{FEATURES}\n{line}"));
+    let no_value = unclear("another_feature");
+    for unreadable in [unclear("another stable maybe"), no_value, nothing, failed] {
+        let codex = Codex::new(Vec::new()).on("features", unreadable);
+        assert_eq!(codex.start().await.err(), Some(NOT_LIMITED));
+        assert_eq!(codex.server_args(), None);
+    }
+}
+
+#[tokio::test]
+async fn a_limit_that_did_not_take_hold_stops_the_chat() {
+    assert_eq!(refusal(|_| {}).await, None);
+    let mut no_value = feature("shell_tool", "stable");
+    no_value["enabled"].take();
+    let still_on = [feature("shell_tool", "stable")];
+    for features in [
+        json!({ "data": still_on }),
+        json!({ "data": [no_value] }),
+        json!({ "data": [] }),
+        json!({ "data": [feature("code_mode_host", "stable")], "nextCursor": "more" }),
+    ] {
+        let refused = refusal(|codex| codex.features = features.clone()).await;
+        assert_eq!(refused, Some(NOT_LIMITED), "{features}");
+    }
+    for (setting, value) in [
+        ("approvalPolicy", json!("on-request")),
+        ("sandbox", json!({ "type": "workspaceWrite" })),
+    ] {
+        let refused = refusal(|codex| codex.thread[setting] = value).await;
+        assert_eq!(refused, Some(NOT_LIMITED), "{setting}");
+    }
+    for (setting, value) in [
+        ("web_search", json!("live")),
+        ("web_search", Value::Null),
+        ("agents", json!({ "enabled": true })),
+        ("agents", Value::Null),
+        ("notify", json!(["made-up-program"])),
+        ("notify", Value::Null),
+        ("skills", json!({ "include_instructions": true })),
+        ("skills", json!({ "include_instructions": null })),
+        ("skills", Value::Null),
+    ] {
+        let refused = refusal(|codex| codex.settings[setting] = value.clone()).await;
+        assert_eq!(refused, Some(NOT_LIMITED), "{setting} {value}");
+    }
+}
+
+#[tokio::test]
+async fn a_chat_with_an_environment_does_not_start() {
+    // One is enough for a tool that edits files, or for a program from the person's settings.
+    for environments in [json!([{ "id": "local" }]), Value::Null] {
+        let refused = refusal(|codex| {
+            codex.thread["thread"]["environments"] = environments.clone();
+        });
+        assert_eq!(refused.await, Some(NOT_LIMITED), "{environments}");
+    }
+    let not_named = refusal(|codex| codex.thread["thread"] = json!({ "id": "t1" }));
+    assert_eq!(not_named.await, Some(NOT_LIMITED));
+    // What a version without the option may answer.
+    let not_started = refusal(|codex| codex.thread = Value::Null);
+    assert_eq!(not_started.await, Some(NOT_LIMITED));
+}
+
+#[tokio::test]
+async fn turns_off_every_server_in_the_persons_settings() {
+    let names = ["cartridge", "odd.\"name\" here"];
+    let listed = names.map(|name| json!({ "name": name }));
+    let codex = Codex::new(Answers::default().steps());
+    let codex = codex.on("mcp", prints(&json!(listed).to_string()));
+    codex.start().await.expect("start");
+
+    let args = codex.server_args().expect("started");
+    let servers = args.iter().find(|arg| arg.starts_with("mcp_servers="));
+    let servers: toml::Table = servers.expect("servers").parse().expect("TOML");
+    let expected = json!({ "mcp_servers": {
+        names[0]: { "enabled": false },
+        names[1]: { "enabled": false },
+        SERVER_NAME: {
+            "enabled": true,
+            "command": "made up/helper",
+            "args": ["--manifest", "made up/chat.json"],
+            "default_tools_approval_mode": "approve",
+        },
+    } });
+    assert_eq!(json!(servers), expected);
+
+    let codex = Codex::new(Vec::new()).on("mcp", prints("not a list"));
+    assert_eq!(codex.start().await.err(), Some(NOT_LIMITED));
+    assert_eq!(codex.server_args(), None);
+}
+
+#[tokio::test]
+async fn says_when_the_person_has_a_server_with_our_name() {
+    // Codex would give ours the settings of theirs, such as its folder.
+    let theirs = json!([{ "name": SERVER_NAME, "transport": { "type": "stdio" } }]);
+    let codex = Codex::new(Vec::new()).on("mcp", prints(&theirs.to_string()));
+
+    let refused = codex.start().await.err().expect("an error").to_string();
+
+    assert!(refused.contains(SERVER_NAME), "{refused}");
+    assert_eq!(codex.server_args(), None);
+}
+
+#[tokio::test]
+async fn another_servers_tools_stop_the_chat_before_the_first_message() {
+    let other = |tools: Value, status: Value| {
+        let other = json!({ "name": "made-up", "tools": tools, "runtimeStatus": status });
+        json!({ "data": [ours(), other] })
+    };
+
+    let off = other(json!({}), json!("disabled"));
+    assert_eq!(refusal(|codex| codex.servers = off).await, None);
+    for servers in [
+        other(json!({ "reads_files": {} }), json!("disabled")),
+        // Its tools may still arrive.
+        other(json!({}), json!("starting")),
+        other(json!({}), Value::Null),
+        json!({ "data": [ours()], "nextCursor": "more" }),
+        json!({ "unknown": [] }),
+    ] {
+        let refused = refusal(|codex| codex.servers = servers.clone()).await;
+        assert_eq!(refused, Some(NOT_LIMITED), "{servers}");
+    }
+    let without_ours = refusal(|codex| codex.servers = json!({ "data": [] })).await;
+    assert_eq!(without_ours.expect("an error").code(), "AGENT_STOPPED");
+}
+
+#[tokio::test]
+async fn declines_every_request_it_does_not_know() {
+    let request = json!({ "id": "r1", "method": "made/up", "params": {} });
+    let error = json!({ "code": -32601, "message": "Not allowed in this chat" });
+    let declined = json!({ "id": "r1", "error": error }).to_string();
+    let asks = [json!({ "print": [request] }), json!({ "expect": declined })];
+    let mut steps = Answers::default().steps();
+    steps.splice(1..1, asks);
+
+    assert_eq!(Codex::new(steps).start().await.err(), None);
+}

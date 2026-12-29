@@ -25,6 +25,7 @@ Cartridge's chat starts an agent program that the user installed and signed in t
 
 ## Consequences
 - Cartridge must follow changes to three interfaces it does not own.
+- Codex is limited through an option it marks as experimental (`environments`). If an update drops or changes it, these chats stop until Cartridge catches up.
 - The program, not Cartridge, holds the conversation. If it stops, the chat starts over.
 - Two ways to run a chat must behave the same on screen.
 
@@ -47,7 +48,7 @@ Owned by `src-tauri/src/agent/cli/`. Pending. Before a public release, the owner
 
 ## Validation
 - **Planned:** Tests with a scripted stand-in program on every platform, plus an opt-in test that asks each real program to break its limits.
-- **Executed (2026-12-28, by hand, one Mac):** Claude Code 2.1.333 and Codex 0.179.0 each held a two-message chat using a Cartridge tool. Both could be stopped mid-reply and carry on. With its optional features and the user's other MCP servers off, Codex could not read, write, search or run anything we asked. With only its built-in tools off, it read a file outside its folder through one of those servers. `agy` 1.5.21 blocked files, commands and other servers in print mode, but not web search.
+- **Executed (2026-12-28, by hand, one Mac):** Claude Code 2.1.333 and Codex 0.179.0 each held a two-message chat using a Cartridge tool. Both could be stopped mid-reply and carry on. With its optional features and the user's other MCP servers off, Codex could not write, search or run anything we asked. It did not read a file for us either, but a later check found that its edit tool still told right guesses about a file from wrong ones. Starting the chat with no environment stopped that. With only its built-in tools off, it read a file outside its folder through one of those servers. `agy` 1.5.21 blocked files, commands and other servers in print mode, but not web search.
 
 ## Links
 - [Build plan](../superpowers/plans/2026-12-28-cli-agents-in-chat.md)

@@ -37,7 +37,7 @@ On one Mac, 2026-12-28, with throwaway files. "Not tested" items need a test bef
 
 Findings that shape the design:
 - **Codex loads the user's MCP servers.** Its built-in tools were off, yet it ran JavaScript through another server and read a file outside its folder. Turning each server off for that run fixed it.
-- **Codex can list its own features.** With all but the `code_mode_` group off, it could use Cartridge and nothing else. That group must stay on, or it can't reach Cartridge. Code run through it could not open files, read the environment or use the network.
+- **Codex can list its own features.** The `code_mode_` group must stay on, or it can't reach Cartridge. With the rest off, it still offered a tool that edits files. Read-only access made each edit fail, but the error said whether a guess about a file was right. With no environment, which is an option Codex marks as experimental, that tool fails before it looks at a file. Codex keeps `unified_exec` and `daemon_updates` on even when told to turn them off, but neither offers the model a tool. Code run through it could not open files, read the environment or use the network.
 - **`agy` ignores our limits in ACP mode.** It ran a shell command without asking. In print mode it obeyed them, except for web search.
 - **`agy` print mode could not reach Cartridge** through the connection saved on this Mac. The likely cause is that its address and key change at each launch.
 - **Codex picks the right service for a model.** A GPT model worked although this Mac's Codex default is an Ollama model. Picking an Ollama model from the list was not tested.
@@ -112,7 +112,7 @@ flowchart LR
 | Agent | Turned off | Checked before anything is trusted |
 |---|---|---|
 | Claude Code | No built-in tools, settings files, hooks, skills, plugins or browser; only our MCP server. No files attached by `@path`, and every `@` we send is kept apart from what follows. Messages from other sessions are held | Its opening report lists only our server and tools, and the server is connected. It arrives after the message is sent, so a mismatch ends the process at once. A reply to another session's message ends the chat |
-| Codex | Every feature that `codex features list` reports as on, except the `code_mode_` group; web search; every MCP server in the user's settings; read-only | Before the first message: the feature list could be read, and `mcpServerStatus/list` shows tools only from our server |
+| Codex | Every feature that `codex features list` reports as on, except the `code_mode_` group; web search; other agents; the user's `notify` program; every MCP server the user has; the list of their skills; read-only, with no environment to work in | Before the first message, from the running program: no environment, read-only, no approvals, the features still on, web search, other agents, `notify` and the list of skills off, and tools only from our server |
 | agy | Session rules that deny files, commands and web addresses, and allow only our MCP server | See below |
 
 Turning off everything except a short keep list means a feature added by a Codex update is off too. As a second guard, any report of a tool that isn't ours, from any agent, ends the chat.

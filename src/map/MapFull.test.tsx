@@ -40,6 +40,7 @@ function stubLayout() {
 
 beforeEach(() => {
   window.innerWidth = 1440;
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.stubGlobal("localStorage", window.sessionStorage);
   localStorage.clear();
   localStorage.setItem("cartridge.ui.motion", "reduced");
@@ -87,7 +88,7 @@ const key = (name: string, on: Element = document.activeElement ?? document.body
   fireEvent.keyDown(on, { key: name, ...more });
 const row = (name: RegExp) =>
   waitFor(() => {
-    const found = screen
+    const found = within(document.querySelector(".crt-map-sidebar") as HTMLElement)
       .getAllByRole("button", { name })
       .find((button) => button.matches(".crt-map-event-item"));
     if (!found) throw new Error(`no row for ${name}`);

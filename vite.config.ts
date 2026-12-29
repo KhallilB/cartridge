@@ -9,6 +9,7 @@ export default defineConfig({
     strictPort: true,
   },
   test: {
+    dir: "src",
     setupFiles: ["src/testing/setup.ts"],
     // Tests of the whole app wait several times, up to 4 s each (see setup.ts).
     testTimeout: 15_000,

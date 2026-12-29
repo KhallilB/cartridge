@@ -117,7 +117,8 @@ pub(super) async fn start_with(
     });
     let started = server.ask("thread/start", limits).await;
     let started = started.map_err(|_| NOT_LIMITED)?;
-    let whole = json!({ "threadId": started["thread"]["id"] });
+    let thread = started["thread"]["id"].clone();
+    let whole = json!({ "threadId": thread });
     let features = server.ask_list("experimentalFeature/list", whole.clone());
     let features = features.await.map_err(|_| NOT_LIMITED)?;
     let servers = server.ask_list("mcpServerStatus/list", whole);
@@ -143,7 +144,7 @@ pub(super) async fn start_with(
     if !servers.iter().any(|s| is_ours(s) && has_tools(s)) {
         return Err(stopped("Codex could not reach Cartridge's tools."));
     }
-    Ok(Chat { _server: server })
+    Ok(Chat { server, thread })
 }
 
 /// Turns off each skill the person has. `None` if any of them can't be read.
@@ -232,6 +233,7 @@ struct Server {
 struct Message {
     id: Value,
     method: String,
+    params: Value,
     result: Value,
 }
 
@@ -303,18 +305,108 @@ impl Server {
 
 /// One conversation. Dropping it ends Codex.
 pub struct Chat {
-    _server: Server,
+    server: Server,
+    thread: Value,
 }
 
 impl Chat {
-    /// Refuses every message until the rest of CRT-141.
     pub async fn send(
         &mut self,
-        _prompt: &str,
-        _cancel: &CancellationToken,
-        _on_text: impl FnMut(&str) + Send,
+        prompt: &str,
+        cancel: &CancellationToken,
+        mut on_text: impl FnMut(&str) + Send,
     ) -> Result<String, AgentError> {
-        Err(NOT_LIMITED)
+        let input = json!({ "type": "text", "text": prompt });
+        let message = json!({ "threadId": self.thread, "input": [input] });
+        let asked = self.server.send("turn/start", message)?;
+        let mut reply = Reply::default();
+        // `Null` until Codex has named the turn that answers this message.
+        let mut turn = Value::Null;
+        loop {
+            let message = tokio::select! {
+                () = cancel.cancelled() => return Err(stopped("Codex was stopped.")),
+                message = self.server.next() => message?,
+            };
+            if message.id == asked {
+                turn = message.result["turn"]["id"].clone();
+                if !turn.is_string() {
+                    return Err(stopped("Codex did not take the message."));
+                }
+            }
+            let params = &message.params;
+            let item = &params["item"];
+            let in_turn = turn.is_string() && params["turnId"] == turn;
+            match message.method.as_str() {
+                "item/started" | "item/completed" if !is_allowed(item) => return Err(NOT_LIMITED),
+                "item/started" if item["type"] == "mcpToolCall" && !in_turn => {
+                    return Err(stopped("Codex went on with an earlier message."));
+                }
+                "item/agentMessage/delta" if in_turn => {
+                    reply.show(&params["itemId"], &params["delta"], &mut on_text);
+                }
+                "item/completed" if in_turn && item["type"] == "agentMessage" => {
+                    reply.finish(&item["id"], &item["text"], &mut on_text);
+                }
+                "turn/completed" if turn.is_string() && params["turn"]["id"] == turn => {
+                    return match params["turn"]["status"].as_str() {
+                        Some("completed") => Ok(reply.text()),
+                        _ => Err(stopped("Codex could not answer.")),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Whether a chat may do this. Anything new in Codex counts as a tool that isn't ours.
+fn is_allowed(item: &Value) -> bool {
+    let kind = item["type"].as_str().unwrap_or_default();
+    match (kind, item["server"].as_str(), item["tool"].as_str()) {
+        ("userMessage" | "agentMessage" | "reasoning" | "plan" | "contextCompaction", ..) => true,
+        ("mcpToolCall", Some(SERVER_NAME), _) => true,
+        // Codex's own. They ask every server that is on, and only ours is.
+        ("mcpToolCall", Some("codex"), Some(tool)) => tool.starts_with("list_mcp_resource"),
+        _ => false,
+    }
+}
+
+/// The messages of one turn. Codex may send one again, so only finished ones are the reply.
+#[derive(Default)]
+struct Reply {
+    finished: Vec<(Value, String)>,
+    /// Messages already on screen, the latest last.
+    shown: Vec<Value>,
+}
+
+impl Reply {
+    fn show(&mut self, id: &Value, text: &Value, on_text: &mut impl FnMut(&str)) {
+        let text = text.as_str().unwrap_or_default();
+        if text.is_empty() {
+            return;
+        }
+        if self.shown.last() == Some(id) {
+            return on_text(text);
+        }
+        let gap = if self.shown.is_empty() { "" } else { "\n\n" };
+        on_text(&format!("{gap}{text}"));
+        self.shown.push(id.clone());
+    }
+
+    fn finish(&mut self, id: &Value, text: &Value, on_text: &mut impl FnMut(&str)) {
+        // Some models send a message only once it is whole.
+        if !self.shown.contains(id) {
+            self.show(id, text, on_text);
+        }
+        let text = text.as_str().unwrap_or_default().to_owned();
+        self.finished.retain(|(finished, _)| finished != id);
+        self.finished.push((id.clone(), text));
+    }
+
+    fn text(self) -> String {
+        let texts = self.finished.into_iter().map(|(_, text)| text);
+        let texts: Vec<_> = texts.filter(|text| !text.is_empty()).collect();
+        texts.join("\n\n")
     }
 }
 

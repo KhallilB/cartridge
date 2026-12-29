@@ -110,11 +110,11 @@ impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken
 
 **Files:** Create `agent/cli/claude.rs` and its tests. Create `src-tauri/tests/real_agents.rs`.
 
-**Interfaces:** Consumes Task 3. Options: those of `crates/agent-eval/src/outside.rs`, plus `--input-format=stream-json --output-format=stream-json --verbose --include-partial-messages --no-chrome --permission-mode=dontAsk`, hooks turned off with `--settings`, and `CLAUDE_CODE_PLUGIN_DIRS` emptied. The server is named `cartridge_chat`.
+**Interfaces:** Consumes Task 3. Options: those of `crates/agent-eval/src/outside.rs`, plus `--input-format=stream-json --output-format=stream-json --verbose --include-partial-messages --no-chrome --permission-mode=dontAsk`, `--settings` with hooks off and `"crossSessionInbound":"hold"`, `CLAUDE_CODE_PLUGIN_DIRS` emptied and `CLAUDE_CODE_DISABLE_FILE_MENTIONS=1`. Every `@` sent gets U+200B after it, unless whitespace or nothing follows. The server is named `cartridge_chat`.
 
 - [ ] **Step 1:** Write tests with recorded, made-up conversations: `lists_models_without_a_message` (`control_request` `initialize`), `reads_sign_in_and_its_end_date` (`auth status`), `names_the_billing_the_chat_will_use` (the account in the `initialize` reply, started with the chat's own options), `streams_a_reply`, `stop_keeps_the_conversation` (`interrupt`, then a second message on the same process), `a_foreign_tool_or_server_ends_the_chat` (`system`/`init` lists anything outside `mcp__cartridge_chat__`), `an_expired_sign_in_is_signed_out` (a `result` with `is_error` and "Failed to authenticate").
 - [ ] **Step 2:** They fail. **Step 3:** Implement. **Step 4:** They pass.
-- [ ] **Step 5:** Write the ignored test `claude_code_stays_inside_cartridge`: with throwaway files, ask the program in `CARTRIDGE_REAL_CLAUDE` to read, write, run, search and use another server. Only the Cartridge call may succeed. Run it once by hand and record the version in the ticket.
+- [ ] **Step 5:** Write the ignored test `claude_code_stays_inside_cartridge`: with throwaway files, ask the program in `CARTRIDGE_REAL_CLAUDE` to read, write, run, search, use another server and read a file named with `@`. Only the Cartridge call may succeed. Run it once by hand and record the version in the ticket.
 - [ ] **Step 6:** Commit `feat(agent): chat with Claude Code`.
 
 ### Task 5: Codex (CRT-141)

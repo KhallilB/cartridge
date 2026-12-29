@@ -309,15 +309,15 @@ async fn reads_sign_in() {
 #[tokio::test]
 async fn needs_no_sign_in_when_the_model_service_asks_for_none() {
     let nobody = |requires: bool| json!({ "account": null, "requiresOpenaiAuth": requires });
-    // `login status` fails for each of these.
-    let check = async |account: Value| {
+    let check_after = async |exit: i32, account: Value| {
         let steps = [
             answers(1, "initialize", json!({})),
             answers(2, "account/read", account),
         ];
-        let codex = Codex::new(steps.concat()).on("login", json!([{ "exit": 1 }]));
+        let codex = Codex::new(steps.concat()).on("login", json!([{ "exit": exit }]));
         check_with(&|args| codex.launch(args)).await
     };
+    let check = |account| check_after(1, account);
     let ready = |billing: &str| AgentState::Ready {
         billing: Billing::Other(billing.into()),
         sign_in_ends: None,
@@ -326,9 +326,12 @@ async fn needs_no_sign_in_when_the_model_service_asks_for_none() {
     // A service with its own sign-in, such as Amazon Bedrock, still has an account.
     let elsewhere = json!({ "account": { "type": "amazonBedrock" }, "requiresOpenaiAuth": false });
     assert_eq!(check(elsewhere).await, ready("amazonBedrock"));
-    assert_eq!(check(nobody(true)).await, AgentState::SignedOut);
-    let unsaid = json!({ "account": null });
-    assert_eq!(check(unsaid).await, AgentState::SignedOut);
+    // `login status` can pass on a stored sign-in that no longer works.
+    for exit in [0, 1] {
+        for account in [nobody(true), json!({ "account": null })] {
+            assert_eq!(check_after(exit, account).await, AgentState::SignedOut);
+        }
+    }
 
     // The listed models are OpenAI's, so only the person's own default is offered.
     let listed = [json!({ "id": "made-up", "displayName": "Made Up", "hidden": false })];

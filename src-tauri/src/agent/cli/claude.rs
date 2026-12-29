@@ -247,7 +247,7 @@ impl Chat {
         let message = json!({ "role": "user", "content": defused(prompt) });
         program.send(&json!({ "type": "user", "message": message }))?;
         // Streamed pieces can be cut off or repeated, so the reply is what was finished.
-        let (mut reply, mut shown) = (Vec::new(), false);
+        let (mut reply, mut shown, mut used_tool) = (Vec::new(), false, false);
         // A stopped reply has ended once both of these have arrived.
         let (mut stopping, mut stop_answered, mut ended) = (false, false, false);
         loop {
@@ -293,6 +293,7 @@ impl Chat {
                         if foreign(block) {
                             return Err(NOT_LIMITED);
                         }
+                        used_tool |= block["type"] == "tool_use";
                         // The program marks its own notices with `error`.
                         let own = message["error"].is_null();
                         let text = block["text"].as_str().filter(|_| own);
@@ -316,7 +317,8 @@ impl Chat {
                         return Err(NOT_LIMITED);
                     }
                     let reply = reply.join("\n\n");
-                    if reply.trim().is_empty() {
+                    // As in an API chat, a turn that used a tool may end without words.
+                    if reply.trim().is_empty() && !used_tool {
                         return Err(stopped("Claude Code sent an empty reply."));
                     }
                     return Ok(reply);

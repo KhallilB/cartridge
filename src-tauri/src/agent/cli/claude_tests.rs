@@ -716,3 +716,26 @@ async fn an_end_date_that_cannot_be_read_is_not_ready() {
     let unsaid = json!([{ "loggedIn": true }]);
     assert_eq!(checked(unsaid, account).await, ready(Billing::SignIn, None));
 }
+
+#[tokio::test]
+async fn a_turn_that_used_a_tool_may_end_without_words() {
+    let script = Script::new();
+    let used = part(json!({ "type": "tool_use", "name": "mcp__cartridge_chat__entity_names" }));
+    let mut chat = chat(
+        &script,
+        json!([
+            heard("first"),
+            { "print": [limited(), used, done()] },
+            heard("second"),
+            { "print": [limited(), done()] },
+        ]),
+    )
+    .await;
+
+    let (first, _) = send(&mut chat, "first").await;
+    // The tool belonged to the first turn, so it doesn't excuse the second.
+    let (second, _) = send(&mut chat, "second").await;
+
+    assert_eq!(first.as_deref(), Ok(""));
+    assert!(matches!(second, Err(AgentError::Stopped(_))), "{second:?}");
+}

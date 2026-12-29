@@ -403,6 +403,7 @@ impl Chat {
                     streamed.push_str(event["delta"]["text"].as_str().unwrap_or_default());
                     if let Some(name) = event["message"]["model"].as_str() {
                         name.clone_into(&mut model);
+                        self.meter.answered_by(name);
                     }
                     if let Some(used) = tokens.count(event) {
                         self.meter.fill(used, None);

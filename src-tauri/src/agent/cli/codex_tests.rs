@@ -1049,6 +1049,8 @@ async fn one_models_limit_is_never_the_whole_plans() {
                 "a_model": bucket(json!("Made-up Model")),
                 "codex": bucket(Value::Null),
                 "unnamed": bucket(Value::Null),
+                // The window refuses a blank name, and the whole answer with it.
+                " ": bucket(Value::Null),
             }}),
             vec![plans.clone(), models("Made-up Model"), models("unnamed")],
         ),

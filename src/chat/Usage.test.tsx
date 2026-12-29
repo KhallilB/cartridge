@@ -522,8 +522,9 @@ describe("the plan in the picker", () => {
   });
 
   const NOT_AVAILABLE = "Your Codex planUsage isn't available right now.";
+  const NO_LIMIT = "Your Codex planNo plan limits on this account.";
   it.each<[string, () => Promise<PlanUsage>, string]>([
-    ["a plan with no limit", async () => ({ status: "no_plan_limit" }), ""],
+    ["a plan with no limit", async () => ({ status: "no_plan_limit" }), NO_LIMIT],
     ["not available", async () => ({ status: "not_available" }), NOT_AVAILABLE],
     ["a read that fails", () => Promise.reject(new Error("made up")), NOT_AVAILABLE],
   ])("still lets you choose with %s", async (_, planUsage, said) => {

@@ -17,15 +17,14 @@ export interface UsageSectionProps {
 
 /** How much of the plan and of this chat is used. */
 export function UsageSection({ kind, plan, room, tokens }: UsageSectionProps) {
-  const shown = plan?.status === "no_plan_limit" ? null : kind;
-  if (!shown && !room && !tokens) return null;
+  if (!kind && !room && !tokens) return null;
   return (
     <section className="crt-usage" aria-label="Usage">
-      {(shown || room) && (
+      {(kind || room) && (
         <div className="crt-usage-plan" data-room={room || undefined}>
-          {shown && (
+          {kind && (
             <>
-              <p className="crt-usage-title">Your {PLAN_NAMES[shown]} plan</p>
+              <p className="crt-usage-title">Your {PLAN_NAMES[kind]} plan</p>
               <Limits plan={plan} />
             </>
           )}
@@ -59,6 +58,7 @@ function ChatSize({ used, window: size }: NonNullable<ChatUsage["tokens"]>) {
 function Limits({ plan }: { readonly plan: Plan | undefined }) {
   if (!plan) return <p>Checking…</p>;
   if (plan.status === "not_available") return <p>Usage isn't available right now.</p>;
+  if (plan.status === "no_plan_limit") return <p>No plan limits on this account.</p>;
   const now = Date.now();
   return plan.limits.map((limit, row) => {
     const isOver = hasReset(limit, now);

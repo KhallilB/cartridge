@@ -239,6 +239,9 @@ pub struct AgentStatus {
     pub model: Option<String>,
     pub base_url: Option<String>,
     pub has_key: bool,
+    /// The agent program the chat uses, instead of a provider.
+    #[serde(default)]
+    pub cli: Option<CliKind>,
 }
 
 #[derive(Clone)]
@@ -332,9 +335,17 @@ impl AgentConfigStore {
     }
 
     pub fn status(&self) -> Result<AgentStatus, AgentError> {
-        // Nothing on screen knows agent programs yet, so one reads as not set up.
-        let Some(SavedAgent::Api(cfg)) = self.saved()? else {
-            return Ok(AgentStatus::default());
+        let cfg = match self.saved()? {
+            None => return Ok(AgentStatus::default()),
+            Some(SavedAgent::Cli { cli, model }) => {
+                return Ok(AgentStatus {
+                    configured: true,
+                    model,
+                    cli: Some(cli),
+                    ..AgentStatus::default()
+                });
+            }
+            Some(SavedAgent::Api(cfg)) => cfg,
         };
         let has_key = self
             .secrets
@@ -389,6 +400,7 @@ fn status_from(cfg: AgentConfig, has_key: bool) -> AgentStatus {
         model: Some(cfg.model),
         base_url: cfg.base_url,
         has_key,
+        cli: None,
     }
 }
 

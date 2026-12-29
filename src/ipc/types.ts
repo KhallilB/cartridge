@@ -397,12 +397,40 @@ export interface AgentConfigureInput {
   readonly api_key?: string | null;
 }
 
+/** The agent programs a chat may use. */
+export type CliKind = "claude_code" | "codex";
+
+export type CliState =
+  | {
+      readonly status: "ready";
+      /** `other` is another cloud or gateway, which is not a sign-in. */
+      readonly billing: "sign_in" | "api_key" | "other";
+      readonly signInEnds: string | null;
+    }
+  | { readonly status: "signed_out" | "not_found" | "helper_missing" }
+  | { readonly status: "unusable"; readonly reason: string };
+
+export interface CliModel {
+  readonly id: string;
+  readonly name: string;
+  readonly isDefault: boolean;
+}
+
+export interface CliAgent {
+  readonly kind: CliKind;
+  readonly state: CliState;
+  /** Empty still leaves the agent's default model. */
+  readonly models: readonly CliModel[];
+}
+
 export interface AgentStatus {
   readonly configured: boolean;
   readonly provider: ProviderKind | null;
   readonly model: string | null;
   readonly base_url: string | null;
   readonly has_key: boolean;
+  /** The agent program the chat uses, instead of a provider. */
+  readonly cli: CliKind | null;
 }
 
 /** A model served by an app on this computer. */

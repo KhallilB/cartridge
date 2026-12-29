@@ -20,6 +20,7 @@ function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
       model: input.model,
       base_url: input.base_url ?? null,
       has_key: true,
+      cli: null,
     })),
     status: vi.fn(async () => ({
       configured: true,
@@ -27,6 +28,7 @@ function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
       model: "claude-sonnet-4",
       base_url: null,
       has_key: true,
+      cli: null,
     })),
     testConnection: vi.fn(async () => ({
       ok: true,
@@ -57,6 +59,7 @@ const SET_UP: AgentStatus = {
   model: "claude-sonnet-4",
   base_url: null,
   has_key: true,
+  cli: null,
 };
 
 const makeProp = (id: string, entityId: string, val: number): ProposalSummary => ({
@@ -479,6 +482,7 @@ describe("AgentChatPane", () => {
           model: "qwen2.5-coder",
           base_url: null,
           has_key: false,
+          cli: null,
         }}
         onSetUpAgent={onSetUpAgent}
       />,

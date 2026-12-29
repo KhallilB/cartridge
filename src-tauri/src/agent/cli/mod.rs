@@ -73,7 +73,7 @@ pub enum Billing {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "status", rename_all = "snake_case")]
 pub enum AgentState {
     Ready {
         billing: Billing,

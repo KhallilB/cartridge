@@ -10,6 +10,10 @@ import type {
   CheckpointListResponse,
   CheckpointPinnedEvent,
   CheckpointRecord,
+  CliAgent,
+  CliKind,
+  CliModel,
+  CliState,
   CommandMeta,
   DerivedListItem,
   DerivedValue,
@@ -1031,7 +1035,45 @@ export function parseAgentStatus(raw: unknown): ParseResult<AgentStatus> {
   const base_url = raw.base_url ?? null;
   if (provider !== null && !isProviderKind(provider)) return fail("invalid AgentStatus.provider");
   if (!isNullableStr(model) || !isNullableStr(base_url)) return fail("invalid AgentStatus fields");
-  return ok({ configured: raw.configured, provider, model, base_url, has_key: raw.has_key });
+  const cli = raw.cli ?? null;
+  if (cli !== null && !isCliKind(cli)) return fail("invalid AgentStatus.cli");
+  return ok({ configured: raw.configured, provider, model, base_url, has_key: raw.has_key, cli });
+}
+
+const isCliKind = (v: unknown): v is CliKind => v === "claude_code" || v === "codex";
+
+function parseCliState(raw: unknown): ParseResult<CliState> {
+  if (!isRecord(raw)) return fail("invalid agent state");
+  const { status, billing, reason } = raw;
+  if (status === "signed_out" || status === "not_found" || status === "helper_missing") {
+    return ok({ status });
+  }
+  if (status === "unusable" && isNonEmpty(reason)) return ok({ status, reason });
+  const signInEnds = raw.sign_in_ends ?? null;
+  if (status !== "ready" || !isNullableStr(signInEnds)) return fail("invalid agent state");
+  if (billing === "sign_in" || billing === "api_key") return ok({ status, billing, signInEnds });
+  return isRecord(billing) && typeof billing.other === "string"
+    ? ok({ status, billing: "other", signInEnds })
+    : fail("invalid agent billing");
+}
+
+function parseCliModel(raw: unknown): ParseResult<CliModel> {
+  return isRecord(raw) &&
+    isNonEmpty(raw.id) &&
+    isNonEmpty(raw.name) &&
+    typeof raw.is_default === "boolean"
+    ? ok({ id: raw.id, name: raw.name, isDefault: raw.is_default })
+    : fail("invalid agent model");
+}
+
+export function parseCliAgents(raw: unknown): ParseResult<readonly CliAgent[]> {
+  return parseArray(raw, "agents", (item) => {
+    if (!isRecord(item) || !isCliKind(item.kind)) return fail("invalid agent");
+    const state = parseCliState(item.state);
+    if (!state.ok) return state;
+    const models = parseArray(item.models, "models", parseCliModel);
+    return models.ok ? ok({ kind: item.kind, state: state.value, models: models.value }) : models;
+  });
 }
 
 export function parseAgentTestResult(raw: unknown): ParseResult<AgentTestResult> {

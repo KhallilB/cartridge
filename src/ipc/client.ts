@@ -6,6 +6,8 @@ import {
   type AgentStatus,
   type AgentTestResult,
   type AgentTurnReply,
+  type CliAgent,
+  type CliKind,
   type CommandMeta,
   type ConnectableAgentId,
   type EntitySchemasResponse,
@@ -14,6 +16,7 @@ import {
   type LocalModel,
   type McpConnection,
   type OutsideAgent,
+  type ParseResult,
   type ProjectSnapshot,
   type ProposalSummary,
   STUDIO_EVENT_CHANNEL,
@@ -21,6 +24,7 @@ import {
   parseAgentStatus,
   parseAgentTestResult,
   parseAgentTurnReply,
+  parseCliAgents,
   parseCommandMetaList,
   parseErrorPayload,
   parseLocalModels,
@@ -60,6 +64,15 @@ export interface AgentAccess {
   newChat(projectId: string): Promise<void>;
 }
 
+/** Desktop only. The chat's agent programs: Claude Code and Codex. */
+export interface CliAgentAccess {
+  /** Checks both, or only one. Sends nothing to a model. */
+  list(kind?: CliKind): Promise<readonly CliAgent[]>;
+  /** A null model keeps the agent's own default. */
+  choose(kind: CliKind, model: string | null): Promise<AgentStatus>;
+  setProgram(kind: CliKind, path: string): Promise<void>;
+}
+
 export interface StudioClient {
   readonly mode: "tauri" | "preview";
   listCommands(): Promise<readonly CommandMeta[]>;
@@ -78,6 +91,7 @@ export interface StudioClient {
   }): Promise<ArrayBuffer>;
   readonly mcp?: McpAccess;
   readonly agent?: AgentAccess;
+  readonly cliAgents?: CliAgentAccess;
   emitPreviewEvent?: (event: StudioEvent) => void;
 }
 
@@ -90,6 +104,21 @@ const defaultTauriTransport: TauriTransport = {
   invoke: (cmd, args) => tauriInvoke<unknown>(cmd, args),
   listen: (event, handler) => tauriListen<unknown>(event, handler),
 };
+
+async function call<T>(
+  transport: TauriTransport,
+  command: string,
+  args: Record<string, unknown>,
+  parse: (raw: unknown) => ParseResult<T>,
+): Promise<T> {
+  try {
+    const parsed = parse(await transport.invoke(command, args));
+    if (parsed.ok) return parsed.value;
+    throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+  } catch (err) {
+    throw parseErrorPayload(err);
+  }
+}
 
 export function createTauriStudioClient(
   transport: TauriTransport = defaultTauriTransport,
@@ -247,6 +276,15 @@ export function createTauriStudioClient(
         } catch (err) {
           throw parseErrorPayload(err);
         }
+      },
+    },
+    cliAgents: {
+      list: (kind) => call(transport, "agent_cli_list", { kind }, parseCliAgents),
+      choose: (kind, model) =>
+        call(transport, "agent_choose_cli", { kind, model }, parseAgentStatus),
+      async setProgram(kind, path) {
+        const done = () => ({ ok: true as const, value: undefined });
+        await call(transport, "agent_set_program", { kind, path }, done);
       },
     },
     subscribeStudioEvents(onEvent, onTransportError, onSubscribed) {

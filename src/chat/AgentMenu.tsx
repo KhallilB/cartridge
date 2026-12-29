@@ -19,7 +19,6 @@ import { OWN_DEFAULT, modelChoices, stateLine } from "./AgentPicker";
 import { BILLED, CLI_KINDS, CLI_NAMES, EFFORT_NAMES, agentLabel, effortFor } from "./agents";
 
 type Looks = Partial<Record<CliKind, CliAgent>>;
-type Choice = Parameters<CliAgentAccess["choose"]>;
 
 const NO_MODELS: CliAgent["models"] = [];
 const DEFAULT_EFFORT = "default";
@@ -102,41 +101,33 @@ export function AgentMenu(props: AgentMenuProps) {
     });
   };
 
-  const latest = useRef(status);
-  latest.current = status;
+  const latest = useRef({ status, busy });
+  latest.current = { status, busy };
   const saving = useRef(Promise.resolve());
-  /** One at a time, each made from what the one before it saved. */
-  const save = (choiceAfter: (now: AgentStatus | null) => Choice | null) => {
+  const failures = useRef(0);
+  /** One at a time, each on top of what the one before it saved. A failure or a reply drops the rest. */
+  const save = (change: Partial<Pick<AgentStatus, "cli" | "model" | "effort">>) => {
+    const before = failures.current;
     saving.current = saving.current.then(async () => {
-      const before = latest.current;
-      const choice = choiceAfter(before);
-      if (!choice) return;
+      const { status: now, busy } = latest.current;
+      const { cli, model = null } = { ...now, ...change };
+      if (!cli || busy || failures.current !== before) return;
+      // An effort belongs to the agent it was chosen for.
+      const asked = now && { ...now, ...change, cli: now.cli };
+      const effort = effortFor(asked, cli, listed?.[cli]?.models ?? NO_MODELS, model);
+      setLostEffort(Boolean(asked?.effort) && !effort);
       try {
-        const next = await agents.choose(...choice);
-        latest.current = next;
+        const next = await agents.choose(cli, model, effort);
+        latest.current = { ...latest.current, status: next };
         onStatus(next);
       } catch (err) {
+        failures.current++;
         // The reason shows in the chat, behind this.
         setOpen(false);
         onError(parseErrorPayload(err).message);
       }
     });
   };
-  const modelsOf = (kind: CliKind) => listed?.[kind]?.models ?? NO_MODELS;
-  const pickModel = (kind: CliKind, value: string) =>
-    save((now) => {
-      const model = value === OWN_DEFAULT ? null : value;
-      const effort = effortFor(now, kind, modelsOf(kind), model);
-      setLostEffort(Boolean(now?.effort) && !effort);
-      return [kind, model, effort];
-    });
-  const pickEffort = (effort: Effort | null) =>
-    save((now) => {
-      if (!now?.cli) return null;
-      setLostEffort(false);
-      const wanted = { ...now, effort };
-      return [now.cli, now.model, effortFor(wanted, now.cli, modelsOf(now.cli), now.model)];
-    });
 
   const current = listed && modelInUse(listed, status);
   return (
@@ -194,7 +185,7 @@ export function AgentMenu(props: AgentMenuProps) {
           status={status}
           busy={busy}
           search={search}
-          onPick={(value) => pickModel(browsed, value)}
+          onPick={(value) => save({ cli: browsed, model: value === OWN_DEFAULT ? null : value })}
         />
         <Popover.Footer>
           {current && (
@@ -205,7 +196,7 @@ export function AgentMenu(props: AgentMenuProps) {
               }
               saved={status?.effort ?? null}
               busy={busy}
-              onPick={pickEffort}
+              onPick={(effort) => save({ effort })}
             />
           )}
           <output className="wb-palette-meta">{lostEffort && "Effort is back to Default."}</output>

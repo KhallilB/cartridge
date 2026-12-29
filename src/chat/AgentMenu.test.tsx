@@ -71,13 +71,20 @@ function makeAgents(looks: Looks = {}) {
 function show(props: Partial<AgentMenuProps> = {}) {
   const agents = makeAgents();
   const spies = { onSettings: vi.fn(), onError: vi.fn() };
-  const { status = NOTHING_SAVED, ...rest } = props;
-  const menu = (now: AgentStatus | null) => (
-    <AgentMenu agents={agents} status={now} onStatus={onStatus} {...spies} {...rest} />
+  let { status = NOTHING_SAVED, ...rest } = props;
+  const menu = () => (
+    <AgentMenu agents={agents} status={status} onStatus={onStatus} {...spies} {...rest} />
   );
-  const onStatus = vi.fn((next: AgentStatus) => view.rerender(menu(next)));
-  const view = render(menu(status));
-  return { agents, onStatus, ...spies };
+  const onStatus = vi.fn((next: AgentStatus) => {
+    status = next;
+    view.rerender(menu());
+  });
+  const view = render(menu());
+  const startReply = () => {
+    rest = { ...rest, busy: true };
+    view.rerender(menu());
+  };
+  return { agents, onStatus, startReply, ...spies };
 }
 
 const trigger = (name: string) =>
@@ -427,6 +434,55 @@ describe("AgentMenu", () => {
       expect(agents.choose.mock.calls).toEqual([[kind, "made-small", after]]);
       const said = screen.queryByText("Effort is back to Default.");
       expect(said !== null).toBe(after === null);
+    });
+
+    /** Picks a model that lists only Low, then an effort, before the first save ends. */
+    const pickBoth = async (then: string) => {
+      const agents = makeAgents();
+      let end = { save: () => {}, fail: () => {} };
+      agents.choose.mockImplementationOnce(
+        (cli, model, effort) =>
+          new Promise((resolve, reject) => {
+            end = {
+              save: () => resolve(saved({ cli, model, effort })),
+              fail: () => reject({ code: "INTERNAL", message: "disk is full" }),
+            };
+          }),
+      );
+      const shown = show({ agents, status: saved({ cli: "codex", effort: "low" }) });
+      await open();
+      fireEvent.click(await item("Made-up Small"));
+      fireEvent.click(effort(then));
+      await waitFor(() => expect(agents.choose).toHaveBeenCalledTimes(1));
+      return { ...shown, agents, end };
+    };
+
+    it("drops what waits behind a save that fails, so that the reason stays", async () => {
+      const { agents, onStatus, onError, end } = await pickBoth("High");
+      await act(async () => end.fail());
+      expect(onError.mock.calls).toEqual([["disk is full"]]);
+      expect(agents.choose).toHaveBeenCalledTimes(1);
+      expect(onStatus).not.toHaveBeenCalled();
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await open();
+      fireEvent.click(await item("Made-up Small"));
+      await waitFor(() => expect(onStatus).toHaveBeenCalledTimes(1));
+    });
+
+    it("saves nothing that still waits when a reply starts", async () => {
+      const { agents, onStatus, startReply, end } = await pickBoth("Default (low)");
+      startReply();
+      await act(async () => end.save());
+      expect(onStatus).toHaveBeenCalledTimes(1);
+      expect(agents.choose).toHaveBeenCalledTimes(1);
+    });
+
+    it("says so when the model picked just before it lacks the effort", async () => {
+      const { agents, end } = await pickBoth("High");
+      await act(async () => end.save());
+      expect(agents.choose).toHaveBeenLastCalledWith("codex", "made-small", null);
+      expect(screen.getByText("Effort is back to Default.")).toBeTruthy();
     });
 
     it("saves an effort for the model picked just before it", async () => {

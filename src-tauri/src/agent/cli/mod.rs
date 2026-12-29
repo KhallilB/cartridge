@@ -15,7 +15,7 @@ mod process_tests;
 mod tests;
 
 use std::env::consts::EXE_SUFFIX;
-use std::fs::File;
+use std::fs::{self, File};
 use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -28,9 +28,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::AgentError;
 use crate::mcp::outside_agents::{is_program, AgentPlaces};
+use process::Launch;
 
 /// What an agent calls Cartridge's tool server. The person may already have a `cartridge` one.
 pub const SERVER_NAME: &str = "cartridge_chat";
+const VERSION_LIMIT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -272,6 +274,35 @@ pub fn startable(path: &Path) -> bool {
     let mut start = Vec::new();
     let read = File::open(path).and_then(|file| file.take(4).read_to_end(&mut start));
     read.is_ok() && headers.iter().any(|header| start.starts_with(header))
+}
+
+/// Whether the program says which version it is, the way this agent words it.
+pub async fn answers_as(cli: CliKind, program: &Path) -> bool {
+    let launch = Launch {
+        program: program.into(),
+        args: vec!["--version".into()],
+        env: Vec::new(),
+    };
+    let answer = process::run(launch, VERSION_LIMIT).await;
+    let answer = answer.ok().filter(|answer| answer.success);
+    answer.is_some_and(|answer| match cli {
+        CliKind::ClaudeCode => answer.text.contains("(Claude Code)"),
+        CliKind::Codex => answer.text.starts_with("codex-cli "),
+        _ => false,
+    })
+}
+
+/// The file picker may follow npm's link. `node` is beside the link, so that is what to keep.
+pub fn as_linked(cli: CliKind, picked: &Path) -> PathBuf {
+    let modules = picked
+        .ancestors()
+        .find(|folder| folder.ends_with("lib/node_modules"));
+    let prefix = modules.and_then(|modules| modules.parent()?.parent());
+    let link = prefix.map(|prefix| prefix.join("bin").join(cli.program()));
+    let target = fs::canonicalize(picked).ok();
+    let leads_there = |link: &PathBuf| target.is_some() && fs::canonicalize(link).ok() == target;
+    link.filter(leads_there)
+        .unwrap_or_else(|| picked.to_owned())
 }
 
 /// The program to start, or why this agent can't be used.

@@ -167,12 +167,27 @@ async fn an_agent_that_hangs_or_cant_list_models_hides_nothing() {
     assert_eq!(listed, expected);
 }
 
+/// A shell script in the folder, which may be picked as an agent.
+#[cfg(unix)]
+fn script(folder: &tempfile::TempDir, name: &str, body: &str) -> PathBuf {
+    let path = put(folder, name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script");
+    path
+}
+
+/// A stand-in that only says its version, as each agent words it.
+#[cfg(unix)]
+fn says(folder: &tempfile::TempDir, name: &str, version: &str) -> PathBuf {
+    script(folder, name, &format!("echo '{version}'"))
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn a_picked_program_is_kept_and_its_agent_looked_at_again() {
     let (dir, host, ..) = setup_host("picked-program").await;
     let folder = tempfile::tempdir().expect("folder");
-    let picked = put(&folder, &format!("made-up{EXE_SUFFIX}"));
-    // With no helper beside the app, no agent program is started.
+    let picked = says(&folder, "made-up", "codex-cli 1.0.0");
+    // With no helper beside the app, no agent is checked.
     let no_helper = folder.path().join("missing");
     let saved = || AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
 
@@ -190,6 +205,63 @@ async fn a_picked_program_is_kept_and_its_agent_looked_at_again() {
     };
     assert_eq!(looked.await, Ok(Some(expected)));
     assert_eq!(saved().program(CliKind::Codex), Some(picked));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_program_that_is_not_that_agent_is_never_saved() {
+    let (dir, host, ..) = setup_host("wrong-pick").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let no_helper = folder.path().join("missing");
+    let claude = says(&folder, "claude", "1.0.0 (Claude Code)");
+    let codex = says(&folder, "codex", "codex-cli 1.0.0");
+    let other = says(&folder, "other", "made-up 1.0.0");
+    let failing = script(&folder, "failing", "echo 'codex-cli 1.0.0'; exit 1");
+    let pick = |kind, path| host.program_picked(kind, Some(path), &no_helper);
+
+    pick(CliKind::ClaudeCode, &claude).await.expect("claude");
+    pick(CliKind::Codex, &codex).await.expect("codex");
+    for (kind, wrong, why) in [
+        (CliKind::Codex, &other, "That isn't Codex."),
+        (CliKind::Codex, &claude, "That isn't Codex."),
+        (CliKind::Codex, &failing, "That isn't Codex."),
+        (CliKind::ClaudeCode, &codex, "That isn't Claude Code."),
+    ] {
+        let refused = pick(kind, wrong).await;
+        assert_eq!(refused, Err(AgentError::InvalidParams(why.into())));
+    }
+
+    let saved = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    assert_eq!(saved.program(CliKind::ClaudeCode), Some(claude));
+    assert_eq!(saved.program(CliKind::Codex), Some(codex));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The file picker may follow npm's link, and `node` is beside the link only.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_npm_link_is_kept_when_the_picker_gives_what_it_leads_to() {
+    let (dir, host, ..) = setup_host("npm-pick").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let prefix = folder.path();
+    let package = prefix.join("lib/node_modules/@made-up/codex/bin");
+    std::fs::create_dir_all(&package).expect("package");
+    std::fs::create_dir(prefix.join("bin")).expect("bin");
+    let node = says(&folder, "made-up-node", "codex-cli 1.0.0");
+    std::fs::rename(node, prefix.join("bin/made-up-node")).expect("node");
+    let target = package.join("codex.js");
+    std::fs::rename(put(&folder, "codex.js"), &target).expect("target");
+    std::fs::write(&target, "#!/usr/bin/env made-up-node\n").expect("target");
+    let link = prefix.join("bin/codex");
+    std::os::unix::fs::symlink(&target, &link).expect("link");
+
+    let no_helper = prefix.join("missing");
+    let picked = host.program_picked(CliKind::Codex, Some(&target), &no_helper);
+    picked.await.expect("picked");
+
+    let saved = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    assert_eq!(saved.program(CliKind::Codex), Some(link));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

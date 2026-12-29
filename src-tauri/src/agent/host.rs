@@ -268,7 +268,17 @@ impl AgentHost {
         let Some(picked) = picked else {
             return Ok(None);
         };
-        self.set_program(cli, picked)?;
+        let cli = cli::choosable(cli)?;
+        let picked = cli::as_linked(cli, picked);
+        // Asked first, so a wrong pick never replaces a good one.
+        if cli::startable(&picked) {
+            let asked = cli::answers_as(cli, &picked);
+            if !self.running(&self.quitting, asked).await? {
+                let why = format!("That isn't {}.", cli.name());
+                return Err(AgentError::InvalidParams(why));
+            }
+        }
+        self.set_program(cli, &picked)?;
         let listed = self.list_cli(Some(cli), helper).await?;
         Ok(listed.into_iter().next())
     }

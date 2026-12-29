@@ -303,7 +303,9 @@ impl Chat {
         cancel: &CancellationToken,
         mut on_text: impl FnMut(&str) + Send,
     ) -> Result<String, AgentError> {
-        let input = json!({ "type": "text", "text": as_text(prompt) });
+        // Codex adds the person's skill file for a `$name`, unless a space nobody sees is in it.
+        let prompt = prompt.replace('$', "$\u{200B}");
+        let input = json!({ "type": "text", "text": prompt });
         let message = json!({ "threadId": self.thread, "input": [input] });
         let asked = self.server.send("turn/start", message)?;
         let mut reply = Reply::default();
@@ -354,19 +356,6 @@ impl Chat {
             }
         }
     }
-}
-
-/// Codex adds the person's skill file for a `$name`. An invisible space keeps it a plain word.
-fn as_text(prompt: &str) -> String {
-    let mut text = String::with_capacity(prompt.len());
-    let mut letters = prompt.chars().peekable();
-    while let Some(letter) = letters.next() {
-        text.push(letter);
-        if letter == '$' && letters.peek().is_some_and(|next| !next.is_whitespace()) {
-            text.push('\u{200B}');
-        }
-    }
-    text
 }
 
 /// Whether a chat may do this. Anything new in Codex counts as a tool that isn't ours.

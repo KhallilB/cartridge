@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use tokio::sync::Barrier;
 
+#[cfg(unix)]
+use super::process_tests::{assert_ends, Lifeline, Script};
 use super::{find, list, AgentModel, AgentState, Billing, CliAgent, CliKind, CHOICES};
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
@@ -200,4 +202,55 @@ fn no_agent_command_takes_a_path_from_the_window() {
     for (signature, _) in signatures.filter(|(s, _)| s.contains("fn agent_")) {
         assert!(!signature.to_lowercase().contains("path"), "{signature}");
     }
+}
+
+/// A stand-in agent that can be picked like a real one: it never answers, and shows when it ends.
+#[cfg(unix)]
+fn stuck_agent(folder: &tempfile::TempDir, steps: &Script, lifeline: &Lifeline) -> PathBuf {
+    let steps = steps.save("stuck.json", &lifeline.stubborn());
+    let agent = put(folder, "stuck");
+    let run = format!(
+        "#!/bin/sh\nSCRIPTED_AGENT='{}' exec '{}'\n",
+        steps.display(),
+        scripted_agent::PROGRAM
+    );
+    std::fs::write(&agent, run).expect("script");
+    agent
+}
+
+/// Read without waiting, so nothing else gets to run first.
+#[cfg(unix)]
+fn has_ended(program: tokio::net::TcpStream) -> bool {
+    use std::io::Read;
+    let mut program = program.into_std().expect("socket");
+    matches!(program.read(&mut [0]), Ok(0))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_newer_look_ends_the_older_one_and_quitting_ends_them_all() {
+    let (dir, host, ..) = setup_host("looks").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let (steps, lifeline) = (Script::new(), Lifeline::new().await);
+    let agent = stuck_agent(&folder, &steps, &lifeline);
+    host.set_program(CliKind::Codex, &agent).expect("picked");
+    let helper = put(&folder, "helper");
+    let look = || {
+        let (host, helper) = (Arc::clone(&host), helper.clone());
+        tokio::spawn(async move { host.list_cli(Some(CliKind::Codex), &helper).await })
+    };
+
+    let older = look();
+    let first = lifeline.connected().await;
+    let newer = look();
+    assert_ends(first).await;
+    assert_eq!(older.await.expect("joined"), Err(AgentError::Cancelled));
+
+    let second = lifeline.connected().await;
+    host.shut_down().await;
+    assert!(has_ended(second), "quitting left a program running");
+    assert_eq!(newer.await.expect("joined"), Err(AgentError::Cancelled));
+    let after = host.list_cli(Some(CliKind::Codex), &helper).await;
+    assert_eq!(after, Err(AgentError::Cancelled));
+    let _ = std::fs::remove_dir_all(&dir);
 }

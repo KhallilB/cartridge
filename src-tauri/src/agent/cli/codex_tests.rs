@@ -216,6 +216,13 @@ async fn send(chat: &mut Chat, on_text: impl FnMut(&str) + Send) -> Result<Strin
     timeout(DEADLINE, reply).await.expect("a reply in time")
 }
 
+/// Sends a message and presses Stop at the first text.
+async fn send_and_stop(chat: &mut Chat) -> Result<String, AgentError> {
+    let cancel = CancellationToken::new();
+    let reply = chat.send("made-up question", &cancel, |_| cancel.cancel());
+    timeout(DEADLINE, reply).await.expect("stopped in time")
+}
+
 /// How a message fails after one event.
 async fn failure(event: &Value) -> AgentError {
     let (_codex, mut chat) = answering(json!([event])).await;
@@ -567,4 +574,60 @@ async fn a_tool_that_is_not_cartridges_ends_the_chat() {
     // A script that an earlier message left running.
     let earlier = failure(&tool("before", SERVER_NAME, "made_up_tool")).await;
     assert_eq!(earlier.code(), "AGENT_STOPPED");
+}
+
+/// Codex answers a request to stop this turn. The turn must be named.
+fn interrupted(id: u64, turn: &str) -> Vec<Value> {
+    let stop = json!({ "threadId": "t1", "turnId": turn }).to_string();
+    let answer = json!({ "id": id, "result": {} });
+    let end = ends(turn, "interrupted", Value::Null);
+    vec![json!({ "expect": stop }), json!({ "print": [answer, end] })]
+}
+
+#[tokio::test]
+async fn stop_keeps_the_conversation() {
+    let mut steps = begins(7, "one");
+    steps.push(json!({ "print": [delta("one", "a", "stopped")] }));
+    steps.extend(interrupted(8, "one"));
+    steps.extend(begins(9, "two"));
+    let next = json!({ "type": "agentMessage", "id": "b", "text": "next" });
+    steps.push(json!({ "print": [
+        whole("a", "stopped too late"),
+        item("item/completed", "two", next),
+        completed("two"),
+    ] }));
+    let (_codex, mut chat) = chatting(steps).await;
+
+    assert_eq!(send_and_stop(&mut chat).await, Err(AgentError::Cancelled));
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok("next"));
+}
+
+#[tokio::test]
+async fn stop_waits_until_codex_has_named_the_turn() {
+    let mut steps = begins(7, "one");
+    steps.insert(1, json!({ "sleep_ms": 100 }));
+    steps.extend(interrupted(8, "one"));
+    let (_codex, mut chat) = chatting(steps).await;
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let reply = chat.send("made-up question", &cancel, |_| {});
+    let reply = timeout(DEADLINE, reply).await.expect("stopped in time");
+
+    assert_eq!(reply, Err(AgentError::Cancelled));
+}
+
+#[tokio::test]
+async fn only_codex_confirming_a_stop_counts_as_one() {
+    // It finished first, so a script it started may still be running.
+    let mut steps = begins(7, "one");
+    steps.push(json!({ "print": [delta("one", "a", "done")] }));
+    steps.push(json!({ "expect": "turn/interrupt" }));
+    steps.push(json!({ "print": [completed("one")] }));
+    let (_codex, mut chat) = chatting(steps).await;
+    let finished = send_and_stop(&mut chat).await.expect_err("not confirmed");
+    assert_eq!(finished.code(), "AGENT_STOPPED");
+
+    let by_itself = failure(&ends("one", "interrupted", Value::Null)).await;
+    assert_eq!(by_itself.code(), "AGENT_STOPPED");
 }

@@ -321,10 +321,15 @@ impl Chat {
         let asked = self.server.send("turn/start", message)?;
         let mut reply = Reply::default();
         // `Null` until Codex has named the turn that answers this message.
-        let mut turn = Value::Null;
+        let (mut turn, mut stopping) = (Value::Null, false);
         loop {
             let message = tokio::select! {
-                () = cancel.cancelled() => return Err(stopped("Codex was stopped.")),
+                () = cancel.cancelled(), if turn.is_string() && !stopping => {
+                    stopping = true;
+                    let stop = json!({ "threadId": self.thread, "turnId": turn });
+                    self.server.send("turn/interrupt", stop)?;
+                    continue;
+                }
                 message = self.server.next() => message?,
             };
             if message.id == asked {
@@ -348,8 +353,11 @@ impl Chat {
                     reply.finish(&item["id"], &item["text"], &mut on_text);
                 }
                 "turn/completed" if turn.is_string() && params["turn"]["id"] == turn => {
-                    return match params["turn"]["status"].as_str() {
-                        Some("completed") => Ok(reply.text()),
+                    return match (params["turn"]["status"].as_str(), stopping) {
+                        (Some("interrupted"), true) => Err(AgentError::Cancelled),
+                        (Some("completed"), false) => Ok(reply.text()),
+                        // Only an interrupted turn also ends the scripts it started.
+                        (_, true) => Err(stopped("Codex finished before it could be stopped.")),
                         _ => Err(stopped("Codex could not answer.")),
                     };
                 }

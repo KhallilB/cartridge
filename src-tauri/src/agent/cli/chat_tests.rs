@@ -99,9 +99,12 @@ struct App {
 
 impl App {
     async fn new(steps: Value) -> Self {
+        Self::with_bus(steps, EventBus::default()).await
+    }
+
+    async fn with_bus(steps: Value, events: EventBus) -> Self {
         let folder = tempfile::tempdir().expect("folder");
         let store = ProjectStore::open_unchecked(folder.path()).expect("store");
-        let events = EventBus::default();
         let writer = ProjectWriter::spawn(store, events.clone()).expect("writer");
         let mut registry = CommandRegistry::new();
         let let_tool_end = Arc::new(Semaphore::new(0));
@@ -553,19 +556,22 @@ async fn a_limit_that_fails_while_starting_ends_the_program_before_any_message()
     assert!(heard.is_err(), "it received a message");
 }
 
-/// More text at once than the event bus holds.
+/// More text at once than the app's event bus holds.
 const BURST: usize = 5_000;
 
 /// A reply with a burst of text that ends while a tool runs. Returns the tool's answer, how many
-/// calls the reply counted, and what the chat showed. `None` if this test missed an event.
-async fn reply_with_a_burst(tool_starts_during_it: bool) -> Option<(Value, usize, Vec<Value>)> {
+/// calls the reply counted, and what the chat showed, or `None` if the bus lost some of it.
+async fn reply_with_a_burst(
+    tool_starts_during_it: bool,
+    bus: EventBus,
+) -> (Value, usize, Option<Vec<Value>>) {
     let gate = Lifeline::new().await;
     let burst = vec![json!({ "text": "x" }); BURST];
-    let app = App::new(json!([
+    let steps = json!([
         { "expect": "first" }, { "connect": gate.address }, "hung_up", { "print": burst },
         { "connect": gate.address }, "hung_up", { "print": ["done"] },
-    ]))
-    .await;
+    ]);
+    let app = App::with_bus(steps, bus).await;
     let mut bus = app.events.subscribe();
     let shown = tokio::task::spawn_blocking(move || {
         let mut tools = Vec::new();
@@ -600,33 +606,35 @@ async fn reply_with_a_burst(tool_starts_during_it: bool) -> Option<(Value, usize
     let result = within(tool).await.expect("join");
     let reply = within(first).await.expect("join").expect("reply");
     assert_eq!(reply.content.len(), BURST);
-    let shown = within(shown).await.expect("join")?;
-    Some((result, reply.tool_calls, shown))
+    let shown = within(shown).await.expect("join");
+    (result, reply.tool_calls, shown)
 }
 
 async fn a_burst_leaves_the_tool_alone(tool_starts_during_it: bool) {
-    let mut checked = 0;
-    for _ in 0..5 {
-        let Some((result, calls, shown)) = reply_with_a_burst(tool_starts_during_it).await else {
-            continue;
-        };
+    let waited = json!({ "waited": true });
+    for _ in 0..3 {
+        // The app's own bus, which overflows, so nothing may depend on it.
+        let (result, calls, _) =
+            reply_with_a_burst(tool_starts_during_it, EventBus::default()).await;
         assert_eq!(result["result"]["isError"], false, "{result}");
+        assert_eq!(calls, 1);
+
+        // One that holds everything, to see all that was shown.
+        let roomy = EventBus::new(4 * BURST);
+        let (_, _, shown) = reply_with_a_burst(tool_starts_during_it, roomy).await;
+        let shown = shown.expect("every event");
         let shown: Vec<_> = shown
             .iter()
             .map(|tool| (&tool["status"], &tool["result"]))
             .collect();
-        let (started, completed) = (json!("started"), json!("completed"));
         assert_eq!(
             shown,
             [
-                (&started, &Value::Null),
-                (&completed, &json!({ "waited": true }))
+                (&json!("started"), &Value::Null),
+                (&json!("completed"), &waited)
             ]
         );
-        assert_eq!(calls, 1);
-        checked += 1;
     }
-    assert!(checked > 0, "this test missed events every time");
 }
 
 #[tokio::test(flavor = "multi_thread")]

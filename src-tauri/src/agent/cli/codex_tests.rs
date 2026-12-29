@@ -68,8 +68,12 @@ impl Codex {
 
     /// The arguments of `codex app-server`, if it was started.
     fn server_args(&self) -> Option<Vec<String>> {
+        self.args_of("app-server")
+    }
+
+    fn args_of(&self, command: &str) -> Option<Vec<String>> {
         let given = self.given.lock().expect("given");
-        given.iter().find(|args| args[0] == "app-server").cloned()
+        given.iter().find(|args| args[0] == command).cloned()
     }
 }
 
@@ -249,7 +253,11 @@ async fn lists_models_without_a_message() {
             ),
             answers(3, "config/read", json!({ "config": settings })),
         ];
-        let codex = Codex::new(steps.concat()).on("debug", prints(bundled));
+        // A server with our name matters only to a chat.
+        let theirs = json!([{ "name": SERVER_NAME }]).to_string();
+        let codex = Codex::new(steps.concat())
+            .on("debug", prints(bundled))
+            .on("mcp", prints(&theirs));
         let models = models_with(&|args| codex.launch(args)).await;
         models
             .expect("models")
@@ -302,9 +310,12 @@ async fn turns_off_every_feature_but_the_tool_link() {
     codex.start().await.expect("start");
 
     let args = codex.server_args().expect("started");
-    let off = args.iter().filter(|arg| arg.starts_with("--disable"));
-    let off: Vec<_> = off.collect();
-    assert_eq!(off, ["--disable=shell_tool", "--disable=made_up_feature"]);
+    // Listing the servers already starts Codex.
+    for args in [&args, &codex.args_of("mcp").expect("listed")] {
+        let off = args.iter().filter(|arg| arg.starts_with("--disable"));
+        let off: Vec<_> = off.collect();
+        assert_eq!(off, ["--disable=shell_tool", "--disable=made_up_feature"]);
+    }
     for setting in [
         "web_search=\"disabled\"",
         "agents.enabled=false",
@@ -439,8 +450,12 @@ async fn another_servers_tools_stop_the_chat_before_the_first_message() {
         let refused = refusal(|codex| codex.servers = servers.clone()).await;
         assert_eq!(refused, Some(NOT_LIMITED), "{servers}");
     }
-    let without_ours = refusal(|codex| codex.servers = json!({ "data": [] })).await;
-    assert_eq!(without_ours.expect("an error").code(), "AGENT_STOPPED");
+    let mut no_tools = ours();
+    no_tools["tools"] = json!({});
+    for servers in [json!([]), json!([no_tools])] {
+        let refused = refusal(|codex| codex.servers = json!({ "data": servers })).await;
+        assert_eq!(refused.expect("an error").code(), "AGENT_STOPPED");
+    }
 }
 
 #[tokio::test]
@@ -463,6 +478,7 @@ async fn streams_a_reply() {
         whole("a", "I will look."),
         tool("one", SERVER_NAME, "made_up_tool"),
         delta("another", "x", "not this reply"),
+        completed("another"),
         // Not every model streams its text.
         whole("b", "It has two maps."),
         // Codex's own ways to list and read what a server has. The screen shows neither.
@@ -518,6 +534,15 @@ async fn a_reply_is_what_codex_finished_not_what_it_streamed() {
             ]),
             "One map.\n\nTwo maps.",
         ),
+        (
+            "one is blank",
+            json!([
+                whole("a", "One map."),
+                whole("b", ""),
+                whole("c", "Two maps.")
+            ]),
+            "One map.\n\nTwo maps.",
+        ),
     ] {
         let mut events = events;
         events
@@ -552,10 +577,23 @@ async fn a_reply_without_words_keeps_the_chat() {
 }
 
 #[tokio::test]
+async fn a_message_codex_refuses_ends_the_chat() {
+    let error = json!({ "code": -32600, "message": "made up" });
+    let refuses = json!({ "print": [{ "id": 6, "error": error }] });
+    let steps = vec![json!({ "expect": "turn/start" }), refuses];
+    let (_codex, mut chat) = chatting(steps).await;
+
+    let refused = send(&mut chat, |_| {}).await.expect_err("refused");
+
+    assert_eq!(refused.code(), "AGENT_STOPPED");
+}
+
+#[tokio::test]
 async fn a_tool_that_is_not_cartridges_ends_the_chat() {
-    let command = item("item/started", "one", json!({ "type": "commandExecution" }));
+    let command = |event| item(event, "one", json!({ "type": "commandExecution" }));
     for event in [
-        command,
+        command("item/started"),
+        command("item/completed"),
         tool("one", "made-up", "made_up_tool"),
         tool("one", "codex", "reads_files"),
     ] {
@@ -676,6 +714,10 @@ async fn says_why_codex_could_not_answer() {
         (
             failed(json!("usageLimitExceeded"), ""),
             "You have reached your Codex usage limit.",
+        ),
+        (
+            failed(json!("contextWindowExceeded"), ""),
+            "This chat is too long for the model. Start a new chat.",
         ),
         (
             failed(http(500), "names made-up@example.com"),

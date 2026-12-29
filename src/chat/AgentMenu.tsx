@@ -130,6 +130,7 @@ export function AgentMenu(props: AgentMenuProps) {
   };
 
   const current = listed && modelInUse(listed, status);
+  const trouble = listed && whyNot(listed[browsed]);
   return (
     <Popover
       open={open}
@@ -189,7 +190,7 @@ export function AgentMenu(props: AgentMenuProps) {
         />
         <Popover.Footer>
           {/* Outside the list, which is new for each agent: only a region already there is read out. */}
-          <output className="crt-sr-only">{listed && whyNot(listed[browsed])}</output>
+          <output className="crt-sr-only">{trouble && `${CLI_NAMES[browsed]}: ${trouble}`}</output>
           {current && (
             <EffortRow
               model={current.listed}

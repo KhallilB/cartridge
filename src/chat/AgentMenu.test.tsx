@@ -174,6 +174,18 @@ describe("AgentMenu", () => {
     expect(screen.getByRole("dialog").textContent).toContain("Agent settings shows what to do.");
   });
 
+  it("announces the second of two agents that are not ready for the same reason", async () => {
+    const out = { state: { status: "signed_out" } as const, models: [] };
+    show({ agents: makeAgents({ claude_code: out, codex: out }) });
+    await open();
+    const said = () => screen.getAllByRole("status").map((region) => region.textContent);
+    const why = "Sign in again. Agent settings shows what to do.";
+    await waitFor(() => expect(said()).toContain(`Claude Code: ${why}`));
+    browse("Codex");
+    expect(said()).toContain(`Codex: ${why}`);
+    expect(screen.getByText(why).tagName).toBe("P");
+  });
+
   it("chooses nothing when only another agent's models are looked at", async () => {
     const { agents } = show({ status: saved({ cli: "claude_code" }) });
     await open();

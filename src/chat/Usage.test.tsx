@@ -180,7 +180,8 @@ const event = (seq: number, kind: string, payload: unknown = {}): StudioEvent =>
 
 describe("this chat in the picker", () => {
   it("says how full it is from the newest reply, and nothing before one", async () => {
-    show({ send: replies(held54k(200_000), undefined, held54k(200_000, 208_000)) });
+    const unsaid = { limits: [], tokens: null };
+    show({ send: replies(held54k(200_000), unsaid, held54k(200_000, 208_000)) });
     await open();
     expect(usage()).not.toContain("This chat");
     await close();

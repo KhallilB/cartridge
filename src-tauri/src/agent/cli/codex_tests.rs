@@ -252,12 +252,13 @@ async fn lists_models_without_a_message() {
                 json!({ "data": listed, "nextCursor": null }),
             ),
             answers(3, "config/read", json!({ "config": settings })),
+            answers(
+                4,
+                "account/read",
+                json!({ "account": { "type": "chatgpt" } }),
+            ),
         ];
-        // A server with our name matters only to a chat.
-        let theirs = json!([{ "name": SERVER_NAME }]).to_string();
-        let codex = Codex::new(steps.concat())
-            .on("debug", prints(bundled))
-            .on("mcp", prints(&theirs));
+        let codex = Codex::new(steps.concat()).on("debug", prints(bundled));
         let models = models_with(&|args| codex.launch(args)).await;
         models
             .expect("models")
@@ -302,6 +303,51 @@ async fn reads_sign_in() {
         let codex = Codex::new(steps.concat()).on("login", json!([{ "exit": exit }]));
         assert_eq!(check_with(&|args| codex.launch(args)).await, expected);
     }
+}
+
+/// A local model, or a service with its own key, works without a Codex sign-in.
+#[tokio::test]
+async fn needs_no_sign_in_when_the_model_service_asks_for_none() {
+    let nobody = |requires: bool| json!({ "account": null, "requiresOpenaiAuth": requires });
+    let check_after = async |exit: i32, account: Value| {
+        let steps = [
+            answers(1, "initialize", json!({})),
+            answers(2, "account/read", account),
+        ];
+        let codex = Codex::new(steps.concat()).on("login", json!([{ "exit": exit }]));
+        check_with(&|args| codex.launch(args)).await
+    };
+    let check = |account| check_after(1, account);
+    let ready = |billing: &str| AgentState::Ready {
+        billing: Billing::Other(billing.into()),
+        sign_in_ends: None,
+    };
+    assert_eq!(check(nobody(false)).await, ready("no sign-in"));
+    // A service with its own sign-in, such as Amazon Bedrock, still has an account.
+    let elsewhere = json!({ "account": { "type": "amazonBedrock" }, "requiresOpenaiAuth": false });
+    assert_eq!(check(elsewhere).await, ready("amazonBedrock"));
+    // `login status` can pass on a stored sign-in that no longer works.
+    for exit in [0, 1] {
+        for account in [nobody(true), json!({ "account": null })] {
+            assert_eq!(check_after(exit, account).await, AgentState::SignedOut);
+        }
+    }
+
+    // The listed models are OpenAI's, so only the person's own default is offered.
+    let listed = [json!({ "id": "made-up", "displayName": "Made Up", "hidden": false })];
+    let steps = [
+        answers(1, "initialize", json!({})),
+        answers(
+            2,
+            "model/list",
+            json!({ "data": listed, "nextCursor": null }),
+        ),
+        answers(3, "config/read", json!({ "config": {} })),
+        answers(4, "account/read", nobody(false)),
+    ];
+    let codex = Codex::new(steps.concat());
+    let models = models_with(&|args| codex.launch(args)).await;
+    assert_eq!(models.expect("models"), []);
 }
 
 #[tokio::test]
@@ -416,6 +462,20 @@ async fn turns_off_every_server_in_the_persons_settings() {
     let codex = Codex::new(Vec::new()).on("mcp", prints("not a list"));
     assert_eq!(codex.start().await.err(), Some(NOT_LIMITED));
     assert_eq!(codex.server_args(), None);
+}
+
+/// A chat would refuse to start, so the row must not say Ready first.
+#[tokio::test]
+async fn is_not_ready_while_the_person_has_a_server_with_our_name() {
+    let theirs = json!([{ "name": SERVER_NAME }]).to_string();
+    let codex = Codex::new(Vec::new())
+        .on("login", json!([{ "exit": 0 }]))
+        .on("mcp", prints(&theirs));
+
+    let state = check_with(&|args| codex.launch(args)).await;
+
+    let reason = format!("Rename the server {SERVER_NAME} in your Codex settings first.");
+    assert_eq!(state, AgentState::Unusable { reason });
 }
 
 #[tokio::test]

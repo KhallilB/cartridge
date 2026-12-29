@@ -76,6 +76,8 @@ The last line became its own part of this screen (CRT-142): "Use Cartridge from 
 | Too old or not limitable | Can't be used here yet | One line saying why, Choose the program…, and Check again |
 | Cartridge's own helper is missing | Cartridge's helper is missing | How to build it, as today |
 
+A Codex set to a model service that needs no sign-in, such as a local one, is Ready and offers only its own default model.
+
 ### In the chat
 - The button beside the message box reads like `Codex · GPT-6.3-Astra`. It opens a short menu: ready agents, their models, and Agent settings.
 - Switching agent or model starts a new chat, as today. If there is a conversation, Cartridge says so first. **(call)**
@@ -115,6 +117,8 @@ flowchart LR
 | agy | Session rules that deny files, commands and web addresses, and allow only our MCP server | See below |
 
 Turning off everything except a short keep list means a feature added by a Codex update is off too. As a second guard, any report of a tool that isn't ours, from any agent, ends the chat.
+
+The unseen spaces after `@` and `$` are taken out again of the chat's own tool calls, so they are never saved.
 
 A failed check stops the chat with "Cartridge can't limit this version of Codex to its own tools." It never continues with a warning.
 

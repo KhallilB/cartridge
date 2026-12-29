@@ -562,6 +562,105 @@ async fn the_reply_is_what_the_program_finished_writing() {
 }
 
 #[tokio::test]
+async fn text_that_was_never_streamed_is_shown_once_and_in_order() {
+    let script = Script::new();
+    let tool = json!({ "type": "tool_use", "name": "mcp__cartridge_chat__entity_names" });
+    let lines = [
+        limited(),
+        wrote("Looking."),
+        part(tool.clone()),
+        block("text", ""),
+        delta("Still "),
+        delta("looking."),
+        wrote("Still looking."),
+        part(tool),
+        wrote("Found."),
+        done(),
+    ];
+    let mut chat = chat(&script, json!([heard("first"), { "print": lines }])).await;
+
+    let (reply, shown) = send(&mut chat, "first").await;
+
+    assert_eq!(reply.as_deref(), Ok("Found."));
+    assert_eq!(shown.concat(), "Looking.\n\nStill looking.\n\nFound.");
+}
+
+#[tokio::test]
+async fn a_part_cut_off_mid_stream_loses_nothing_on_screen() {
+    let tool = json!({ "type": "tool_use", "name": "mcp__cartridge_chat__entity_names" });
+    let called = [
+        block("tool_use", "mcp__cartridge_chat__entity_names"),
+        part(tool),
+    ];
+    // Each begins with a part whose stream stops early, ahead of a tool call.
+    for (rest, expected) in [
+        (
+            [
+                vec![wrote("Looking.")],
+                called.to_vec(),
+                vec![wrote("Found.")],
+            ]
+            .concat(),
+            "Looking.\n\nFound.",
+        ),
+        // The cut part is never finished, and the next one is never streamed.
+        (
+            [called.to_vec(), vec![wrote("Look again.")]].concat(),
+            "Loo\n\nLook again.",
+        ),
+        // A part streamed again from its start isn't written a third time.
+        (
+            [vec![delta("Looking."), wrote("Looking.")], called.to_vec()].concat(),
+            "LooLooking.",
+        ),
+        // The program can also drop the end of a part that it cut.
+        ([vec![wrote("Lo")], called.to_vec()].concat(), "Loo"),
+        // Each cut part is finished on its own.
+        (
+            [
+                vec![block("text", ""), delta("Nex"), wrote("Next.")],
+                called.to_vec(),
+            ]
+            .concat(),
+            "Loo\n\nNext.",
+        ),
+        // A call that isn't streamed ends the cut part too.
+        (
+            vec![called[1].clone(), wrote("Look again.")],
+            "Loo\n\nLook again.",
+        ),
+    ] {
+        let script = Script::new();
+        let began = vec![limited(), block("text", ""), delta("Loo")];
+        let lines = [began, rest, vec![done()]].concat();
+        let mut chat = chat(&script, json!([heard("first"), { "print": lines }])).await;
+
+        let (_, shown) = send(&mut chat, "first").await;
+
+        assert_eq!(shown.concat(), expected);
+    }
+}
+
+/// Claude Code turns that call down itself, so no step splits the words on screen.
+#[tokio::test]
+async fn words_before_a_tool_cartridge_does_not_have_stay_in_the_reply() {
+    let script = Script::new();
+    let unknown = json!({ "type": "tool_use", "name": "mcp__cartridge_chat__made_up" });
+    let lines = [
+        limited(),
+        wrote("Before."),
+        part(unknown),
+        wrote("After."),
+        done(),
+    ];
+    let mut chat = chat(&script, json!([heard("first"), { "print": lines }])).await;
+
+    let (reply, _) = send(&mut chat, "first").await;
+
+    assert_eq!(reply.as_deref(), Ok("Before.\n\nAfter."));
+}
+
+#[tokio::test]
 async fn a_cut_or_blank_reply_is_an_error() {
     let stopped = |reason: Value| {
         let mut result = done();

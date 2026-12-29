@@ -381,6 +381,21 @@ async fn picking_another_program_for_the_chats_agent_ends_its_chat() {
 }
 
 #[cfg(unix)]
+#[test]
+fn a_chat_started_by_a_link_runs_what_the_link_leads_to() {
+    let folder = tempfile::tempdir().expect("folder");
+    let target = folder.path().join("target");
+    std::fs::write(&target, "").expect("file");
+    let link = folder.path().join("link");
+    std::os::unix::fs::symlink(&target, &link).expect("link");
+    let chat = ProgramChat::default();
+
+    chat.starting(&link);
+
+    assert!(chat.runs(&target));
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn picking_where_the_saved_link_leads_keeps_the_chat() {
     let mut app = App::new(json!([

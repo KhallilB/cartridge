@@ -1980,7 +1980,9 @@ impl ChatStudio {
                 Ok(json!({}))
             })
         });
+        let echo: CommandHandler = Arc::new(|args, _| Box::pin(async move { Ok(args) }));
         for (name, risk, handler) in [
+            ("echo_tool", RiskLevel::ReadOnly, echo),
             ("slow_tool", RiskLevel::ReadOnly, slow),
             ("save_tool", RiskLevel::StageProposal, save),
         ] {
@@ -2503,13 +2505,52 @@ async fn the_server_reports_a_chats_tool_calls() {
         }
     }
     assert_eq!(refused, 6);
-    let started: BTreeSet<_> = studio
-        .events_so_far()
-        .iter()
-        .filter(|e| e.payload["status"] == "started")
-        .map(|e| e.payload["call_id"].to_string())
-        .collect();
-    assert_eq!(started.len(), 24);
+    // A refused call is still a step, so the screen keeps the words written before it.
+    let shown = studio.events_so_far();
+    let count = |status| {
+        shown
+            .iter()
+            .filter(|e| e.payload["status"] == status)
+            .count()
+    };
+    assert_eq!(
+        (count("started"), count("completed"), count("error")),
+        (30, 24, 6)
+    );
+    // The window folds refused calls by this id, so they can't push the chat out of it.
+    let refused_id = json!("turn-2-call-refused");
+    let folded = shown.iter().filter(|e| e.payload["call_id"] == refused_id);
+    assert_eq!(folded.count(), 12);
+}
+
+/// Cartridge writes a space nobody sees after `@` and `$`, so a model can copy it into a suggestion.
+#[tokio::test]
+async fn a_chats_call_arrives_without_the_spaces_cartridge_added() {
+    let studio = ChatStudio::open("chat-spaces").await;
+    let chat = studio.open_chat();
+    let key = key_in(chat.manifest_path());
+    let _message = chat.answer("turn-1");
+    let answered = |answer: Value| -> Value {
+        let text = answer["result"]["content"][0]["text"].as_str();
+        serde_json::from_str(text.expect("text")).expect("JSON")
+    };
+    let copied = json!({
+        "note": "to @\u{200B}you for $\u{200B}5",
+        "list": [{ "$\u{200B}name": "@\u{200B}" }],
+        "their_own": "a\u{200B}b",
+    });
+
+    let from_chat = studio.call(&key, "echo_tool", copied.clone()).await;
+    let token = &studio.outside_token;
+    let from_outside = studio.call(token, "echo_tool", copied.clone()).await;
+
+    let cleaned = json!({
+        "note": "to @you for $5",
+        "list": [{ "$name": "@" }],
+        "their_own": "a\u{200B}b",
+    });
+    assert_eq!(answered(from_chat), cleaned);
+    assert_eq!(answered(from_outside), copied);
 }
 
 /// Calls keep arriving while the message ends, so some come at the very last moment.

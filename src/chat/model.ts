@@ -15,7 +15,8 @@ export type ChatItem =
       readonly kind: "tool";
       readonly id: string;
       readonly tool: string;
-      readonly status: "started" | "completed" | "error" | "stopped";
+      /** `unconfirmed` means the turn ended without word of how this went. */
+      readonly status: "started" | "completed" | "error" | "stopped" | "unconfirmed";
       readonly message: string | null;
       /** What the command answered, once it has. */
       readonly result?: unknown;
@@ -30,6 +31,8 @@ export type ChatItem =
     }
   | { readonly kind: "revision"; readonly id: string; readonly rev: number }
   | { readonly kind: "checkpoint"; readonly id: string; readonly checkpoint: CheckpointRecord };
+
+type ToolStatus = Extract<ChatItem, { kind: "tool" }>["status"];
 
 const CONVERSATION: ReadonlySet<ChatItem["kind"]> = new Set([
   "prompt",
@@ -55,6 +58,18 @@ export function buildChatTimeline(
   const openTools = new Map<string, number[]>();
   const seenTurns = new Set<string>();
   const clearedTurns = new Set<string>();
+
+  const closeTools = (turnId: string, status: ToolStatus, message: string | null) => {
+    const prefix = `${turnId}\0`;
+    for (const [key, queue] of openTools) {
+      if (!key.startsWith(prefix)) continue;
+      for (const idx of queue) {
+        const prev = items[idx];
+        if (prev?.kind === "tool") items[idx] = { ...prev, status, message };
+      }
+      openTools.delete(key);
+    }
+  };
 
   const closeAssistant = (turnId: string) => {
     const idx = assistantIndex.get(turnId);
@@ -105,7 +120,11 @@ export function buildChatTimeline(
             done,
           });
         }
-        if (done) assistantIndex.delete(turnId);
+        if (done) {
+          assistantIndex.delete(turnId);
+          // A burst of events can drop the end of a call; the reply only comes after all have ended.
+          closeTools(turnId, "unconfirmed", null);
+        }
         break;
       }
       case "agent.tool_call": {
@@ -154,19 +173,7 @@ export function buildChatTimeline(
         const message = asStr(p.message) ?? "No reason was given";
         if (turnId) {
           closeAssistant(turnId);
-          const prefix = `${turnId}\0`;
-          for (const [key, queue] of openTools) {
-            if (!key.startsWith(prefix)) continue;
-            for (const idx of queue) {
-              const prev = items[idx];
-              if (prev?.kind === "tool") {
-                items[idx] = stopped
-                  ? { ...prev, status: "stopped", message: null }
-                  : { ...prev, status: "error", message };
-              }
-            }
-            openTools.delete(key);
-          }
+          closeTools(turnId, stopped ? "stopped" : "error", stopped ? null : message);
         }
         if (stopped) {
           items.push({ kind: "stopped", id: `stop-${ev.seq}` });

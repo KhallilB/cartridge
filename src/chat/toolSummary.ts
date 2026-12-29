@@ -97,9 +97,11 @@ export function summarizeTools(
   const say = (text: string) => phrases.set(text, () => text);
   let failed = 0;
   let stopped = 0;
+  let unconfirmed = 0;
   for (const { tool, status, result } of tools) {
     if (status === "error") failed += 1;
     else if (status === "stopped") stopped += 1;
+    else if (status === "unconfirmed") unconfirmed += 1;
     else {
       // A preview returns records too, but what matters is that a change was tried.
       const read = tool === "change_preview" ? [] : recordsIn(result);
@@ -119,5 +121,6 @@ export function summarizeTools(
   }
   if (failed > 0) say(`${failed} failed`);
   if (stopped > 0) say(`${stopped} stopped`);
+  if (unconfirmed > 0) say(`${unconfirmed} unconfirmed`);
   return [...phrases.values()].map((phrase) => phrase()).join(" · ");
 }

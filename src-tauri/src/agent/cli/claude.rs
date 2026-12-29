@@ -48,6 +48,8 @@ pub struct Chat {
     program: Option<AgentProcess>,
     /// Set by an opening report that lists nothing but Cartridge.
     limited: bool,
+    /// The tools that report named.
+    tools: Vec<Value>,
 }
 
 pub async fn check(program: &Path) -> AgentState {
@@ -183,6 +185,7 @@ pub(super) async fn start_with(options: StartOptions, env: &Env) -> Result<Chat,
     Ok(Chat {
         program: Some(program),
         limited: false,
+        tools: Vec::new(),
     })
 }
 
@@ -245,6 +248,8 @@ impl Chat {
         program.send(&json!({ "type": "user", "message": message }))?;
         // Streamed pieces can be cut off or repeated, so the reply is what was finished.
         let (mut reply, mut shown, mut used_tool) = (Vec::new(), false, false);
+        // What has reached the screen of the part now being written.
+        let mut streamed = String::new();
         // A stopped reply has ended once both of these have arrived.
         let (mut stopping, mut stop_answered, mut ended) = (false, false, false);
         loop {
@@ -267,6 +272,7 @@ impl Chat {
                         return Err(stopped("Claude Code could not reach Cartridge."));
                     }
                     self.limited = true;
+                    self.tools = message["tools"].as_array().cloned().unwrap_or_default();
                 }
                 // Nothing counts until a report has confirmed the limits.
                 Some("stream_event" | "assistant") if !self.limited => return Err(NOT_LIMITED),
@@ -276,6 +282,9 @@ impl Chat {
                     if foreign(block) {
                         return Err(NOT_LIMITED);
                     }
+                    if event["type"] == "content_block_start" {
+                        streamed.clear();
+                    }
                     // Text on each side of a tool call would otherwise run together.
                     let new_part = block["type"] == "text" && shown;
                     let text = new_part.then_some("\n\n");
@@ -283,6 +292,7 @@ impl Chat {
                         on_text(text);
                         shown = true;
                     }
+                    streamed.push_str(event["delta"]["text"].as_str().unwrap_or_default());
                 }
                 Some("assistant") => {
                     let content = message["message"]["content"].as_array();
@@ -292,12 +302,34 @@ impl Chat {
                         }
                         if block["type"] == "tool_use" {
                             used_tool = true;
-                            reply.clear();
+                            streamed.clear();
+                            // Only a call that reaches Cartridge shows as a step on screen.
+                            if self.tools.contains(&block["name"]) {
+                                reply.clear();
+                            }
                         }
                         // The program marks its own notices with `error`.
                         let own = message["error"].is_null();
-                        let text = block["text"].as_str().filter(|_| own);
-                        reply.extend(text.map(str::to_owned));
+                        if let Some(text) = block["text"].as_str().filter(|_| own) {
+                            // Words before a tool are in no final reply, so this is their only way.
+                            let began = std::mem::take(&mut streamed);
+                            let gap = if shown { "\n\n" } else { "" };
+                            let missing = match text.strip_prefix(&began) {
+                                // The stream can stop early, leaving a part half shown.
+                                Some(rest) if !began.is_empty() => rest.to_owned(),
+                                _ if text.trim().is_empty() => String::new(),
+                                // Already shown: kept shorter than it streamed, or streamed over again.
+                                _ if began.starts_with(text) || began.ends_with(text) => {
+                                    String::new()
+                                }
+                                _ => format!("{gap}{text}"),
+                            };
+                            if !missing.is_empty() {
+                                on_text(&missing);
+                                shown = true;
+                            }
+                            reply.push(text.to_owned());
+                        }
                     }
                 }
                 // The hold setting above is the real guard; this rule is only the second one.

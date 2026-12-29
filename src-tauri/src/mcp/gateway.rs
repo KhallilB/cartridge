@@ -161,7 +161,10 @@ impl McpGateway {
                 let ctx = self.context(kind, self.writer.clone())?;
                 tool_answer(self.run_tool(&ctx, &params.name, args).await?)
             }
-            Caller::Chat(caller) => self.chat_call(caller, &params.name, args).await,
+            Caller::Chat(caller) => {
+                let args = without_added_spaces(args);
+                self.chat_call(caller, &params.name, args).await
+            }
         }
     }
 
@@ -182,16 +185,26 @@ impl McpGateway {
         let ctx = self.context(kind, self.writer.gated(&message.gate))?;
         let project_id = &caller.chat.project_id;
         let tools = self.registry.list_commands(&ctx.active_capabilities);
-        let Some(call) = message.next_call() else {
-            return to_value(CallToolResult::err(&ErrorPayload {
-                code: "OUT_OF_CALLS".into(),
-                message: OUT_OF_ROUNDS.into(),
-            })?);
-        };
         let turn_id = &message.turn_id;
+        let shown = |payload| {
+            let kind = StudioEventKind::AgentToolCall;
+            ctx.publish(project_id, kind, payload)
+        };
+        let Some(call) = message.next_call() else {
+            let refused = |message: &str| ErrorPayload {
+                code: "OUT_OF_CALLS".into(),
+                message: message.into(),
+            };
+            // Shown as a step, so the screen keeps the words written before it.
+            // The window folds a run of these by the `-call-refused` ending.
+            let id = format!("{turn_id}-call-refused");
+            shown(tool_started(turn_id, &id, tool)).ok_or_else(JsonRpcError::cancelled)?;
+            let why = refused("No tool calls left for this message.");
+            shown(tool_ended(turn_id, &id, tool, Err(why)));
+            return to_value(CallToolResult::err(&refused(OUT_OF_ROUNDS))?);
+        };
         let started = tool_started(turn_id, &call.id, tool);
-        ctx.publish(project_id, StudioEventKind::AgentToolCall, started)
-            .ok_or_else(JsonRpcError::cancelled)?;
+        shown(started).ok_or_else(JsonRpcError::cancelled)?;
         let cut_off = Err(JsonRpcError::cancelled().to_payload());
         let mut end = EndEvent {
             ctx: &ctx,
@@ -262,6 +275,14 @@ impl Drop for EndEvent<'_> {
         let kind = StudioEventKind::AgentToolCall;
         self.ctx.publish(self.project_id, kind, self.payload.take());
     }
+}
+
+/// Cartridge writes these into what it sends an agent, which may copy them into what it saves.
+fn without_added_spaces(args: Value) -> Value {
+    let text = args.to_string();
+    let text = text.replace("@\u{200B}", "@").replace("$\u{200B}", "$");
+    // Taking characters out of its strings leaves JSON valid.
+    serde_json::from_str(&text).unwrap_or(args)
 }
 
 fn tool_answer(outcome: Result<Value, RuntimeError>) -> Result<Value, JsonRpcError> {

@@ -631,3 +631,19 @@ async fn only_codex_confirming_a_stop_counts_as_one() {
     let by_itself = failure(&ends("one", "interrupted", Value::Null)).await;
     assert_eq!(by_itself.code(), "AGENT_STOPPED");
 }
+
+#[tokio::test]
+async fn a_name_after_a_dollar_sign_stays_text() {
+    let sent = "/look at $\u{200b}made-up, $\u{200b}$\u{200b}two and [$\u{200b}three](/a/file) for $ 5 or 5$";
+    let mut steps = begins(7, "one");
+    steps[0] = json!({ "expect": json!({ "type": "text", "text": sent }).to_string() });
+    steps.push(json!({ "print": [completed("one")] }));
+    let (_codex, mut chat) = chatting(steps).await;
+
+    let asked = "/look at $made-up, $$two and [$three](/a/file) for $ 5 or 5$";
+    let cancel = CancellationToken::new();
+    let reply = chat.send(asked, &cancel, |_| {});
+    let reply = timeout(DEADLINE, reply).await.expect("sent as text");
+
+    assert_eq!(reply.as_deref(), Ok(""));
+}

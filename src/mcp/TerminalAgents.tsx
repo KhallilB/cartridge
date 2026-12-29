@@ -1,15 +1,37 @@
 import { Button, CodeBlock, Status } from "@kb.ui/react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { McpAccess } from "../ipc/client";
-import { type OutsideAgent, parseErrorPayload } from "../ipc/contracts";
+import { type McpConnection, type OutsideAgent, parseErrorPayload } from "../ipc/contracts";
 import { SlimAlert } from "../ui/SlimAlert";
-import { stdioCommands } from "./McpConnectionPanel";
 import "./mcp.css";
 
 const NAMES = { claude: "Claude Code", codex: "Codex", agy: "agy" } as const;
 
 interface Props {
   readonly access: McpAccess;
+  /** The screen already says that the helper is missing. */
+  readonly quiet?: boolean;
+}
+
+const isWindows = (path: string) => /^([a-z]:|\\)\\/i.test(path);
+
+/** Escape PowerShell expansion and smart double-quote delimiters inside Windows paths. */
+const quote = (path: string) =>
+  isWindows(path) ? `"${path.replace(/[$`“”]/g, "`$&")}"` : `'${path.replaceAll("'", "'\\''")}'`;
+
+/** Commands that go through the shim, which reads the token itself. `other` is the shim alone. */
+function stdioCommands({ shimPath, manifestPath }: McpConnection) {
+  const shim = shimPath === null ? "mcp-stdio-shim" : quote(shimPath);
+  // PowerShell drops a bare -- when the client is an npm .ps1 wrapper.
+  const end = isWindows(manifestPath) ? '"--"' : "--";
+  const run = `${shim} --manifest ${quote(manifestPath)}`;
+  const server = `cartridge ${end} ${run}`;
+  return {
+    claude: `claude mcp add --scope user ${server}`,
+    codex: `codex mcp add ${server}`,
+    agy: `agy mcp add ${server}`,
+    other: run,
+  };
 }
 
 /** What was read, or why it couldn't be. Null while reading. */
@@ -35,7 +57,7 @@ const readAgents = (access: McpAccess) =>
 const readConnection = (access: McpAccess) => access.connection();
 
 /** One line per agent, with Connect only when there is something to do. */
-export function TerminalAgents({ access }: Props) {
+export function TerminalAgents({ access, quiet }: Props) {
   const read = useRead(access, readAgents);
   const title = useId();
   const canConnect = read !== null && "value" in read && read.value[1].shimPath !== null;
@@ -57,7 +79,7 @@ export function TerminalAgents({ access }: Props) {
               <AgentLine key={agent.id} access={access} agent={agent} canConnect={canConnect} />
             ))}
           </ul>
-          {!canConnect && (
+          {!canConnect && !quiet && (
             <SlimAlert tone="warning" title="Cartridge's helper is missing.">
               Set up by hand says how to build it.
             </SlimAlert>
@@ -155,7 +177,7 @@ function AgentLine({ access, agent, canConnect }: AgentLineProps) {
 }
 
 /** The address and commands, for another agent or when Connect doesn't work. No token. */
-export function ByHand({ access }: Props) {
+export function ByHand({ access, quiet }: Props) {
   const read = useRead(access, readConnection);
   if (!read) return null;
   if ("error" in read) {
@@ -187,7 +209,7 @@ export function ByHand({ access }: Props) {
           {command}
         </CodeBlock>
       ))}
-      {shimPath === null && (
+      {shimPath === null && !quiet && (
         <SlimAlert tone="warning" title="Cartridge's helper is missing.">
           Build it with <code>cargo build -p mcp-stdio-shim</code> (add <code>--release</code> for a
           release app), or put it on your PATH.

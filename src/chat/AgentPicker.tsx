@@ -14,18 +14,19 @@ import type { AgentStatus, CliAgent, CliKind, CliModel } from "../ipc/types";
 import { ByHand, TerminalAgents } from "../mcp/TerminalAgents";
 import { SlimAlert } from "../ui/SlimAlert";
 import { AgentOnboarding } from "./AgentOnboarding";
+import { CLI_NAMES } from "./agents";
 import "./chat.css";
 
 const CHOICES = [
   {
     kind: "claude_code",
-    name: "Claude Code",
+    name: CLI_NAMES.claude_code,
     signIn: "claude auth login",
     install: "https://code.claude.com/docs/en/setup",
   },
   {
     kind: "codex",
-    name: "Codex",
+    name: CLI_NAMES.codex,
     signIn: "codex login",
     install: "https://developers.openai.com/codex/cli",
   },
@@ -55,11 +56,13 @@ export interface AgentPickerProps {
   readonly onBusyChange?: (busy: boolean) => void;
   /** Adds the terminal rows and "Set up by hand". */
   readonly mcp?: McpAccess;
+  /** There is a chat that a switch would end. */
+  readonly losesChat?: boolean;
 }
 
 /** The one screen of Agent settings: the chat's agent first, the other ways folded below. */
 export function AgentPicker(props: AgentPickerProps) {
-  const { agents, agent, status, onStatus, onBusyChange, mcp } = props;
+  const { agents, agent, status, onStatus, onBusyChange, mcp, losesChat } = props;
   const [rows, setRows] = useState<Partial<Record<CliKind, Row>>>({});
   const [error, setError] = useState<string | null>(null);
   // Requests are numbered per agent, so a late answer can't replace a newer one.
@@ -133,7 +136,9 @@ export function AgentPicker(props: AgentPickerProps) {
     <div className="crt-cli-picker">
       <RadioGroup
         label="Chat in Cartridge with"
-        description="Uses what your agent is already set up with."
+        description={`Uses what your agent is already set up with.${
+          losesChat ? " Switching starts a new chat." : ""
+        }`}
         classNames={{
           label: "crt-cli-title",
           description: "crt-cli-about",
@@ -168,7 +173,7 @@ export function AgentPicker(props: AgentPickerProps) {
           {error}
         </SlimAlert>
       )}
-      {mcp && <TerminalAgents access={mcp} />}
+      {mcp && <TerminalAgents access={mcp} quiet={helperMissing} />}
       <Disclosure>
         <Disclosure.Trigger>
           Use an API key or a local model{apiInUse && " · In use"}
@@ -186,7 +191,7 @@ export function AgentPicker(props: AgentPickerProps) {
         <Disclosure>
           <Disclosure.Trigger>Set up by hand</Disclosure.Trigger>
           <Disclosure.Panel>
-            <ByHand access={mcp} />
+            <ByHand access={mcp} quiet={helperMissing} />
           </Disclosure.Panel>
         </Disclosure>
       )}

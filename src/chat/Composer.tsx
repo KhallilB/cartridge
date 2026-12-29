@@ -17,6 +17,7 @@ import { type MapPoint, litPoint } from "../map/points";
 import { useEntitySearch } from "../shell/useEntitySearch";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { Glide } from "../ui/Glide";
+import { agentLabel } from "./agents";
 import {
   type Attachment,
   type Mention,
@@ -75,6 +76,7 @@ function fitText(input: HTMLTextAreaElement | null) {
 export function Composer(props: ComposerProps) {
   const { client, projectId, romSize, schemas, draft, onDraftChange, inputRef } = props;
   const { streaming, onSend, onStop, agentStatus, point, points = [] } = props;
+  const agentName = agentLabel(agentStatus);
   const [mention, setMention] = useState<Mention | null>(null);
   const [active, setActive] = useState(0);
   const attachmentsListRef = useRef<HTMLUListElement>(null);
@@ -312,10 +314,10 @@ export function Composer(props: ComposerProps) {
             type="button"
             variant="ghost"
             size="sm"
-            aria-label={`Agent settings: ${agentStatus?.model ?? "not set up"}`}
+            aria-label={`Agent settings: ${agentName ?? "not set up"}`}
             onClick={props.onSetUpAgent}
           >
-            <span className="crt-voice-counts">{agentStatus?.model ?? "Set up an agent"}</span>
+            <span className="crt-voice-counts">{agentName ?? "Set up an agent"}</span>
           </Button>
         )}
         {point &&

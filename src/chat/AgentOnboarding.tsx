@@ -64,6 +64,7 @@ export function AgentOnboarding({
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
   const providerRef = useRef(provider);
   const searchSeqRef = useRef(0);
+  const editsRef = useRef(0);
   providerRef.current = provider;
 
   useEffect(() => {
@@ -79,6 +80,11 @@ export function AgentOnboarding({
 
   const clearSecretInput = () => {
     if (apiKeyRef.current) apiKeyRef.current.value = "";
+  };
+
+  const noteEdit = () => {
+    editsRef.current += 1;
+    setSaved(false);
   };
 
   const readForm = (): AgentConfigureInput | null => {
@@ -112,8 +118,10 @@ export function AgentOnboarding({
       const input = readForm();
       if (!input) return;
       clearSecretInput();
+      const edits = editsRef.current;
       onConfigured(await agent.configure(input));
-      setSaved(true);
+      // An edit made meanwhile isn't saved.
+      setSaved(editsRef.current === edits);
     } catch (err) {
       setError(parseErrorPayload(err).message);
     } finally {
@@ -162,7 +170,7 @@ export function AgentOnboarding({
   const applyLocalModel = (found: LocalModel) => {
     // A key typed for another endpoint must not go to this one.
     if (found.baseUrl !== baseUrl.trim()) clearSecretInput();
-    setSaved(false);
+    noteEdit();
     setModel(found.model);
     setBaseUrl(found.baseUrl);
     setNotice(null);
@@ -189,7 +197,7 @@ export function AgentOnboarding({
       <form
         className="crt-agent-onboarding-form"
         onSubmit={(e) => void handleSubmit(e)}
-        onChange={() => setSaved(false)}
+        onChange={noteEdit}
       >
         <Select
           label="Provider"
@@ -198,7 +206,7 @@ export function AgentOnboarding({
           onValueChange={(next) => {
             if (!isProviderKind(next) || next === provider) return;
             setProvider(next);
-            setSaved(false);
+            noteEdit();
             searchSeqRef.current += 1;
             setLocalModels(null);
             setBusy((prev) => (prev === "searching" ? "idle" : prev));

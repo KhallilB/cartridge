@@ -1,0 +1,365 @@
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::pin;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+
+use super::claude::{check_with, models_with, start_with, Chat};
+use super::process_tests::{assert_ends, Lifeline, Script, DEADLINE, LONG_MS};
+use super::{AgentModel, AgentState, Billing, CliKind, StartOptions};
+use crate::agent::config::AgentError;
+
+const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::ClaudeCode);
+
+async fn within<T>(wait: impl Future<Output = T>) -> T {
+    timeout(DEADLINE, wait).await.expect("in time")
+}
+
+async fn chat(script: &Script, steps: Value) -> Chat {
+    let program = script.launch(&steps);
+    let options = StartOptions {
+        program: program.program,
+        helper: PathBuf::from("made-up-helper"),
+        manifest: PathBuf::from("made-up-manifest"),
+        model: None,
+    };
+    let started = start_with(options, &program.env).await;
+    started.unwrap_or_else(|e| panic!("did not start: {e}"))
+}
+
+async fn send(chat: &mut Chat, prompt: &str) -> (Result<String, AgentError>, Vec<String>) {
+    let mut shown = Vec::new();
+    let cancel = CancellationToken::new();
+    let reply = within(chat.send(prompt, &cancel, |text| shown.push(text.to_owned()))).await;
+    (reply, shown)
+}
+
+fn heard(prompt: &str) -> Value {
+    json!({ "expect": format!("\"content\":\"{prompt}\"") })
+}
+
+fn replies(id: &str, response: Value) -> Value {
+    json!({ "type": "control_response", "response": {
+        "subtype": "success", "request_id": id, "response": response,
+    }})
+}
+
+fn init(tools: Value, servers: Value) -> Value {
+    json!({ "type": "system", "subtype": "init", "tools": tools, "mcp_servers": servers })
+}
+
+fn limited() -> Value {
+    init(
+        json!(["mcp__cartridge_chat__entity_names"]),
+        json!([{ "name": "cartridge_chat", "status": "connected" }]),
+    )
+}
+
+fn event(event: Value) -> Value {
+    json!({ "type": "stream_event", "event": event, "parent_tool_use_id": null })
+}
+
+fn block(kind: &str, name: &str) -> Value {
+    event(json!({ "type": "content_block_start", "content_block": { "type": kind, "name": name } }))
+}
+
+fn delta(text: &str) -> Value {
+    event(json!({ "type": "content_block_delta", "delta": { "type": "text_delta", "text": text } }))
+}
+
+fn result(subtype: &str, is_error: bool, said: &str) -> Value {
+    json!({ "type": "result", "subtype": subtype, "is_error": is_error, "result": said })
+}
+
+fn done() -> Value {
+    result("success", false, "made-up reply")
+}
+
+/// Plays the stand-in through `initialize`, after whatever `auth status` would print.
+fn introduces(before: Value, reply: Value) -> Vec<Value> {
+    vec![
+        json!({ "print": before }),
+        json!({ "expect": "\"subtype\":\"initialize\"" }),
+        json!({ "print": [replies("initialize", reply)] }),
+    ]
+}
+
+#[tokio::test]
+async fn lists_models_without_a_message() {
+    let asked = Lifeline::new().await;
+    let script = Script::new();
+    let models = json!({ "models": [
+        { "value": "default", "displayName": "Default (made up)", "description": "Made up" },
+        { "value": "made-up-model", "displayName": "Made-up Model" },
+    ]});
+    let mut steps = introduces(json!([]), models);
+    steps.extend([
+        json!({ "expect": "\"type\":\"user\"" }),
+        json!({ "connect": asked.address }),
+    ]);
+    let program = script.launch(&json!(steps));
+
+    let listed = within(models_with(&program.program, &program.env)).await;
+
+    let model = |id: &str, name: &str, is_default| AgentModel {
+        id: id.into(),
+        name: name.into(),
+        is_default,
+    };
+    assert_eq!(
+        listed,
+        Ok(vec![
+            model("default", "Default (made up)", true),
+            model("made-up-model", "Made-up Model", false),
+        ])
+    );
+    let message = timeout(Duration::from_millis(200), asked.connected()).await;
+    assert!(message.is_err(), "it was sent a message");
+}
+
+async fn checked(before: Value, account: Value) -> AgentState {
+    let script = Script::new();
+    let steps = introduces(before, json!({ "account": account }));
+    let program = script.launch(&json!(steps));
+    within(check_with(&program.program, &program.env)).await
+}
+
+fn signed_in(ends: Value) -> Value {
+    json!([{ "loggedIn": true, "authMethod": "claude.ai", "loginExpiresAt": ends }])
+}
+
+fn ready(billing: Billing, ends: Option<&str>) -> AgentState {
+    AgentState::Ready {
+        billing,
+        sign_in_ends: ends.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn reads_sign_in_and_its_end_date() {
+    let account = json!({ "apiProvider": "firstParty" });
+    let ends = "2001-02-03T04:05:06.000Z";
+
+    let state = checked(signed_in(json!(ends)), account.clone()).await;
+    assert_eq!(state, ready(Billing::SignIn, Some(ends)));
+
+    // The real program exits with 1 when signed out, and still says so.
+    let script = Script::new();
+    let program = script.launch(&json!([{ "print": [{ "loggedIn": false }] }, { "exit": 1 }]));
+    let state = within(check_with(&program.program, &program.env)).await;
+    assert_eq!(state, AgentState::SignedOut);
+
+    let state = checked(json!(["not a status"]), account).await;
+    assert!(matches!(state, AgentState::Unusable { .. }), "{state:?}");
+}
+
+#[tokio::test]
+async fn names_the_billing_the_chat_will_use() {
+    let other = |name: &str| ready(Billing::Other(name.into()), None);
+    for (account, expected) in [
+        (
+            json!({ "apiProvider": "firstParty" }),
+            ready(Billing::SignIn, None),
+        ),
+        (
+            json!({ "apiProvider": "firstParty", "tokenSource": "CLAUDE_CODE_OAUTH_TOKEN" }),
+            ready(Billing::SignIn, None),
+        ),
+        (
+            json!({ "apiProvider": "firstParty", "tokenSource": "none", "apiKeySource": "ANTHROPIC_API_KEY" }),
+            ready(Billing::ApiKey, None),
+        ),
+        (
+            json!({ "apiProvider": "firstParty", "tokenSource": "ANTHROPIC_AUTH_TOKEN" }),
+            other("ANTHROPIC_AUTH_TOKEN"),
+        ),
+        (json!({ "apiProvider": "bedrock" }), other("bedrock")),
+        // Signed in only through the person's settings, which a chat does not load.
+        (
+            json!({ "apiProvider": "firstParty", "tokenSource": "none" }),
+            AgentState::SignedOut,
+        ),
+    ] {
+        let state = checked(signed_in(Value::Null), account.clone()).await;
+        assert_eq!(state, expected, "{account}");
+    }
+
+    let state = checked(signed_in(Value::Null), Value::Null).await;
+    assert!(matches!(state, AgentState::Unusable { .. }), "{state:?}");
+}
+
+#[tokio::test]
+async fn streams_a_reply() {
+    let script = Script::new();
+    let thinking = event(json!({ "type": "content_block_delta", "delta": {
+        "type": "thinking_delta", "thinking": "hidden",
+    }}));
+    let mut chat = chat(
+        &script,
+        json!([
+            heard("made-up question"),
+            { "print": [
+                limited(),
+                { "type": "system", "subtype": "status" },
+                block("text", ""), thinking, delta("One "), delta("lamp."),
+                block("tool_use", "mcp__cartridge_chat__entity_names"),
+                { "type": "assistant", "message": { "content": [
+                    { "type": "tool_use", "name": "mcp__cartridge_chat__entity_names" },
+                ]}},
+                block("text", ""), delta("Two."),
+                done(),
+            ]},
+        ]),
+    )
+    .await;
+
+    let (reply, shown) = send(&mut chat, "made-up question").await;
+
+    assert_eq!(reply.as_deref(), Ok("One lamp.\n\nTwo."));
+    assert_eq!(shown, ["One ", "lamp.", "\n\n", "Two."]);
+}
+
+#[tokio::test]
+async fn stop_keeps_the_conversation() {
+    let gate = Lifeline::new().await;
+    let script = Script::new();
+    let mut chat = chat(
+        &script,
+        json!([
+            heard("first"),
+            { "print": [limited(), delta("One")] },
+            { "expect": "\"subtype\":\"interrupt\"" },
+            { "print": [replies("stop", json!({}))] },
+            { "connect": gate.address }, "hung_up",
+            { "print": [delta("late"), result("error_during_execution", true, "")] },
+            heard("second"),
+            { "print": [limited(), delta("Two"), done()] },
+        ]),
+    )
+    .await;
+    let cancel = CancellationToken::new();
+    {
+        let mut first = pin!(chat.send("first", &cancel, |_| cancel.cancel()));
+        let held = within(async {
+            tokio::select! {
+                held = gate.connected() => held,
+                answer = &mut first => panic!("returned before the reply ended: {answer:?}"),
+            }
+        })
+        .await;
+        drop(held);
+        assert_eq!(within(first).await, Err(AgentError::Cancelled));
+    }
+
+    let (second, _) = send(&mut chat, "second").await;
+
+    assert_eq!(second.as_deref(), Ok("Two"));
+}
+
+#[tokio::test]
+async fn a_foreign_tool_or_server_ends_the_chat() {
+    let ours = json!({ "name": "cartridge_chat" });
+    let theirs = json!({ "name": "cartridge" });
+    let tool = json!("mcp__cartridge_chat__entity_names");
+    let unsaid = json!({ "type": "system", "subtype": "init" });
+    for (what, lines) in [
+        (
+            "a built-in tool",
+            vec![init(json!([tool, "Bash"]), json!([ours]))],
+        ),
+        (
+            "another server's tool",
+            vec![init(json!(["mcp__cartridge__entity_names"]), json!([ours]))],
+        ),
+        (
+            "another server",
+            vec![init(json!([tool]), json!([ours, theirs]))],
+        ),
+        ("no tool list", vec![init(Value::Null, json!([ours]))]),
+        (
+            "an unreadable tool list",
+            vec![init(json!([1]), json!([ours]))],
+        ),
+        ("no server list", vec![init(json!([tool]), Value::Null)]),
+        (
+            "an unreadable server list",
+            vec![init(json!([tool]), json!(["cartridge_chat"]))],
+        ),
+        ("no lists", vec![unsaid]),
+        ("text before a report", vec![delta("early")]),
+        ("a finished reply with no report", vec![done()]),
+        (
+            "a later report",
+            vec![limited(), init(json!(["Read"]), json!([ours]))],
+        ),
+        (
+            "a tool in use",
+            vec![limited(), block("server_tool_use", "web_search")],
+        ),
+        (
+            "a tool already used",
+            vec![
+                limited(),
+                json!({ "type": "assistant", "message": { "content": [
+                    { "type": "tool_use", "name": "Bash" },
+                ]}}),
+            ],
+        ),
+    ] {
+        let lifeline = Lifeline::new().await;
+        let script = Script::new();
+        let mut lines = lines;
+        lines.extend([delta("after"), done()]);
+        let mut chat = chat(
+            &script,
+            json!([
+                { "connect": lifeline.address },
+                heard("first"),
+                { "print": lines },
+                { "sleep_ms": LONG_MS },
+            ]),
+        )
+        .await;
+        let program = lifeline.connected().await;
+
+        let (reply, shown) = send(&mut chat, "first").await;
+
+        assert_eq!(reply, Err(NOT_LIMITED), "{what}");
+        assert_eq!(shown, Vec::<String>::new(), "{what}");
+        // The chat is still held here, so it ended the program itself.
+        assert_ends(program).await;
+    }
+}
+
+#[tokio::test]
+async fn an_expired_sign_in_is_signed_out() {
+    for (said, signed_out) in [
+        (
+            "Failed to authenticate. API Error: 401 made-up detail",
+            true,
+        ),
+        ("Not logged in · Please run /login", true),
+        ("made-up detail", false),
+    ] {
+        let script = Script::new();
+        // The real program calls this a success, and marks it as an error.
+        let mut chat = chat(
+            &script,
+            json!([heard("first"), { "print": [limited(), result("success", true, said)] }]),
+        )
+        .await;
+
+        let (reply, _) = send(&mut chat, "first").await;
+
+        let error = reply.expect_err("an error");
+        if signed_out {
+            assert_eq!(error, AgentError::SignedOut, "{said}");
+        } else {
+            assert_eq!(error.code(), "AGENT_STOPPED");
+            assert!(!error.to_string().contains(said), "it repeats the reply");
+        }
+    }
+}

@@ -6,6 +6,8 @@ pub mod process;
 #[cfg(test)]
 mod chat_tests;
 #[cfg(test)]
+mod claude_tests;
+#[cfg(test)]
 mod process_tests;
 #[cfg(test)]
 mod tests;

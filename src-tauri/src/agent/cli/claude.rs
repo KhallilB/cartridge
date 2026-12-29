@@ -1,32 +1,319 @@
-use std::path::Path;
+//! Claude Code over its JSON stream, kept to Cartridge's tools (ADR-0022).
 
+use std::ffi::OsString;
+use std::iter;
+use std::path::Path;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use super::{not_yet, AgentModel, AgentState, CliKind, StartOptions};
+use super::process::{self, AgentProcess, Launch};
+use super::{AgentModel, AgentState, Billing, CliKind, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
 
-/// Never made until CRT-140, so no program can start.
-pub struct Chat;
+/// How long a command, or the program's introduction, may take.
+const LIMIT: Duration = Duration::from_secs(30);
+const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::ClaudeCode);
+/// Ids of our two requests to the program.
+const INTRODUCE: &str = "initialize";
+const STOP: &str = "stop";
 
-pub async fn check(_program: &Path) -> AgentState {
-    not_yet()
+/// Chats and the checks before them all start with these, so they see one setup.
+const OPTIONS: [&str; 13] = [
+    // A conversation over stdin and stdout, with the reply as it is written.
+    "--print",
+    "--input-format=stream-json",
+    "--output-format=stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    // The conversation is not saved to disk.
+    "--no-session-persistence",
+    // No built-in tools, settings files, other MCP servers, skills or browser.
+    "--tools=",
+    "--setting-sources=",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--no-chrome",
+    // A plugin's hooks run commands without any settings file.
+    r#"--settings={"disableAllHooks":true}"#,
+    // What is not allowed by name is refused without asking.
+    "--permission-mode=dontAsk",
+];
+
+pub(super) type Env = [(OsString, OsString)];
+
+pub struct Chat {
+    /// `None` once the chat has failed.
+    program: Option<AgentProcess>,
+    /// Set by an opening report that lists nothing but Cartridge.
+    limited: bool,
 }
 
-pub async fn models(_program: &Path) -> Result<Vec<AgentModel>, AgentError> {
-    Err(AgentError::NotLimited(CliKind::ClaudeCode))
+pub async fn check(program: &Path) -> AgentState {
+    check_with(program, &[]).await
 }
 
-pub async fn start(_options: StartOptions) -> Result<Chat, AgentError> {
-    Err(AgentError::NotLimited(CliKind::ClaudeCode))
+pub async fn models(program: &Path) -> Result<Vec<AgentModel>, AgentError> {
+    models_with(program, &[]).await
+}
+
+pub async fn start(options: StartOptions) -> Result<Chat, AgentError> {
+    start_with(options, &[]).await
+}
+
+pub(super) async fn check_with(program: &Path, env: &Env) -> AgentState {
+    state(program, env).await.unwrap_or_else(|unready| unready)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SignIn {
+    logged_in: bool,
+    login_expires_at: Option<String>,
+}
+
+async fn state(program: &Path, env: &Env) -> Result<AgentState, AgentState> {
+    // Without settings files, as in a chat.
+    let args = ["--setting-sources=", "auth", "status"].map(OsString::from);
+    let status = process::run(launch(program, env, args.into()), LIMIT).await;
+    let status = status.map_err(|_| unusable())?.text;
+    let status: SignIn = serde_json::from_str(&status).map_err(|_| unusable())?;
+    if !status.logged_in {
+        return Err(AgentState::SignedOut);
+    }
+    let answer = introduce(program, env).await.map_err(|_| unusable())?;
+    Ok(AgentState::Ready {
+        billing: billing(&answer["account"])?,
+        sign_in_ends: status.login_expires_at,
+    })
+}
+
+fn unusable() -> AgentState {
+    AgentState::Unusable {
+        reason: "Cartridge can't use this version of Claude Code.".into(),
+    }
+}
+
+/// How a chat would be billed, from the `account` in the program's introduction.
+fn billing(account: &Value) -> Result<Billing, AgentState> {
+    let field = |name: &str| account[name].as_str();
+    let provider = field("apiProvider").ok_or_else(unusable)?;
+    let key = field("apiKeySource").filter(|&source| source != "none");
+    Ok(match (provider, key, field("tokenSource")) {
+        ("firstParty", Some(_), _) => Billing::ApiKey,
+        ("firstParty", None, None | Some("claude.ai" | "CLAUDE_CODE_OAUTH_TOKEN")) => {
+            Billing::SignIn
+        }
+        ("firstParty", None, Some("none")) => return Err(AgentState::SignedOut),
+        // Another cloud, or a token for someone's gateway.
+        ("firstParty", None, Some(other)) | (other, ..) => Billing::Other(other.into()),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Listed {
+    value: String,
+    display_name: String,
+}
+
+pub(super) async fn models_with(program: &Path, env: &Env) -> Result<Vec<AgentModel>, AgentError> {
+    let mut answer = introduce(program, env).await?;
+    let listed: Vec<Listed> =
+        serde_json::from_value(answer["models"].take()).map_err(|_| unreadable())?;
+    let model = |listed: Listed| AgentModel {
+        is_default: listed.value == "default",
+        id: listed.value,
+        name: listed.display_name,
+    };
+    Ok(listed.into_iter().map(model).collect())
+}
+
+/// What the program says about itself when started for a chat, before any message.
+async fn introduce(program: &Path, env: &Env) -> Result<Value, AgentError> {
+    let mut agent = AgentProcess::start(launch(program, env, chat_args([]))).await?;
+    agent.send(&control(INTRODUCE, "initialize"))?;
+    let answered = async {
+        loop {
+            let mut message = read(&mut agent).await?;
+            if answers(&message, INTRODUCE) {
+                return Ok(message["response"]["response"].take());
+            }
+        }
+    };
+    let answer = timeout(LIMIT, answered).await;
+    agent.end().await;
+    answer.unwrap_or_else(|_| Err(unreadable()))
+}
+
+pub(super) async fn start_with(options: StartOptions, env: &Env) -> Result<Chat, AgentError> {
+    let helper = options.helper.to_string_lossy();
+    let manifest = options.manifest.to_string_lossy();
+    let server = json!({ "type": "stdio", "command": helper, "args": ["--manifest", manifest] });
+    let servers = json!({ "mcpServers": { SERVER_NAME: server } });
+    let model = options.model.map(|model| format!("--model={model}"));
+    let args = chat_args(iter::once(format!("--mcp-config={servers}")).chain(model));
+    let program = AgentProcess::start(launch(&options.program, env, args)).await?;
+    Ok(Chat {
+        program: Some(program),
+        limited: false,
+    })
+}
+
+fn chat_args(more: impl IntoIterator<Item = String>) -> Vec<OsString> {
+    let allowed = format!("--allowedTools=mcp__{SERVER_NAME}");
+    let options = OPTIONS.into_iter().map(String::from);
+    options
+        .chain([allowed])
+        .chain(more)
+        .map(OsString::from)
+        .collect()
+}
+
+fn launch(program: &Path, env: &Env, args: Vec<OsString>) -> Launch {
+    // Plugins named here would load without any settings file.
+    let no_plugins = ("CLAUDE_CODE_PLUGIN_DIRS".into(), OsString::new());
+    Launch {
+        program: program.into(),
+        args,
+        env: iter::once(no_plugins).chain(env.iter().cloned()).collect(),
+    }
 }
 
 impl Chat {
     pub async fn send(
         &mut self,
-        _prompt: &str,
-        _cancel: &CancellationToken,
-        _on_text: impl FnMut(&str) + Send,
+        prompt: &str,
+        cancel: &CancellationToken,
+        on_text: impl FnMut(&str) + Send,
     ) -> Result<String, AgentError> {
-        Err(AgentError::NotLimited(CliKind::ClaudeCode))
+        let reply = self.converse(prompt, cancel, on_text).await;
+        if !matches!(reply, Ok(_) | Err(AgentError::Cancelled)) {
+            // Ends the program at once.
+            self.program = None;
+        }
+        reply
     }
+
+    async fn converse(
+        &mut self,
+        prompt: &str,
+        cancel: &CancellationToken,
+        mut on_text: impl FnMut(&str) + Send,
+    ) -> Result<String, AgentError> {
+        let program = self.program.as_mut().ok_or_else(unreadable)?;
+        let message = json!({ "role": "user", "content": prompt });
+        program.send(&json!({ "type": "user", "message": message }))?;
+        let mut reply = String::new();
+        // A stopped reply has ended once both of these have arrived.
+        let (mut stopping, mut stop_answered, mut ended) = (false, false, false);
+        loop {
+            let message = tokio::select! {
+                biased;
+                () = cancel.cancelled(), if !stopping => {
+                    stopping = true;
+                    program.send(&control(STOP, "interrupt"))?;
+                    continue;
+                }
+                message = read(program) => message?,
+            };
+            match message["type"].as_str() {
+                Some("system") if message["subtype"] == "init" => {
+                    if !only_cartridge(&message) {
+                        return Err(NOT_LIMITED);
+                    }
+                    self.limited = true;
+                }
+                // Nothing counts until a report has confirmed the limits.
+                Some("stream_event" | "assistant") if !self.limited => return Err(NOT_LIMITED),
+                Some("stream_event") => {
+                    let event = &message["event"];
+                    let block = &event["content_block"];
+                    if foreign(block) {
+                        return Err(NOT_LIMITED);
+                    }
+                    // Text on each side of a tool call would otherwise run together.
+                    let new_part = block["type"] == "text" && !reply.is_empty();
+                    let text = new_part.then_some("\n\n");
+                    if let Some(text) = text.or_else(|| event["delta"]["text"].as_str()) {
+                        on_text(text);
+                        reply.push_str(text);
+                    }
+                }
+                Some("assistant") => {
+                    let blocks = message["message"]["content"].as_array();
+                    if blocks.into_iter().flatten().any(foreign) {
+                        return Err(NOT_LIMITED);
+                    }
+                }
+                Some("result") if stopping => ended = true,
+                Some("result") => {
+                    if message["subtype"] != "success" || message["is_error"] != false {
+                        return Err(failure(&message));
+                    }
+                    return self.limited.then_some(reply).ok_or(NOT_LIMITED);
+                }
+                _ if answers(&message, STOP) => stop_answered = true,
+                _ => {}
+            }
+            if ended && stop_answered {
+                return Err(AgentError::Cancelled);
+            }
+        }
+    }
+}
+
+fn control(id: &str, subtype: &str) -> Value {
+    json!({ "type": "control_request", "request_id": id, "request": { "subtype": subtype } })
+}
+
+fn answers(message: &Value, id: &str) -> bool {
+    message["type"] == "control_response" && message["response"]["request_id"] == id
+}
+
+/// The next message. An error never repeats what the program sent.
+async fn read(program: &mut AgentProcess) -> Result<Value, AgentError> {
+    let line = program.next_line().await?;
+    serde_json::from_str(&line).map_err(|_| unreadable())
+}
+
+fn unreadable() -> AgentError {
+    AgentError::Stopped("Claude Code did not answer as Cartridge expects.".into())
+}
+
+/// Why a reply failed, without the program's own words.
+fn failure(result: &Value) -> AgentError {
+    let said = result["result"].as_str().unwrap_or_default();
+    let sign_in = ["Failed to authenticate", "Please run /login"];
+    if result["is_error"] == true && sign_in.iter().any(|sign| said.contains(sign)) {
+        AgentError::SignedOut
+    } else {
+        AgentError::Stopped("Claude Code could not answer this message.".into())
+    }
+}
+
+/// Whether an opening report lists nothing but Cartridge's tools and server.
+fn only_cartridge(report: &Value) -> bool {
+    let all = |list: &str, ours: fn(&Value) -> bool| {
+        let list = report[list].as_array();
+        list.is_some_and(|list| list.iter().all(ours))
+    };
+    all("tools", |tool| tool.as_str().is_some_and(is_ours))
+        && all("mcp_servers", |server| server["name"] == SERVER_NAME)
+}
+
+/// Whether a part of a reply uses a tool that isn't Cartridge's.
+fn foreign(block: &Value) -> bool {
+    let kind = block["type"].as_str();
+    kind.is_some_and(|kind| kind.ends_with("tool_use"))
+        && !block["name"].as_str().is_some_and(is_ours)
+}
+
+fn is_ours(tool: &str) -> bool {
+    let name = tool.strip_prefix("mcp__");
+    let name = name.and_then(|name| name.strip_prefix(SERVER_NAME));
+    name.is_some_and(|name| name.starts_with("__"))
 }

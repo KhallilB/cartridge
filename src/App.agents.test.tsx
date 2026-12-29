@@ -303,6 +303,20 @@ describe("first use", () => {
     expect(screen.queryByText("Checking your agents…")).toBeNull();
   });
 
+  it("stops saying it is checking once the project is closed", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await waitFor(() => expect(checks.held.size).toBe(2));
+    fireEvent.click(await button("Project menu"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
+    const library = await screen.findByRole("dialog", { name: "Project library" });
+    fireEvent.click(await within(library).findByRole("button", { name: /^Delete / }));
+    fireEvent.click(await button("Delete project"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const rail = await button("Agent settings");
+    expect(rail.getAttribute("aria-description")).not.toBe("Checking the agent");
+  });
+
   it("shares a check that is still out with Agent settings", async () => {
     const app = agentApp();
     app.cliAgents.check.mockImplementation(() => new Promise(() => {}));

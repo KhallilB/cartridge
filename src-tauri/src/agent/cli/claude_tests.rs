@@ -13,7 +13,7 @@ use super::claude::{
 use super::process_tests::{assert_ends, Lifeline, Script, DEADLINE, LONG_MS};
 use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions};
 use crate::agent::config::AgentError;
-use crate::agent::usage::{PlanLimit, PlanUsage};
+use crate::agent::usage::{ChatTokens, PlanLimit, PlanUsage};
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::ClaudeCode);
 
@@ -1019,4 +1019,63 @@ fn a_reset_is_read_however_the_service_writes_it() {
     ] {
         assert_eq!(reset_seconds(text), seconds, "{text}");
     }
+}
+
+#[tokio::test]
+async fn a_chat_keeps_the_newest_limits_and_how_full_it_is() {
+    let told = |info: Value| json!({ "type": "rate_limit_event", "rate_limit_info": info });
+    let window = |used: f64, resets: u64| json!({ "utilization": used, "resetsAt": resets });
+    let started = event(json!({ "type": "message_start", "message": { "usage": {
+        "input_tokens": 10, "cache_creation_input_tokens": 200,
+        "cache_read_input_tokens": 3000, "output_tokens": 1,
+    }}}));
+    let written = |tokens: u64| {
+        event(json!({ "type": "message_delta", "usage": { "output_tokens": tokens } }))
+    };
+    let mut whole = done();
+    // Totals of the whole chat, which must not count as how full it is.
+    whole["usage"] = json!({ "input_tokens": 900_000, "output_tokens": 900_000 });
+    whole["modelUsage"] = json!({ "made-up-model": { "contextWindow": 200_000 } });
+    let mut two_models = done();
+    two_models["modelUsage"] = json!({ "a": { "contextWindow": 1 }, "b": { "contextWindow": 2 } });
+    let script = Script::new();
+    let mut chat = chat(
+        &script,
+        json!([
+            heard("first"),
+            { "print": [
+                limited(),
+                told(json!({ "unifiedWindows": {
+                    "five_hour": window(0.25, 300), "seven_day": window(0.5, 400),
+                }})),
+                started, delta("One"), wrote("One"), written(7),
+                whole,
+            ]},
+            heard("second"),
+            { "print": [
+                limited(),
+                told(json!({ "rateLimitType": "five_hour", "utilization": 0.75, "resetsAt": 500 })),
+                told(json!("strange")),
+                delta("Two"), wrote("Two"), written(9),
+                two_models,
+            ]},
+        ]),
+    )
+    .await;
+
+    let (first, _) = send(&mut chat, "first").await;
+    assert_eq!(first.as_deref(), Ok("One"));
+    let tokens = |used| ChatTokens {
+        used,
+        window: Some(200_000),
+    };
+    let week = limit(10_080, None, 50, 400);
+    assert_eq!(chat.usage.limits, [limit(300, None, 25, 300), week.clone()]);
+    assert_eq!(chat.usage.tokens, Some(tokens(3_217)));
+
+    let (second, _) = send(&mut chat, "second").await;
+    assert_eq!(second.as_deref(), Ok("Two"));
+    assert_eq!(chat.usage.limits, [limit(300, None, 75, 500), week]);
+    // This time nothing said how much was read, so the earlier count stays.
+    assert_eq!(chat.usage.tokens, Some(tokens(3_217)));
 }

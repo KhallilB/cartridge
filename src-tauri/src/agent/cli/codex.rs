@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::process::{run, AgentProcess, Launch};
 use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
-use crate::agent::usage::{PlanLimit, PlanUsage};
+use crate::agent::usage::{ChatTokens, ChatUsage, PlanLimit, PlanUsage};
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::Codex);
 const COMMAND_LIMIT: Duration = Duration::from_secs(20);
@@ -205,6 +205,7 @@ pub(super) async fn start_with(
         server,
         thread,
         effort,
+        usage: ChatUsage::default(),
     })
 }
 
@@ -365,6 +366,7 @@ pub struct Chat {
     server: Server,
     thread: Value,
     effort: Option<Effort>,
+    pub(super) usage: ChatUsage,
 }
 
 impl Chat {
@@ -420,6 +422,23 @@ impl Chat {
                 }
                 "item/completed" if in_turn && item["type"] == "agentMessage" => {
                     reply.finish(&item["id"], &item["text"], &mut on_text);
+                }
+                "account/rateLimits/updated" => {
+                    let limits = &params["rateLimits"];
+                    // Others belong to a single model, and would read as the whole plan's.
+                    if limits["limitId"].is_null() || limits["limitId"] == "codex" {
+                        for limit in limits_in(limits) {
+                            self.usage.note(limit);
+                        }
+                    }
+                }
+                "thread/tokenUsage/updated" if params["threadId"] == self.thread => {
+                    let usage = &params["tokenUsage"];
+                    // `total` adds up every request, so only the last one says how full it is.
+                    if let Some(used) = usage["last"]["totalTokens"].as_u64() {
+                        let window = usage["modelContextWindow"].as_u64();
+                        self.usage.tokens = Some(ChatTokens { used, window });
+                    }
                 }
                 "turn/completed" if turn.is_string() && params["turn"]["id"] == turn => {
                     return match (params["turn"]["status"].as_str(), stopping) {

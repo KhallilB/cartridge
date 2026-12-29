@@ -11,7 +11,7 @@ use super::process::Launch;
 use super::process_tests::{Script, DEADLINE};
 use super::{AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
-use crate::agent::usage::{PlanLimit, PlanUsage};
+use crate::agent::usage::{ChatTokens, PlanLimit, PlanUsage};
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::Codex);
 const FEATURES: &str = "code_mode_host   stable             true
@@ -1026,4 +1026,45 @@ async fn only_a_sign_in_has_a_plan() {
         let read = plan(account.clone(), Value::Null).await;
         assert_eq!(read.ok(), expected, "{account}");
     }
+}
+
+#[tokio::test]
+async fn a_chat_keeps_the_newest_limits_and_how_full_it_is() {
+    let told = |limits: Value| json!({ "method": "account/rateLimits/updated", "params": { "rateLimits": limits } });
+    let filled = |thread: &str, last: u64, window: Value| {
+        let usage = json!({
+            "last": { "totalTokens": last }, "total": { "totalTokens": 900_000 },
+            "modelContextWindow": window,
+        });
+        let params = json!({ "threadId": thread, "turnId": "one", "tokenUsage": usage });
+        json!({ "method": "thread/tokenUsage/updated", "params": params })
+    };
+    let hours = |used| window(used, json!(300), json!(1_000));
+    let week = window(40, json!(10_080), json!(2_000));
+    let (_codex, mut chat) = answering(json!([
+        told(json!({ "limitId": "codex", "primary": hours(10), "secondary": week })),
+        filled("t1", 5_000, json!(200_000)),
+        filled("another", 1, Value::Null),
+        // A later update names only what changed.
+        told(json!({ "limitId": null, "primary": hours(11), "secondary": null })),
+        // Another model's own limit, which would read as the plan's.
+        told(json!({ "limitId": "made-up", "primary": hours(90) })),
+        told(json!("strange")),
+        whole("a", "Done"),
+        completed("one"),
+    ]))
+    .await;
+
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok("Done"));
+
+    let expected = [
+        limit(Some(300), 11, Some(1_000)),
+        limit(Some(10_080), 40, Some(2_000)),
+    ];
+    assert_eq!(chat.usage.limits, expected);
+    let tokens = ChatTokens {
+        used: 5_000,
+        window: Some(200_000),
+    };
+    assert_eq!(chat.usage.tokens, Some(tokens));
 }

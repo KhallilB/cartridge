@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::CliChat;
 use crate::agent::config::AgentError;
+use crate::agent::usage::ChatUsage;
 use crate::mcp::chat_key::ChatKey;
 
 /// How long a stopped reply gets to end before the program is ended instead.
@@ -58,14 +59,14 @@ impl ProgramChat {
         *started == Some(resolved(program))
     }
 
-    /// The whole reply and how many tools it called, and whether the chat's program ended.
+    /// The whole reply, how many tools it called and the usage, and whether the program ended.
     /// It is kept only after a whole reply or a confirmed stop.
     pub async fn ask(
         &self,
         start: impl Future<Output = Result<Running, AgentError>>,
         question: Question<'_>,
         on_text: impl FnMut(&str) + Send,
-    ) -> (Result<(String, usize), AgentError>, bool) {
+    ) -> (Result<(String, usize, ChatUsage), AgentError>, bool) {
         let ready = async {
             let mut slot = self.running.lock().await;
             let running = match slot.take() {
@@ -88,10 +89,12 @@ impl ProgramChat {
             answer = running.answer(question, on_text) => answer,
         };
         let ended = !matches!(answer, Some(Ok(_) | Err(AgentError::Cancelled)));
+        let answer = answer.unwrap_or(Err(AgentError::Cancelled));
+        let answer = answer.map(|(text, calls)| (text, calls, running.chat.usage().clone()));
         if !ended {
             *slot = Some(running);
         }
-        (answer.unwrap_or(Err(AgentError::Cancelled)), ended)
+        (answer, ended)
     }
 }
 

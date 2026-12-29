@@ -608,7 +608,8 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
         });
         const content = "Approve it, then seat the cartridge to try it.";
         emit("agent.message", { turn_id: turnId, content, done: true });
-        return { turn_id: turnId, content, tool_calls: 3 };
+        const usage = { limits: [], tokens: { used: 48_000, window: 200_000 } };
+        return { turn_id: turnId, content, tool_calls: 3, usage };
       } catch (err) {
         emit("agent.error", { turn_id: turnId, ...(err as object) });
         throw err;

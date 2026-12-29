@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use super::process::{self, AgentProcess, Launch};
 use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
-use crate::agent::usage::{PlanLimit, PlanUsage};
+use crate::agent::usage::{AnthropicTokens, ChatTokens, ChatUsage, PlanLimit, PlanUsage};
 
 /// How long a command, or the program's introduction, may take.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -55,6 +55,7 @@ pub struct Chat {
     limited: bool,
     /// The tools that report named.
     tools: Vec<Value>,
+    pub(super) usage: ChatUsage,
 }
 
 pub async fn check(program: &Path) -> AgentState {
@@ -289,6 +290,7 @@ pub(super) async fn start_with(options: StartOptions, env: &Env) -> Result<Chat,
         program: Some(program),
         limited: false,
         tools: Vec::new(),
+        usage: ChatUsage::default(),
     })
 }
 
@@ -353,6 +355,7 @@ impl Chat {
         let (mut reply, mut shown, mut used_tool) = (Vec::new(), false, false);
         // What has reached the screen of the part now being written.
         let mut streamed = String::new();
+        let mut tokens = AnthropicTokens::default();
         // A stopped reply has ended once both of these have arrived.
         let (mut stopping, mut stop_answered, mut ended) = (false, false, false);
         loop {
@@ -396,7 +399,12 @@ impl Chat {
                         shown = true;
                     }
                     streamed.push_str(event["delta"]["text"].as_str().unwrap_or_default());
+                    if let Some(used) = tokens.count(event) {
+                        let window = self.usage.tokens.as_ref().and_then(|old| old.window);
+                        self.usage.tokens = Some(ChatTokens { used, window });
+                    }
                 }
+                Some("rate_limit_event") => note_limits(&mut self.usage, &message),
                 Some("assistant") => {
                     let content = message["message"]["content"].as_array();
                     for block in content.into_iter().flatten() {
@@ -451,6 +459,9 @@ impl Chat {
                     if !self.limited {
                         return Err(NOT_LIMITED);
                     }
+                    if let Some(tokens) = &mut self.usage.tokens {
+                        tokens.window = only_window(&message).or(tokens.window);
+                    }
                     let reply = reply.join("\n\n");
                     // As in an API chat, a turn that used a tool may end without words.
                     if reply.trim().is_empty() && !used_tool {
@@ -466,6 +477,29 @@ impl Chat {
             }
         }
     }
+}
+
+/// Here a share is part of 1, not of 100 as in `get_usage`.
+fn note_limits(usage: &mut ChatUsage, message: &Value) {
+    let info = &message["rate_limit_info"];
+    for (name, minutes) in [SESSION, WEEK] {
+        let window = &info["unifiedWindows"][name];
+        // Without the full list, the event still tells of the limit it is about.
+        let is_about = window.is_null() && info["rateLimitType"] == name;
+        let window = if is_about { info } else { window };
+        let used = window["utilization"].as_f64().map(|used| used * 100.0);
+        let limit = |used| PlanLimit::new(Some(minutes), used, window["resetsAt"].as_u64());
+        if let Some(limit) = used.and_then(limit) {
+            usage.note(limit);
+        }
+    }
+}
+
+/// How much the model can hold. `None` if several models worked, as it isn't clear which one.
+fn only_window(result: &Value) -> Option<u64> {
+    let models = result["modelUsage"].as_object()?;
+    let model = models.values().next().filter(|_| models.len() == 1)?;
+    model["contextWindow"].as_u64()
 }
 
 fn control(id: &str, subtype: &str) -> Value {

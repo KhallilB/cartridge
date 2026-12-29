@@ -19,7 +19,7 @@ use crate::agent::config::{
 };
 use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::providers::{self, ChatMessage};
-use crate::agent::usage::PlanUsage;
+use crate::agent::usage::{ChatUsage, PlanUsage};
 use crate::mcp::chat_key::ChatKey;
 use crate::mcp::outside_agents::AgentPlaces;
 use crate::mcp::McpError;
@@ -97,6 +97,8 @@ pub struct AgentTurnReply {
     pub turn_id: String,
     pub content: String,
     pub tool_calls: usize,
+    /// Goes back to the window only, never into an event.
+    pub usage: ChatUsage,
 }
 
 /// Opens a key for a chat in this project with this agent, and gives the path of
@@ -415,10 +417,11 @@ impl AgentHost {
                 let on_text = |text: &str| self.emit_text(&project_id, &turn_id, text);
                 let (answer, ended) = turn.program.ask(start, question, on_text).await;
                 chat_ended = ended;
-                answer.map(|(content, tool_calls)| AgentTurnReply {
+                answer.map(|(content, tool_calls, usage)| AgentTurnReply {
                     turn_id: turn_id.clone(),
                     content,
                     tool_calls,
+                    usage,
                 })
             }
         };
@@ -563,6 +566,7 @@ impl AgentHost {
                     turn_id: turn_id.into(),
                     content: text,
                     tool_calls,
+                    usage: ChatUsage::default(),
                 });
             }
 

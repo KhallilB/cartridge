@@ -3,6 +3,7 @@ import { parseRecordView } from "../outcome/model";
 import { createPreviewStudioClient, createTauriStudioClient } from "./client";
 import {
   parseAgentStatus,
+  parseAgentTurnReply,
   parseCheckpointListResponse,
   parseCheckpointPinnedEvent,
   parseCheckpointRecord,
@@ -657,6 +658,29 @@ describe("usage", () => {
       ...broken.map((one) => ({ status: "limits", limits: [one] })),
     ]) {
       expect(parsePlanUsage(wrong).ok, JSON.stringify(wrong)).toBe(false);
+    }
+  });
+
+  it("reads a reply's usage, and keeps the reply when it can't", () => {
+    const reply = { turn_id: "t1", content: "Done", tool_calls: 0 };
+    const usageOf = (usage: unknown) => {
+      const parsed = parseAgentTurnReply({ ...reply, usage });
+      expect(parsed).toMatchObject({ ok: true, value: reply });
+      return parsed.ok ? parsed.value.usage : null;
+    };
+    const tokens = { used: 5_000, window: 200_000 };
+    expect(usageOf({ limits: [limit], tokens })).toEqual({ limits: [read], tokens });
+    const unsized = { used: 5_000, window: null };
+    expect(usageOf({ limits: [], tokens: unsized })).toEqual({ limits: [], tokens: unsized });
+    expect(usageOf({ limits: [], tokens: null })).toEqual({ limits: [], tokens: null });
+    for (const wrong of [
+      undefined,
+      { limits: [] },
+      { limits: [], tokens: { used: -1, window: null } },
+      { limits: [], tokens: { used: 1 } },
+      { limits: broken, tokens: null },
+    ]) {
+      expect(usageOf(wrong), JSON.stringify(wrong)).toBeUndefined();
     }
   });
 });

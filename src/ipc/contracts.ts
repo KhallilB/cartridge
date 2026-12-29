@@ -6,6 +6,7 @@ import type {
   BitFlagSpec,
   CapabilityDescriptor,
   CapabilityKind,
+  ChatUsage,
   CheckpointKind,
   CheckpointListResponse,
   CheckpointPinnedEvent,
@@ -1121,6 +1122,17 @@ export function parsePlanUsage(raw: unknown): ParseResult<PlanUsage> {
   return limits.ok ? ok({ status, limits: limits.value }) : limits;
 }
 
+function parseChatUsage(raw: unknown): ParseResult<ChatUsage> {
+  if (!isRecord(raw)) return fail("invalid chat usage");
+  const limits = parseArray(raw.limits, "plan limits", parsePlanLimit);
+  if (!limits.ok) return limits;
+  const { tokens } = raw;
+  if (tokens === null) return ok({ limits: limits.value, tokens });
+  return isRecord(tokens) && isNonNegInt(tokens.used) && isNullableCount(tokens.window)
+    ? ok({ limits: limits.value, tokens: { used: tokens.used, window: tokens.window } })
+    : fail("invalid chat tokens");
+}
+
 export function parseAgentTestResult(raw: unknown): ParseResult<AgentTestResult> {
   if (
     !isRecord(raw) ||
@@ -1150,5 +1162,7 @@ export function parseAgentTurnReply(raw: unknown): ParseResult<AgentTurnReply> {
   ) {
     return fail("invalid AgentTurnReply");
   }
-  return ok({ turn_id: raw.turn_id, content: raw.content, tool_calls: raw.tool_calls });
+  const reply = { turn_id: raw.turn_id, content: raw.content, tool_calls: raw.tool_calls };
+  const usage = parseChatUsage(raw.usage);
+  return ok(usage.ok ? { ...reply, usage: usage.value } : reply);
 }

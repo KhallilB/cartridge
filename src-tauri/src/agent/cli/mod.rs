@@ -27,7 +27,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::AgentError;
-use crate::agent::usage::PlanUsage;
+use crate::agent::usage::{ChatUsage, PlanUsage};
 use crate::mcp::outside_agents::{is_program, AgentPlaces};
 use process::Launch;
 
@@ -207,6 +207,16 @@ impl CliChat {
             Self::Codex(chat) => chat.send(prompt, cancel, on_text).await,
             #[cfg(test)]
             Self::Scripted(chat) => chat.send(prompt, cancel, on_text).await,
+        }
+    }
+
+    /// The newest numbers the program gave by itself.
+    pub fn usage(&self) -> &ChatUsage {
+        match self {
+            Self::ClaudeCode(chat) => &chat.usage,
+            Self::Codex(chat) => &chat.usage,
+            #[cfg(test)]
+            Self::Scripted(chat) => &chat.1,
         }
     }
 }

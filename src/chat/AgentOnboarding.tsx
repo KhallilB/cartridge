@@ -59,6 +59,7 @@ export function AgentOnboarding({
   const [busy, setBusy] = useState<"idle" | "saving" | "testing" | "searching">("idle");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
   const [localModels, setLocalModels] = useState<readonly LocalModel[] | null>(null);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
   const providerRef = useRef(provider);
@@ -83,6 +84,7 @@ export function AgentOnboarding({
   const readForm = (): AgentConfigureInput | null => {
     setError(null);
     setNotice(null);
+    setSaved(false);
 
     const trimmedModel = model.trim();
     if (!trimmedModel) {
@@ -111,6 +113,7 @@ export function AgentOnboarding({
       if (!input) return;
       clearSecretInput();
       onConfigured(await agent.configure(input));
+      setSaved(true);
     } catch (err) {
       setError(parseErrorPayload(err).message);
     } finally {
@@ -159,6 +162,7 @@ export function AgentOnboarding({
   const applyLocalModel = (found: LocalModel) => {
     // A key typed for another endpoint must not go to this one.
     if (found.baseUrl !== baseUrl.trim()) clearSecretInput();
+    setSaved(false);
     setModel(found.model);
     setBaseUrl(found.baseUrl);
     setNotice(null);
@@ -182,7 +186,11 @@ export function AgentOnboarding({
           {notice}
         </SlimAlert>
       )}
-      <form className="crt-agent-onboarding-form" onSubmit={(e) => void handleSubmit(e)}>
+      <form
+        className="crt-agent-onboarding-form"
+        onSubmit={(e) => void handleSubmit(e)}
+        onChange={() => setSaved(false)}
+      >
         <Select
           label="Provider"
           value={provider}
@@ -190,6 +198,7 @@ export function AgentOnboarding({
           onValueChange={(next) => {
             if (!isProviderKind(next) || next === provider) return;
             setProvider(next);
+            setSaved(false);
             searchSeqRef.current += 1;
             setLocalModels(null);
             setBusy((prev) => (prev === "searching" ? "idle" : prev));
@@ -281,6 +290,7 @@ export function AgentOnboarding({
           >
             Test connection
           </Button>
+          <output>{saved && "Saved"}</output>
         </div>
       </form>
     </section>

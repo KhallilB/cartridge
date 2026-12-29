@@ -14,7 +14,7 @@ import type { AgentStatus, CliAgent, CliKind, CliModel } from "../ipc/types";
 import { ByHand, TerminalAgents } from "../mcp/TerminalAgents";
 import { SlimAlert } from "../ui/SlimAlert";
 import { AgentOnboarding } from "./AgentOnboarding";
-import { CLI_NAMES, SIGN_IN } from "./agents";
+import { BILLED, CLI_NAMES, SIGN_IN } from "./agents";
 import "./chat.css";
 
 const CHOICES = [
@@ -280,7 +280,7 @@ function stateLine({ look, waiting }: Row): { words: string; tone?: StatusTone; 
     case "ready": {
       const day = endingDay(state.signInEnds);
       if (day) return trouble(`Ready · sign-in ends ${day}`);
-      const words = state.billing === "api_key" ? "Ready · uses an API key" : "Ready";
+      const words = ["Ready", BILLED[state.billing]].filter(Boolean).join(" · ");
       return { words, tone: "success", icon: "✓" };
     }
   }

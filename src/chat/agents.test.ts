@@ -17,6 +17,7 @@ function makeAgents() {
   return {
     check: vi.fn<CliAgentAccess["check"]>(async () => found),
     choose: vi.fn<CliAgentAccess["choose"]>(async () => STATUS),
+    chooseFirst: vi.fn<CliAgentAccess["chooseFirst"]>(async () => STATUS),
     pickProgram: vi.fn<CliAgentAccess["pickProgram"]>(async () => null),
   };
 }
@@ -51,6 +52,20 @@ describe("shareChecks", () => {
     void shared.check("codex");
     expect(agents.check).toHaveBeenCalledTimes(1);
     await shared.pickProgram("codex");
+    void shared.check("codex");
+    expect(agents.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps sharing the newer check when an older one ends after a pick", async () => {
+    const agents = makeAgents();
+    const answers: ((found: CliAgent) => void)[] = [];
+    agents.check.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const shared = shareChecks(agents);
+    const older = shared.check("codex");
+    await shared.pickProgram("codex");
+    void shared.check("codex");
+    answers[0]?.(found);
+    await older;
     void shared.check("codex");
     expect(agents.check).toHaveBeenCalledTimes(2);
   });

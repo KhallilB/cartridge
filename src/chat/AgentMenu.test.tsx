@@ -38,6 +38,7 @@ function makeAgents(looks: Looks = {}) {
       ...looks[kind],
     })),
     choose: vi.fn<CliAgentAccess["choose"]>(async (cli, model) => saved({ cli, model })),
+    chooseFirst: vi.fn<CliAgentAccess["chooseFirst"]>(async (cli) => saved({ cli })),
     pickProgram: vi.fn<CliAgentAccess["pickProgram"]>(async () => null),
   };
 }

@@ -136,7 +136,7 @@ impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken
 
 **Files:** Create `src/chat/AgentPicker.tsx` and test. Modify `AgentsDialog.tsx`, `src/ipc/{types,contracts,client}.ts`, `runtime/bridge.rs`.
 
-**Interfaces:** Produces Tauri commands `agent_cli_check(kind) -> CliAgent { kind, state, models }`, `agent_choose_cli(kind, model)` and `agent_pick_program(kind) -> Option<CliAgent>`. `AgentStatus` gains `cli: CliKind | null`. Only Claude Code and Codex are accepted.
+**Interfaces:** Produces Tauri commands `agent_cli_check(kind) -> CliAgent { kind, state, models }`, `agent_choose_cli(kind, model)`, `agent_choose_first_cli(kind)` and `agent_pick_program(kind) -> Option<CliAgent>`. First use calls `agent_choose_first_cli`, which saves only if nothing is saved. `AgentStatus` gains `cli: CliKind | null`. Only Claude Code and Codex are accepted.
 
 **Terminal rows:** `agy` connects like the other two, by an entry in its settings file that starts `mcp-stdio-shim` (ADR-0014). The new rows are part of `AgentPicker`; today's connection section stays until it is replaced.
 

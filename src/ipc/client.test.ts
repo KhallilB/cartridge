@@ -15,17 +15,42 @@ describe("createTauriStudioClient", () => {
     });
   });
 
+  it("reads and connects outside agents by the desktop's own names", async () => {
+    const found = { id: "agy", installed: true, registration: "current" };
+    const replies: Record<string, unknown> = {
+      mcp_connection: { url: "u", manifest_path: "/made-up/m.json", shim_path: "/made-up/shim" },
+      mcp_outside_agents: [found],
+      mcp_connect_agent: found,
+    };
+    const invoke = vi.fn(async (command: string, _args: unknown) => replies[command]);
+    const client = createTauriStudioClient({ invoke, listen: async () => () => {} } as never);
+
+    expect(await client.mcp?.connection()).toEqual({
+      url: "u",
+      manifestPath: "/made-up/m.json",
+      shimPath: "/made-up/shim",
+    });
+    expect(await client.mcp?.outsideAgents()).toEqual([found]);
+    expect(await client.mcp?.connectAgent("agy")).toEqual(found);
+    expect(invoke.mock.calls.map(([command, args]) => [command, args])).toEqual([
+      ["mcp_connection", undefined],
+      ["mcp_outside_agents", undefined],
+      ["mcp_connect_agent", { agent: "agy" }],
+    ]);
+  });
+
   it("looks at, chooses and locates agent programs by the desktop's own names", async () => {
     const status = { configured: true, has_key: false, cli: "codex" };
     const found = { kind: "claude_code", state: { status: "not_found" }, models: [] };
     const invoke = vi.fn(
       async (command: string, _args: unknown): Promise<unknown> =>
-        command === "agent_cli_check" ? found : command === "agent_choose_cli" ? status : null,
+        command === "agent_cli_check" ? found : command.startsWith("agent_choose") ? status : null,
     );
     const client = createTauriStudioClient({ invoke, listen: async () => () => {} } as never);
 
     await client.cliAgents?.check("codex");
     await client.cliAgents?.choose("codex", null);
+    await client.cliAgents?.chooseFirst("codex");
     // Only the desktop names the file: the window sends no path.
     expect(await client.cliAgents?.pickProgram("claude_code")).toBeNull();
     invoke.mockResolvedValueOnce(found);
@@ -34,6 +59,7 @@ describe("createTauriStudioClient", () => {
     expect(invoke.mock.calls).toEqual([
       ["agent_cli_check", { kind: "codex" }],
       ["agent_choose_cli", { kind: "codex", model: null }],
+      ["agent_choose_first_cli", { kind: "codex" }],
       ["agent_pick_program", { kind: "claude_code" }],
       ["agent_pick_program", { kind: "claude_code" }],
     ]);

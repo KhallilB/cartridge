@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 use reqwest::Client;
@@ -123,6 +123,8 @@ pub struct AgentHost {
     /// Each running program holds this open until it has ended.
     programs: Arc<tokio::sync::RwLock<()>>,
     looks: Mutex<BTreeMap<CliKind, Look>>,
+    /// Held while a choice is saved, so first use can't overwrite one made meanwhile.
+    saving: Mutex<()>,
     quitting: CancellationToken,
 }
 
@@ -147,6 +149,7 @@ impl AgentHost {
             places: None,
             programs: Arc::default(),
             looks: Mutex::default(),
+            saving: Mutex::default(),
             quitting: CancellationToken::new(),
         })
     }
@@ -179,7 +182,12 @@ impl AgentHost {
         })
     }
 
+    fn saving(&self) -> MutexGuard<'_, ()> {
+        self.saving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn configure(&self, input: AgentConfigureInput) -> Result<AgentStatus, AgentError> {
+        let _saving = self.saving();
         let status = self.config.configure(input)?;
         self.drop_other_chat()?;
         Ok(status)
@@ -192,8 +200,19 @@ impl AgentHost {
         model: Option<String>,
     ) -> Result<AgentStatus, AgentError> {
         let cli = cli::choosable(cli)?;
+        let _saving = self.saving();
         self.config.save(&SavedAgent::Cli { cli, model })?;
         self.drop_other_chat()?;
+        self.status()
+    }
+
+    /// First use's pick, saved only if nothing is. Gives what is saved either way.
+    pub fn choose_first_cli(&self, cli: CliKind) -> Result<AgentStatus, AgentError> {
+        let cli = cli::choosable(cli)?;
+        let _saving = self.saving();
+        if self.config.saved()?.is_none() {
+            self.config.save(&SavedAgent::Cli { cli, model: None })?;
+        }
         self.status()
     }
 

@@ -88,6 +88,8 @@ export interface AgentChatPaneProps {
   /** With these, agent and model are changed beside the message box. */
   readonly cliAgents?: CliAgentAccess;
   readonly onAgentStatus?: (status: AgentStatus) => void;
+  /** First use is still asking the agents. */
+  readonly isChecking?: boolean;
   /** Escape has a panel to close first, so it shouldn't stop the reply yet. */
   readonly escapeCloses?: boolean;
   readonly links?: ChatLinks;
@@ -201,6 +203,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     onCommitted,
     onNotify,
     agentStatus = null,
+    isChecking = false,
   } = props;
   const { onBeforeCommit = (run: () => void) => run() } = props;
   const agent = client.agent;
@@ -305,7 +308,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
 
   const send = async () => {
     const text = draft.text.trim();
-    if (!agent || !text || streaming) return;
+    if (!agent || !text || streaming || isChecking) return;
     const activePoints = message.points().filter(({ isLoose }) => !isLoose);
     const { sent, left } = tearOff(draft);
     const changed = changes.current;
@@ -558,8 +561,9 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     }
   };
 
-  const setUp = agent && agentStatus?.configured === false ? props.onSetUpAgent : undefined;
-  const agentMenu = agent && props.cliAgents && (
+  const offered = isChecking ? undefined : props.onSetUpAgent;
+  const setUp = agent && agentStatus?.configured === false ? offered : undefined;
+  const agentMenu = agent && !isChecking && props.cliAgents && (
     <AgentMenu
       agents={props.cliAgents}
       status={agentStatus}
@@ -721,7 +725,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           onStop={stop}
           agentStatus={agentStatus}
           agentMenu={agentMenu}
-          onSetUpAgent={agent && !agentMenu ? props.onSetUpAgent : undefined}
+          isChecking={isChecking}
+          onSetUpAgent={agent && !agentMenu ? offered : undefined}
           onNewChat={
             agent && talked
               ? () =>

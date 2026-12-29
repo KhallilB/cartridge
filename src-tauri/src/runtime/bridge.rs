@@ -130,6 +130,15 @@ pub fn agent_choose_cli(
     agent.choose_cli(kind, model).map_err(|e| e.to_payload())
 }
 
+/// First use's pick: it never replaces what is saved, and takes the agent's default model.
+#[tauri::command]
+pub fn agent_choose_first_cli(
+    kind: CliKind,
+    agent: State<'_, Arc<AgentHost>>,
+) -> Result<AgentStatus, ErrorPayload> {
+    agent.choose_first_cli(kind).map_err(|e| e.to_payload())
+}
+
 /// The desktop asks for the file, so the window never names something for Cartridge to run.
 #[tauri::command]
 pub async fn agent_pick_program(

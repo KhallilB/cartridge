@@ -1,4 +1,4 @@
-import type { AgentAccess, CliAgentAccess } from "../ipc/client";
+import type { CliAgentAccess } from "../ipc/client";
 import type { AgentStatus, CliAgent, CliKind } from "../ipc/types";
 
 export const CLI_NAMES = { claude_code: "Claude Code", codex: "Codex" } as const;
@@ -7,6 +7,13 @@ export const SIGN_IN = { claude_code: "claude auth login", codex: "codex login" 
 
 /** Also the order first use tries them in. */
 export const CLI_KINDS: readonly CliKind[] = ["claude_code", "codex"];
+
+/** What a reply bills, when the agent's own sign-in doesn't cover it. */
+export const BILLED = {
+  sign_in: null,
+  api_key: "uses an API key",
+  other: "uses another service",
+} as const;
 
 /** The agent and model in use, in a few words. Null when neither is known. */
 export function agentLabel(status: AgentStatus | null): string | null {
@@ -36,20 +43,17 @@ export function shareChecks(agents: CliAgentAccess): CliAgentAccess {
   };
 }
 
-/** Saves the first ready agent, unless something is set up by then. Sends nothing to a model. */
+/** Saves the first agent ready with a sign-in. The host keeps anything saved by then. */
 export async function chooseFirstReady(
   agents: CliAgentAccess,
-  agent: AgentAccess,
   isWanted: () => boolean,
 ): Promise<AgentStatus | null> {
   const checks = CLI_KINDS.map((kind) => agents.check(kind).catch(() => null));
   for (const check of checks) {
     const found = await check;
-    if (found?.state.status !== "ready") continue;
-    // The person may have set something up while the agents were asked.
-    const now = await agent.status();
-    if (!isWanted()) return null;
-    return now.configured ? now : agents.choose(found.kind, null);
+    // Anything else bills the person, so only they pick it.
+    if (found?.state.status !== "ready" || found.state.billing !== "sign_in") continue;
+    return isWanted() ? agents.chooseFirst(found.kind) : null;
   }
   return null;
 }

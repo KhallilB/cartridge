@@ -154,6 +154,9 @@ export function App({
   const [atLibrary, setAtLibrary] = useState(false);
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
+  const [isLooking, setIsLooking] = useState(false);
+  // Setting something up meanwhile ends the wait.
+  const isChecking = isLooking && agentStatus?.configured === false;
   const [picked, setPicked] = useState<{ projectId: string; scheme: SchemeId } | null>(null);
   const reloadRef = useRef<(() => Promise<void>) | null>(null);
   const stepBackRef = useRef<(() => boolean) | null>(null);
@@ -298,10 +301,12 @@ export function App({
       .status()
       .then(async (status) => {
         show(status);
-        if (status.configured || !cliAgents) return;
-        show(await chooseFirstReady(cliAgents, agent, () => active));
+        const isFirstUse = !status.configured && cliAgents !== undefined;
+        if (active) setIsLooking(isFirstUse);
+        if (isFirstUse) show(await chooseFirstReady(cliAgents, () => active));
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => active && setIsLooking(false));
     return () => {
       active = false;
     };
@@ -644,7 +649,9 @@ export function App({
         schemeId={scheme}
         pendingCount={pendingCount}
         atLibrary={atLibrary}
-        agent={hasAgents ? { status: agentStatus, onOpen: openAgents } : undefined}
+        agent={
+          hasAgents ? { status: isChecking ? null : agentStatus, onOpen: openAgents } : undefined
+        }
         onOpenPalette={() => setOverlay("palette")}
         onOpenProject={canOpen ? () => setOverlay("open") : undefined}
         onLibrary={canOpen && ready ? () => setAtLibrary((shown) => !shown) : undefined}
@@ -684,6 +691,7 @@ export function App({
                   isAnswering={isAnswering(state.turn)}
                   proposals={ready.proposals}
                   agentStatus={agentStatus}
+                  isChecking={isChecking}
                   message={message}
                   map={hasMaps && isAtMap ? heldMap.store : undefined}
                   point={hasMaps ? point : undefined}

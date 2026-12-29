@@ -313,6 +313,23 @@ async fn one_program_answers_each_message_with_the_chats_own_key() {
     );
 }
 
+/// Every file under the folder whose text holds one of these.
+pub(super) fn files_with(folder: &std::path::Path, marks: &[&str]) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).expect("folder");
+    let entries = entries.map(|entry| entry.expect("entry").path());
+    entries
+        .flat_map(|path| match path.is_dir() {
+            true => files_with(&path, marks),
+            false => {
+                let text = std::fs::read(&path).unwrap_or_default();
+                let text = String::from_utf8_lossy(&text);
+                let found = marks.iter().any(|mark| text.contains(mark));
+                found.then_some(path).into_iter().collect()
+            }
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn the_message_after_stop_waits_until_the_stopped_reply_has_ended() {
     let gate = Lifeline::new().await;

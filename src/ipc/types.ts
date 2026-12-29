@@ -429,6 +429,23 @@ export interface CliAgent {
   readonly models: readonly CliModel[];
 }
 
+/** One limit of a plan, which starts over when its time is up. */
+export interface PlanLimit {
+  /** How long it runs. Null when the agent doesn't say. */
+  readonly minutes: number | null;
+  /** Set when only this model counts towards it. */
+  readonly model: string | null;
+  /** Can go over 100. */
+  readonly usedPercent: number;
+  /** Seconds since 1970. Null when the agent doesn't say. */
+  readonly resetsAt: number | null;
+}
+
+/** `no_plan_limit` is an API key or another service. */
+export type PlanUsage =
+  | { readonly status: "limits"; readonly limits: readonly PlanLimit[] }
+  | { readonly status: "no_plan_limit" | "not_available" };
+
 export interface AgentStatus {
   readonly configured: boolean;
   readonly provider: ProviderKind | null;

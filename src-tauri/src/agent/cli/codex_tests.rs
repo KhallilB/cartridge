@@ -6,11 +6,12 @@ use serde_json::{json, Value};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use super::codex::{check_with, models_with, start_with, Chat};
+use super::codex::{check_with, models_with, plan_usage_with, start_with, Chat};
 use super::process::Launch;
 use super::process_tests::{Script, DEADLINE};
 use super::{AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
+use crate::agent::usage::{PlanLimit, PlanUsage};
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::Codex);
 const FEATURES: &str = "code_mode_host   stable             true
@@ -937,4 +938,92 @@ async fn says_why_codex_could_not_answer() {
     }
     let unreadable = failure(&json!("not JSON")).await;
     assert_eq!(unreadable.code(), "AGENT_STOPPED");
+}
+
+fn window(used: i64, minutes: Value, resets: Value) -> Value {
+    json!({ "usedPercent": used, "windowDurationMins": minutes, "resetsAt": resets })
+}
+
+fn limit(minutes: Option<u64>, used_percent: u32, resets_at: Option<u64>) -> PlanLimit {
+    PlanLimit {
+        minutes,
+        model: None,
+        used_percent,
+        resets_at,
+    }
+}
+
+async fn plan(account: Value, answer: Value) -> Result<PlanUsage, AgentError> {
+    let steps = [
+        answers(1, "initialize", json!({})),
+        answers(2, "account/read", account),
+        answers(3, "account/rateLimits/read", answer),
+    ];
+    let codex = Codex::new(steps.concat());
+    let launch = |args| codex.launch(args);
+    timeout(DEADLINE, plan_usage_with(&launch))
+        .await
+        .expect("read in time")
+}
+
+#[tokio::test]
+async fn reads_the_plans_limits_and_nothing_else() {
+    let account = json!({ "account": { "type": "chatgpt", "email": "made-up" } });
+    let answer = |primary: Value, secondary: Value| {
+        json!({ "accountId": "made-up", "rateLimits": {
+            "primary": primary, "secondary": secondary,
+            "planType": "made-up", "credits": { "balance": "1" },
+        }})
+    };
+    let hours = window(12, json!(300), json!(1_000));
+    let unnamed = window(99, Value::Null, Value::Null);
+    for (answered, limits) in [
+        (
+            answer(hours.clone(), unnamed),
+            vec![limit(Some(300), 12, Some(1_000)), limit(None, 99, None)],
+        ),
+        (
+            answer(Value::Null, hours),
+            vec![limit(Some(300), 12, Some(1_000))],
+        ),
+    ] {
+        let read = plan(account.clone(), answered).await;
+        assert_eq!(read, Ok(PlanUsage::Limits { limits }));
+    }
+
+    let negative = window(-1, json!(300), Value::Null);
+    for answered in [
+        answer(Value::Null, Value::Null),
+        answer(json!("strange"), negative),
+        // What an error looks like, as from a version without this request.
+        Value::Null,
+    ] {
+        let read = plan(account.clone(), answered.clone()).await;
+        assert!(
+            matches!(read, Err(_) | Ok(PlanUsage::NotAvailable)),
+            "{answered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_a_sign_in_has_a_plan() {
+    for (account, requires, expected) in [
+        (
+            json!({ "type": "apiKey" }),
+            true,
+            Some(PlanUsage::NoPlanLimit),
+        ),
+        (
+            json!({ "type": "amazonBedrock" }),
+            false,
+            Some(PlanUsage::NoPlanLimit),
+        ),
+        (Value::Null, false, Some(PlanUsage::NoPlanLimit)),
+        (Value::Null, true, None),
+    ] {
+        let account = json!({ "account": account, "requiresOpenaiAuth": requires });
+        let read = plan(account.clone(), Value::Null).await;
+        assert_eq!(read.ok(), expected, "{account}");
+    }
 }

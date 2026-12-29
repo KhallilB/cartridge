@@ -40,6 +40,8 @@ import type {
   NumberKind,
   OutsideAgent,
   ParseResult,
+  PlanLimit,
+  PlanUsage,
   ProjectListItem,
   ProjectSnapshot,
   ProjectSummary,
@@ -1095,6 +1097,28 @@ export function parseCliAgent(raw: unknown): ParseResult<CliAgent> {
 /** Null means the file picker was cancelled. */
 export function parsePickedAgent(raw: unknown): ParseResult<CliAgent | null> {
   return raw === null ? ok(null) : parseCliAgent(raw);
+}
+
+const isNullableCount = (v: unknown): v is number | null => v === null || isNonNegInt(v);
+
+function parsePlanLimit(raw: unknown): ParseResult<PlanLimit> {
+  if (!isRecord(raw)) return fail("invalid plan limit");
+  const { minutes, model, used_percent: usedPercent, resets_at: resetsAt } = raw;
+  return isNullableCount(minutes) &&
+    (model === null || isNonEmpty(model)) &&
+    isNonNegInt(usedPercent) &&
+    isNullableCount(resetsAt)
+    ? ok({ minutes, model, usedPercent, resetsAt })
+    : fail("invalid plan limit");
+}
+
+export function parsePlanUsage(raw: unknown): ParseResult<PlanUsage> {
+  if (!isRecord(raw)) return fail("invalid plan usage");
+  const { status } = raw;
+  if (status === "no_plan_limit" || status === "not_available") return ok({ status });
+  if (status !== "limits") return fail("invalid plan usage");
+  const limits = parseArray(raw.limits, "plan limits", parsePlanLimit);
+  return limits.ok ? ok({ status, limits: limits.value }) : limits;
 }
 
 export function parseAgentTestResult(raw: unknown): ParseResult<AgentTestResult> {

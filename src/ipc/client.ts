@@ -18,6 +18,7 @@ import {
   type McpConnection,
   type OutsideAgent,
   type ParseResult,
+  type PlanUsage,
   type ProjectSnapshot,
   type ProposalSummary,
   STUDIO_EVENT_CHANNEL,
@@ -33,6 +34,7 @@ import {
   parseOutsideAgent,
   parseOutsideAgents,
   parsePickedAgent,
+  parsePlanUsage,
   parseStudioEvent,
 } from "./contracts";
 import { madeUpGame, recordChange } from "./madeUpGames";
@@ -76,6 +78,8 @@ export interface CliAgentAccess {
   chooseFirst(kind: CliKind): Promise<AgentStatus>;
   /** The desktop asks which file. Gives that agent's new state, or null if cancelled. */
   pickProgram(kind: CliKind): Promise<CliAgent | null>;
+  /** How much of this agent's plan is used, read now. Never rejects. A newer read ends an older. */
+  planUsage?(kind: CliKind): Promise<PlanUsage>;
 }
 
 export interface StudioClient {
@@ -289,6 +293,10 @@ export function createTauriStudioClient(
         call(transport, "agent_choose_cli", { kind, model, effort }, parseAgentStatus),
       chooseFirst: (kind) => call(transport, "agent_choose_first_cli", { kind }, parseAgentStatus),
       pickProgram: (kind) => call(transport, "agent_pick_program", { kind }, parsePickedAgent),
+      planUsage: (kind) =>
+        call(transport, "agent_plan_usage", { kind }, parsePlanUsage).catch(
+          (): PlanUsage => ({ status: "not_available" }),
+        ),
     },
     subscribeStudioEvents(onEvent, onTransportError, onSubscribed) {
       let active = true;

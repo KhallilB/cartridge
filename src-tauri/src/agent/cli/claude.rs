@@ -13,12 +13,17 @@ use tokio_util::sync::CancellationToken;
 use super::process::{self, AgentProcess, Launch};
 use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
+use crate::agent::usage::{PlanLimit, PlanUsage};
 
 /// How long a command, or the program's introduction, may take.
 const LIMIT: Duration = Duration::from_secs(30);
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::ClaudeCode);
 const INTRODUCE: &str = "initialize";
 const STOP: &str = "stop";
+const USAGE: &str = "usage";
+/// Claude Code names its two main limits by how long they run.
+const SESSION: (&str, u64) = ("five_hour", 5 * 60);
+const WEEK: (&str, u64) = ("seven_day", 7 * 24 * 60);
 
 /// Chats and the checks before them all start with these, so they see one setup.
 const OPTIONS: [&str; 13] = [
@@ -58,6 +63,70 @@ pub async fn check(program: &Path) -> AgentState {
 
 pub async fn models(program: &Path) -> Result<Vec<AgentModel>, AgentError> {
     models_with(program, &[]).await
+}
+
+pub async fn plan_usage(program: &Path) -> Result<PlanUsage, AgentError> {
+    plan_usage_with(program, &[]).await
+}
+
+pub(super) async fn plan_usage_with(program: &Path, env: &Env) -> Result<PlanUsage, AgentError> {
+    let mut agent = AgentProcess::start(launch(program, env, chat_args([]))).await?;
+    let usage = read_limits(&mut agent).await;
+    agent.end().await;
+    usage
+}
+
+#[derive(Deserialize)]
+struct PlanLimits {
+    five_hour: Option<Window>,
+    seven_day: Option<Window>,
+    model_scoped: Option<Vec<ModelWindow>>,
+}
+
+#[derive(Deserialize)]
+struct Window {
+    utilization: Option<f64>,
+    resets_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ModelWindow {
+    display_name: String,
+    #[serde(flatten)]
+    window: Window,
+}
+
+impl Window {
+    fn limit(self, minutes: u64) -> Option<PlanLimit> {
+        let resets_at = self.resets_at.as_deref().and_then(reset_seconds);
+        PlanLimit::new(Some(minutes), self.utilization?, resets_at)
+    }
+}
+
+async fn read_limits(agent: &mut AgentProcess) -> Result<PlanUsage, AgentError> {
+    let introduction = ask(agent, INTRODUCE, &control(INTRODUCE, "initialize")).await?;
+    match billing(&introduction["account"]) {
+        Ok(Billing::SignIn) => {}
+        Ok(_) => return Ok(PlanUsage::NoPlanLimit),
+        Err(_) => return Ok(PlanUsage::NotAvailable),
+    }
+    let mut request = control(USAGE, "get_usage");
+    // Without this, Claude Code reads the person's chats of the last seven days.
+    request["request"]["skip_behaviors"] = json!(true);
+    let limits = ask(agent, USAGE, &request).await?["rate_limits"].take();
+    let limits: PlanLimits = serde_json::from_value(limits).map_err(|_| unreadable())?;
+    let main = [(limits.five_hour, SESSION.1), (limits.seven_day, WEEK.1)];
+    let main = main
+        .into_iter()
+        .filter_map(|(window, minutes)| window?.limit(minutes));
+    let scoped = limits.model_scoped.into_iter().flatten();
+    let scoped = scoped.filter(|scoped| !scoped.display_name.trim().is_empty());
+    let scoped = scoped.filter_map(|scoped| {
+        let model = Some(scoped.display_name);
+        let limit = scoped.window.limit(WEEK.1)?;
+        Some(PlanLimit { model, ..limit })
+    });
+    Ok(PlanUsage::of(main.chain(scoped).collect()))
 }
 
 pub async fn start(options: StartOptions) -> Result<Chat, AgentError> {
@@ -122,6 +191,14 @@ pub(super) fn epoch_seconds(utc: &str) -> Option<u64> {
     Some(days.checked_sub(719_469)? * 86_400 + time)
 }
 
+/// The service writes `+00:00` for `Z`, and any number of digits after the seconds.
+pub(super) fn reset_seconds(utc: &str) -> Option<u64> {
+    let (time, rest) = utc.split_at_checked("9999-99-99T99:99:99".len())?;
+    let zone = rest.trim_start_matches(|char: char| char == '.' || char.is_ascii_digit());
+    let is_utc = matches!(zone, "Z" | "+00:00");
+    is_utc.then(|| epoch_seconds(&format!("{time}Z")))?
+}
+
 /// How a chat would be billed, from the `account` in the program's introduction.
 fn billing(account: &Value) -> Result<Billing, AgentState> {
     let field = |name: &str| account[name].as_str();
@@ -171,17 +248,23 @@ pub(super) async fn models_with(program: &Path, env: &Env) -> Result<Vec<AgentMo
 /// What the program says about itself when started for a chat, before any message.
 async fn introduce(program: &Path, env: &Env) -> Result<Value, AgentError> {
     let mut agent = AgentProcess::start(launch(program, env, chat_args([]))).await?;
-    agent.send(&control(INTRODUCE, "initialize"))?;
+    let answer = ask(&mut agent, INTRODUCE, &control(INTRODUCE, "initialize")).await;
+    agent.end().await;
+    answer
+}
+
+/// The answer to one request. `Null` if the program refuses it.
+async fn ask(agent: &mut AgentProcess, id: &str, request: &Value) -> Result<Value, AgentError> {
+    agent.send(request)?;
     let answered = async {
         loop {
-            let mut message = read(&mut agent).await?;
-            if answers(&message, INTRODUCE) {
+            let mut message = read(agent).await?;
+            if answers(&message, id) {
                 return Ok(message["response"]["response"].take());
             }
         }
     };
     let answer = timeout(LIMIT, answered).await;
-    agent.end().await;
     answer.unwrap_or_else(|_| Err(unreadable()))
 }
 

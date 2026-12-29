@@ -5,6 +5,7 @@ pub mod guidance;
 pub mod host;
 pub mod local;
 pub mod providers;
+pub mod usage;
 
 #[cfg(test)]
 mod config_tests;

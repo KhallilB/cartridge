@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -17,6 +17,8 @@ const AGENT_PROGRAMS_FILENAME: &str = "agent-programs.json";
 const DAMAGED_PROGRAMS_FILENAME: &str = "agent-programs.damaged.json";
 const KEYCHAIN_SERVICE: &str = "dev.cartridge.workbench.agent";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Held from reading the list of programs to writing it, or two picks at once lose one.
+static SAVING_PROGRAMS: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -310,6 +312,7 @@ impl AgentConfigStore {
 
     /// A list that can't be read is set aside, never erased.
     pub fn save_program(&self, cli: CliKind, path: &Path) -> Result<(), AgentError> {
+        let _saving = SAVING_PROGRAMS.lock().unwrap_or_else(|e| e.into_inner());
         let file = self.config_path.with_file_name(AGENT_PROGRAMS_FILENAME);
         let mut programs = match self.programs() {
             Ok(programs) => programs,

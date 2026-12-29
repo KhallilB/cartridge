@@ -175,6 +175,12 @@ async fn limits(codex: Command<'_>, ours: Option<&str>) -> Result<Vec<String>, A
     let off = features_off(&features).ok_or(NOT_LIMITED)?;
     let list = [words("mcp list --json"), off.clone()].concat();
     let servers: Vec<Value> = read(&read_list(list).await?).map_err(|_| NOT_LIMITED)?;
+    // Codex can't replace a web server with a program.
+    let is_taken = |s: &Value| s["name"] == SERVER_NAME && s["transport"]["type"] != "stdio";
+    if ours.is_some() && servers.iter().any(is_taken) {
+        let taken = format!("Rename the server {SERVER_NAME} in your Codex settings first.");
+        return Err(stopped(&taken));
+    }
     let theirs = servers.iter().map(|server| &server["name"]);
     let theirs = theirs.filter(|name| ours.is_none() || *name != SERVER_NAME);
     // A key with a dot or a quote works only inside a table. JSON text is also TOML text.

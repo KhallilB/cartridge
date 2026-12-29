@@ -1,6 +1,7 @@
 @import "@kb.ui/react/styles.css";
 @import "@fontsource-variable/recursive/full.css";
 @import "./motion.css";
+@import "./dialog.css";
 
 /* Typed, so a change of project colour can flow instead of jumping. */
 @property --crt-lead-film {

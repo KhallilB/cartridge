@@ -179,7 +179,7 @@ export function ControlsModal({
         className="ctr-dialog crt-voice-reads"
         finalFocus={() => triggerRef?.current ?? null}
       >
-        <div className="ctr-body">
+        <Dialog.Body className="ctr-body">
           <div className="ctr-row">
             <ToggleGroup
               aria-label="Profile scope"
@@ -365,7 +365,7 @@ export function ControlsModal({
               </div>
             </>
           )}
-        </div>
+        </Dialog.Body>
 
         <Dialog.Actions>
           <Button

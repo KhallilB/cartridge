@@ -377,7 +377,7 @@ const LIMITS: [&str; 14] = [
     "--strict-mcp-config",
     "--disable-slash-commands",
     "--no-chrome",
-    r#"--settings={"disableAllHooks":true}"#,
+    r#"--settings={"disableAllHooks":true,"crossSessionInbound":"hold"}"#,
     "--permission-mode=dontAsk",
     "--allowedTools=mcp__cartridge_chat",
 ];
@@ -483,4 +483,28 @@ async fn an_at_sign_never_touches_a_path() {
             "{prompt:?} was not sent as expected: {reply:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_message_from_another_program_ends_the_chat() {
+    let lifeline = Lifeline::new().await;
+    let script = Script::new();
+    let mut answered = done();
+    answered["origin"] = json!({ "kind": "peer" });
+    let mut chat = chat(
+        &script,
+        json!([
+            { "connect": lifeline.address },
+            heard("first"),
+            { "print": [limited(), delta("made up"), answered] },
+            { "sleep_ms": LONG_MS },
+        ]),
+    )
+    .await;
+    let program = lifeline.connected().await;
+
+    let (reply, _) = send(&mut chat, "first").await;
+
+    assert!(matches!(reply, Err(AgentError::Stopped(_))), "{reply:?}");
+    assert_ends(program).await;
 }

@@ -37,8 +37,8 @@ const OPTIONS: [&str; 13] = [
     "--strict-mcp-config",
     "--disable-slash-commands",
     "--no-chrome",
-    // A plugin's hooks run commands without any settings file.
-    r#"--settings={"disableAllHooks":true}"#,
+    // Plugin hooks need no settings file, and other sessions on this computer can write to it.
+    r#"--settings={"disableAllHooks":true,"crossSessionInbound":"hold"}"#,
     // What is not allowed by name is refused without asking.
     "--permission-mode=dontAsk",
 ];
@@ -265,6 +265,12 @@ impl Chat {
                     if blocks.into_iter().flatten().any(foreign) {
                         return Err(NOT_LIMITED);
                     }
+                }
+                // Held by the setting above, so this program may not keep to it.
+                Some("result") if message["origin"]["kind"] == "peer" => {
+                    return Err(AgentError::Stopped(
+                        "Another program sent Claude Code a message, so this chat ended.".into(),
+                    ));
                 }
                 Some("result") if stopping => ended = true,
                 Some("result") => {

@@ -591,8 +591,8 @@ async fn agy_is_never_the_chats_agent() {
 
     assert_eq!(host.choose_cli(CliKind::Agy, None).err(), refused);
     let no_helper = std::path::Path::new("missing");
-    let listed = host.list_cli(Some(CliKind::Agy), no_helper).await;
-    assert_eq!(listed.err(), refused);
+    let looked = host.check_cli(CliKind::Agy, no_helper).await;
+    assert_eq!(looked.err(), refused);
     assert!(!dir.join(AGENT_CONFIG_FILENAME).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

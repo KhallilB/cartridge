@@ -91,8 +91,7 @@ export function AgentPicker(props: AgentPickerProps) {
       ask(
         kind,
         "check",
-        async () =>
-          (await agents.list(kind))[0] ?? { failed: "Cartridge got no answer about this agent." },
+        () => agents.check(kind),
         (failed) => ({ failed }),
       ),
     [agents, ask],

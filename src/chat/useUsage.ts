@@ -1,9 +1,11 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CliAgentAccess } from "../ipc/client";
 import type { ChatUsage, CliKind, PlanUsage, StudioEvent } from "../ipc/types";
 import { type Plan, afterRead, afterReply, endsChat } from "./usage";
 
 const NOT_AVAILABLE: PlanUsage = { status: "not_available" };
+/** A longer timeout than this fires at once. */
+const LONGEST_WAIT = 2 ** 31 - 1;
 
 /** How much of the plan and of this chat is used. Nothing here is saved. */
 export function useUsage(
@@ -24,6 +26,30 @@ export function useUsage(
     },
     [agents],
   );
+  const plan = used ? plans[used] : undefined;
+  const asked = useRef(new Set<string>());
+  const [woken, setWoken] = useState(0);
+  // Reads the plan again as each reset time passes, once for each.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each waking sets the next alarm.
+  useEffect(() => {
+    if (!used) return;
+    const due = (plan?.limits ?? []).flatMap(({ resetsAt }) =>
+      resetsAt === null || asked.current.has(`${used} ${resetsAt}`) ? [] : [resetsAt],
+    );
+    if (due.length === 0) return;
+    const next = Math.min(...due);
+    const alarm = setTimeout(
+      () => {
+        if (Date.now() >= next * 1000) {
+          asked.current.add(`${used} ${next}`);
+          void read(used);
+        }
+        setWoken((times) => times + 1);
+      },
+      Math.min(next * 1000 - Date.now(), LONGEST_WAIT),
+    );
+    return () => clearTimeout(alarm);
+  }, [used, plan, read, woken]);
   const [tokens, setTokens] = useState<ChatUsage["tokens"]>(null);
   const ended = activity.filter(endsChat).at(-1)?.seq;
   // Only a newer end counts, as an old one drops out of the activity.
@@ -35,5 +61,5 @@ export function useUsage(
     if (told.tokens) setTokens(told.tokens);
     if (kind) setPlans((prev) => ({ ...prev, [kind]: afterReply(prev[kind], told.limits) }));
   }, []);
-  return { plan: used ? plans[used] : undefined, tokens, read, heard };
+  return { plan, tokens, read, heard };
 }

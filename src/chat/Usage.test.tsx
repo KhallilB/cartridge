@@ -261,6 +261,45 @@ describe("after a message", () => {
   });
 });
 
+const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+const HOUR = 3_600_000;
+
+describe("a reset time that passes", () => {
+  const next: PlanLimit = { ...FIVE_HOUR, usedPercent: 0, resetsAt: at("2001-02-05T20:40:00Z") };
+
+  it("drops the old percent and asks again, in the same row", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    await open();
+    await reads.answer(limits(FIVE_HOUR, WEEKLY));
+    await wait(6 * HOUR);
+    expect(reads.planUsage).toHaveBeenCalledTimes(1);
+
+    await wait(HOUR);
+    expect(reads.planUsage).toHaveBeenCalledTimes(2);
+    expect(bars()).toEqual([
+      ["5-hour limit", "Has reset"],
+      ["Weekly limit", "18% used · Resets Friday"],
+    ]);
+    await reads.answer(limits(next, WEEKLY));
+    expect(bars()[0]).toEqual(["5-hour limit", "0% used · Resets at 8:40 PM"]);
+  });
+
+  it("asks once more about one already past, and not over and over", async () => {
+    const past = { ...FIVE_HOUR, resetsAt: at("2001-02-05T08:00:00Z") };
+    const reads = held();
+    show({ planUsage: reads.planUsage });
+    await open();
+    await reads.answer(limits(past));
+    expect(bars()).toEqual([["5-hour limit", "Has reset"]]);
+    await wait(1);
+    expect(reads.planUsage).toHaveBeenCalledTimes(2);
+    await reads.answer(limits(past));
+    await wait(HOUR);
+    expect(reads.planUsage).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("the plan in the picker", () => {
   it("reads it for the agent in use as the picker opens", async () => {
     const reads = held();

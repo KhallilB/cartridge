@@ -43,6 +43,11 @@ export function afterReply(plan: Plan | undefined, named: readonly PlanLimit[]):
   return { status: "limits", limits: [...limits, ...added] };
 }
 
+/** Its numbers are from before it started over, so they no longer count. */
+export function hasReset({ resetsAt }: PlanLimit, now: number): boolean {
+  return resetsAt !== null && resetsAt * 1000 <= now;
+}
+
 const DAY = 24 * 60;
 
 function length(minutes: number): string {

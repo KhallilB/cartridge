@@ -1,6 +1,6 @@
 import { Progress } from "@kb.ui/react";
 import type { ChatUsage, CliKind } from "../ipc/types";
-import { type Plan, limitName, resetWhen } from "./usage";
+import { type Plan, hasReset, limitName, resetWhen } from "./usage";
 
 const PLAN_NAMES: Readonly<Record<CliKind, string>> = { claude_code: "Claude", codex: "Codex" };
 
@@ -61,16 +61,16 @@ function Limits({ plan }: { readonly plan: Plan | undefined }) {
   if (plan.status === "not_available") return <p>Usage isn't available right now.</p>;
   const now = Date.now();
   return plan.limits.map((limit, row) => {
+    const isOver = hasReset(limit, now);
     const when = resetWhen(limit.resetsAt, now);
+    const said = [`${limit.usedPercent}% used`, when && `Resets ${when}`].filter(Boolean);
     return (
       <Progress
         // Two of no known length are told apart only by their rows, which stay put.
         key={`${limit.minutes} ${limit.model} ${row}`}
         label={limitName(limit)}
-        value={limit.usedPercent}
-        valueText={[`${limit.usedPercent}% used`, when && `Resets ${when}`]
-          .filter(Boolean)
-          .join(" · ")}
+        value={isOver ? 0 : limit.usedPercent}
+        valueText={isOver ? "Has reset" : said.join(" · ")}
       />
     );
   });

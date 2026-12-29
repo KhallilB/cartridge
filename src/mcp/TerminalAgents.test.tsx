@@ -70,7 +70,10 @@ describe("Use Cartridge from your terminal", () => {
   it("shows it is busy, announces the outcome and keeps the focus in the row", async () => {
     let connected: (agent: OutsideAgent) => void = () => {};
     const connectAgent = vi.fn(
-      () => new Promise<OutsideAgent>((resolve) => void (connected = resolve)),
+      () =>
+        new Promise<OutsideAgent>((resolve) => {
+          connected = resolve;
+        }),
     );
     render(<TerminalAgents access={makeAccess([found("codex", "none")], { connectAgent })} />);
     // Read out only if the text changes in an <output> that was already there.

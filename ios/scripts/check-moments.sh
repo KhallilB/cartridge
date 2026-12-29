@@ -29,10 +29,35 @@ stop() {
 # The type of an iPhone this Mac has a simulator for, on iOS 26 or later. CARTRIDGE_SIMULATOR names another type.
 iphone() {
   [ -z "${CARTRIDGE_SIMULATOR:-}" ] || { echo "$CARTRIDGE_SIMULATOR" && return; }
-  # A simulator's own name can be anything. The two-screen iPhone has a system of its own, listed first, so skip it.
-  xcrun simctl list devices available -j | awk -F '"' '
-    $2 ~ /\.SimRuntime\./ { split($2, os, "-"); recent = (os[1] ~ /\.iOS$/ && os[2] >= 26 && $2 !~ /-iPhone/) }
-    recent && !found && $2 == "deviceTypeIdentifier" && $4 ~ /\.iPhone-/ { print $4; found = 1 }'
+  xcrun simctl list devices available -j >"$here/devices.json" || {
+    echo "check-moments: simctl could not list devices" >&2
+    return 1
+  }
+  python3 - "$here/devices.json" <<'PYTHON'
+import json, re, sys
+
+try:
+    with open(sys.argv[1]) as inventory:
+        devices = json.load(inventory)["devices"]
+    for runtime, entries in sorted(devices.items()):
+        # The two-screen iPhone has its own runtime with a nonnumeric suffix.
+        version = re.search(r"\.SimRuntime\.iOS-(\d+)(?:-\d+)*$", runtime)
+        if not version or int(version[1]) < 26:
+            continue
+        if not isinstance(entries, list):
+            raise ValueError
+        for device in entries:
+            kind = device["deviceTypeIdentifier"]
+            available = device.get("isAvailable", True)
+            if not isinstance(kind, str) or not isinstance(available, bool):
+                raise ValueError
+            if ".iPhone-" in kind and available:
+                print(kind)
+                sys.exit(0)
+except (ValueError, KeyError, AttributeError, TypeError):
+    sys.exit("check-moments: invalid simctl device inventory")
+sys.exit("check-moments: no available iPhone on iOS 26 or later")
+PYTHON
 }
 
 on_mac() { [ "$(uname)" = Darwin ]; }
@@ -42,8 +67,9 @@ can_run() {
   local arch=${1#*-}
   if [ "$1" = swift-simulator ]; then
     on_mac && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || return 1
-    [ -n "$(iphone 2>/dev/null)" ]
-    return
+    if phone_type=$(iphone); then return 0; fi
+    [ -z "${CARTRIDGE_PROBE_ALL:-}" ] || stop "swift-simulator is required"
+    return 1
   fi
   if [ "$arch" != "$(uname -m)" ]; then
     on_mac && arch "-$arch" /usr/bin/true 2>/dev/null || return 1
@@ -93,6 +119,12 @@ probe() { # build, then what to ask it
   fi
 }
 
+if [ "${1:-}" = --self-test ]; then
+  . "$ios/scripts/check-moments-tests.sh"
+  passed=1
+  exit 0
+fi
+
 # Swift links the core as it was last built, so bring it up to date.
 ! on_mac || "$ios/scripts/build-core.sh" >&2 || stop "the emulator doesn't build"
 mkdir -p "$root/dist"
@@ -110,7 +142,7 @@ done
 [[ " ${ready[*]-} " == *" rust-"* && " ${ready[*]-} " == *" swift-"* ]] ||
   stop "needs a desktop build and an iPhone build, but this machine runs: ${ready[*]-none}"
 if [[ " ${ready[*]} " == *" swift-simulator "* ]]; then
-  simulator=$(xcrun simctl create cartridge-moments "$(iphone)")
+  simulator=$(xcrun simctl create cartridge-moments "$phone_type")
   xcrun simctl bootstatus "$simulator" -b >/dev/null
 fi
 

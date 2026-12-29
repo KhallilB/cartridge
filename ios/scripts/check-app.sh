@@ -12,10 +12,44 @@ if [ -z "$app" ]; then
 fi
 [ -f "$app/Info.plist" ] || { echo "check-app: there is no app at $app" >&2 && exit 1; }
 
-python3 - "$app" <<'PYTHON'
-import pathlib, sys
+python3 - "$app" "$ios" <<'PYTHON'
+import json, os, pathlib, plistlib, re, subprocess, sys
+from xml.parsers.expat import ExpatError
 
 app = pathlib.Path(sys.argv[1])
+
+plist = app / "Info.plist"
+try:
+    info = plistlib.loads(plist.read_bytes())
+except (OSError, ValueError, plistlib.InvalidFileException, ExpatError) as error:
+    sys.exit(f"check-app: invalid Info.plist: {error}")
+if plist.is_symlink() or not isinstance(info, dict):
+    sys.exit("check-app: expected an Info.plist dictionary inside the app")
+
+# Resolve local bundle ID overrides the same way Xcode does.
+settings = json.loads(subprocess.check_output([
+    "xcodebuild", "-showBuildSettings", "-project", f"{sys.argv[2]}/Cartridge.xcodeproj",
+    "-target", "Cartridge", "-configuration", "Release", "-json",
+]))[0]["buildSettings"]
+expected = {
+    "CFBundlePackageType": "APPL",
+    "CFBundleIdentifier": settings["PRODUCT_BUNDLE_IDENTIFIER"],
+    "CFBundleShortVersionString": settings["MARKETING_VERSION"],
+    "CFBundleVersion": settings["CURRENT_PROJECT_VERSION"],
+    "CFBundleExecutable": settings["EXECUTABLE_NAME"],
+}
+for key, value in expected.items():
+    if not value or info.get(key) != value:
+        sys.exit(f"check-app: expected {key} {value!r}, found {info.get(key)!r}")
+
+exe = app / info["CFBundleExecutable"]
+if (exe.parent != app or exe.is_symlink() or not exe.is_file()
+        or not os.access(exe, os.X_OK) or not exe.stat().st_size):
+    sys.exit(f"check-app: missing or invalid executable {exe.name}")
+header = subprocess.run(["xcrun", "otool", "-hv", "-l", exe], capture_output=True, text=True)
+if (header.returncode or not re.search(r"^MH_MAGIC_64 .*\bEXECUTE\b", header.stdout, re.M)
+        or not re.search(r"^ +platform IOS(SIMULATOR)?$", header.stdout, re.M)):
+    sys.exit(f"check-app: {exe.name} is not an iOS executable")
 
 def holds_game(data):
     """Every game's header has 0x96 at 0xB2, seven zeros after 0xB5 and a checksum. It may sit inside another file."""
@@ -30,6 +64,8 @@ def holds_game(data):
     return False
 
 files = [file for file in app.rglob("*") if file.is_file()]
+if exe not in files:
+    sys.exit(f"check-app: could not scan {exe.name}")
 checks = {"a game": holds_game, "the meter": lambda data: b"how-playing-feels.txt" in data or b"MeterCounts" in data,
           "the moment check": lambda data: b"MomentProbe" in data}
 found = [f"check-app: {what} is in {file.relative_to(app)}"

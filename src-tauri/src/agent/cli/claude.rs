@@ -224,7 +224,8 @@ impl Chat {
         let program = self.program.as_mut().ok_or_else(unreadable)?;
         let message = json!({ "role": "user", "content": defused(prompt) });
         program.send(&json!({ "type": "user", "message": message }))?;
-        let mut reply = String::new();
+        // Streamed pieces can be cut off or repeated, so the reply is what was finished.
+        let (mut reply, mut shown) = (Vec::new(), false);
         // A stopped reply has ended once both of these have arrived.
         let (mut stopping, mut stop_answered, mut ended) = (false, false, false);
         loop {
@@ -253,17 +254,27 @@ impl Chat {
                         return Err(NOT_LIMITED);
                     }
                     // Text on each side of a tool call would otherwise run together.
-                    let new_part = block["type"] == "text" && !reply.is_empty();
+                    let new_part = block["type"] == "text" && shown;
                     let text = new_part.then_some("\n\n");
                     if let Some(text) = text.or_else(|| event["delta"]["text"].as_str()) {
                         on_text(text);
-                        reply.push_str(text);
+                        shown = true;
                     }
                 }
                 Some("assistant") => {
-                    let blocks = message["message"]["content"].as_array();
-                    if blocks.into_iter().flatten().any(foreign) {
-                        return Err(NOT_LIMITED);
+                    for block in message["message"]["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                    {
+                        if foreign(block) {
+                            return Err(NOT_LIMITED);
+                        }
+                        // The program marks its own notices with `error`.
+                        let text = block["text"]
+                            .as_str()
+                            .filter(|_| message["error"].is_null());
+                        reply.extend(text.map(str::to_owned));
                     }
                 }
                 // Held by the setting above, so this program may not keep to it.
@@ -274,10 +285,21 @@ impl Chat {
                 }
                 Some("result") if stopping => ended = true,
                 Some("result") => {
-                    if message["subtype"] != "success" || message["is_error"] != false {
+                    let finished = message["subtype"] == "success"
+                        && message["is_error"] == false
+                        && message["stop_reason"] == "end_turn";
+                    if !finished {
                         return Err(failure(&message));
                     }
-                    return self.limited.then_some(reply).ok_or(NOT_LIMITED);
+                    if !self.limited {
+                        return Err(NOT_LIMITED);
+                    }
+                    let reply = reply.join("\n\n");
+                    if reply.trim().is_empty() {
+                        let empty = "Claude Code sent an empty reply.";
+                        return Err(AgentError::Stopped(empty.into()));
+                    }
+                    return Ok(reply);
                 }
                 _ if answers(&message, STOP) => stop_answered = true,
                 _ => {}

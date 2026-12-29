@@ -71,7 +71,19 @@ fn delta(text: &str) -> Value {
 }
 
 fn result(subtype: &str, is_error: bool, said: &str) -> Value {
-    json!({ "type": "result", "subtype": subtype, "is_error": is_error, "result": said })
+    json!({
+        "type": "result", "subtype": subtype, "is_error": is_error, "result": said,
+        "stop_reason": "end_turn",
+    })
+}
+
+/// One finished part of a reply, which follows the pieces that were streamed.
+fn part(content: Value) -> Value {
+    json!({ "type": "assistant", "message": { "content": [content] } })
+}
+
+fn wrote(text: &str) -> Value {
+    part(json!({ "type": "text", "text": text }))
 }
 
 fn done() -> Value {
@@ -204,12 +216,12 @@ async fn streams_a_reply() {
             { "print": [
                 limited(),
                 { "type": "system", "subtype": "status" },
-                block("text", ""), thinking, delta("One "), delta("lamp."),
+                block("text", ""), thinking, delta("One "), delta("lamp."), wrote("One lamp."),
                 block("tool_use", "mcp__cartridge_chat__entity_names"),
                 { "type": "assistant", "message": { "content": [
                     { "type": "tool_use", "name": "mcp__cartridge_chat__entity_names" },
                 ]}},
-                block("text", ""), delta("Two."),
+                block("text", ""), delta("Two."), wrote("Two."),
                 done(),
             ]},
         ]),
@@ -234,9 +246,9 @@ async fn stop_keeps_the_conversation() {
             { "expect": "\"subtype\":\"interrupt\"" },
             { "print": [replies("stop", json!({}))] },
             { "connect": gate.address }, "hung_up",
-            { "print": [delta("late"), result("error_during_execution", true, "")] },
+            { "print": [delta("late"), wrote("late"), result("error_during_execution", true, "")] },
             heard("second"),
-            { "print": [limited(), delta("Two"), done()] },
+            { "print": [limited(), delta("Two"), wrote("Two"), done()] },
         ]),
     )
     .await;
@@ -471,7 +483,10 @@ async fn an_at_sign_never_touches_a_path() {
     ];
     let steps: Vec<Value> = sent
         .iter()
-        .flat_map(|(_, expected)| [heard(expected), json!({ "print": [limited(), done()] })])
+        .flat_map(|(_, expected)| {
+            let reply = json!({ "print": [limited(), wrote("made up"), done()] });
+            [heard(expected), reply]
+        })
         .collect();
     let script = Script::new();
     let mut chat = chat(&script, json!(steps)).await;
@@ -507,4 +522,68 @@ async fn a_message_from_another_program_ends_the_chat() {
 
     assert!(matches!(reply, Err(AgentError::Stopped(_))), "{reply:?}");
     assert_ends(program).await;
+}
+
+#[tokio::test]
+async fn the_reply_is_what_the_program_finished_writing() {
+    let mut notice = wrote("API Error: made up");
+    notice["error"] = json!("server_error");
+    for (what, lines) in [
+        // A cut part is streamed again, and only the second is finished.
+        (
+            "streamed twice",
+            vec![delta("Lamp"), delta("Lamp lit."), wrote("Lamp lit.")],
+        ),
+        ("not streamed", vec![wrote("Lamp lit.")]),
+        (
+            "cut, then finished",
+            vec![delta("Lamp"), wrote("Lamp lit."), delta("lost")],
+        ),
+        ("after a notice", vec![notice, wrote("Lamp lit.")]),
+    ] {
+        let script = Script::new();
+        let mut lines = lines;
+        lines.insert(0, limited());
+        lines.push(done());
+        let mut chat = chat(&script, json!([heard("first"), { "print": lines }])).await;
+
+        let (reply, _) = send(&mut chat, "first").await;
+
+        assert_eq!(reply.as_deref(), Ok("Lamp lit."), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_cut_or_blank_reply_is_an_error() {
+    let stopped = |reason: Value| {
+        let mut result = done();
+        result["stop_reason"] = reason;
+        result
+    };
+    let written = [delta("Half a"), wrote("Half a")];
+    for (what, lines) in [
+        (
+            "too long",
+            [written.to_vec(), vec![stopped(json!("max_tokens"))]].concat(),
+        ),
+        (
+            "no end",
+            [written.to_vec(), vec![stopped(Value::Null)]].concat(),
+        ),
+        ("nothing", vec![done()]),
+        ("only spaces", vec![wrote("  \n "), done()]),
+        ("only pieces", vec![delta("Half a"), done()]),
+    ] {
+        let script = Script::new();
+        let mut lines = lines;
+        lines.insert(0, limited());
+        let mut chat = chat(&script, json!([heard("first"), { "print": lines }])).await;
+
+        let (reply, _) = send(&mut chat, "first").await;
+
+        assert!(
+            matches!(reply, Err(AgentError::Stopped(_))),
+            "{what}: {reply:?}"
+        );
+    }
 }

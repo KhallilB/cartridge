@@ -135,7 +135,7 @@ function show({ invoke, planUsage, send, agentStatus = saved("codex"), ...props 
     now = { ...now, ...more };
     view.rerender(<Kept more={now} />);
   };
-  return { change };
+  return { change, unmount: view.unmount };
 }
 
 const picker = () => screen.getByRole("dialog", { name: "Agent, model and effort" });
@@ -664,6 +664,45 @@ describe("the plan in the picker", () => {
     // Kept once the answer is in, so that nothing moves.
     await reads.answer(limits(FIVE_HOUR));
     expect(isRoomHeld()).toBe(true);
+  });
+
+  it("holds the room when an agent last read as not available is put in use", async () => {
+    const reads = held();
+    show({ planUsage: reads.planUsage, agentStatus: saved("claude_code") });
+    const use = async (agent: string) => {
+      await open();
+      await act(async () => {
+        fireEvent.click(within(picker()).getByRole("radio", { name: agent }));
+      });
+      await act(async () => {
+        fireEvent.click(within(picker()).getByRole("option", { name: "Made-up Small" }));
+      });
+    };
+    await readAs(reads, { status: "not_available" });
+    // Codex has no plan limit, so nothing is held as the picker next opens.
+    await use("Codex");
+    await reads.answer({ status: "no_plan_limit" });
+    await close();
+
+    await use("Claude Code");
+    expect(reads.planUsage.mock.calls.at(-1)).toEqual(["claude_code"]);
+    expect(isRoomHeld()).toBe(true);
+  });
+
+  it("leaves no timer and starts no read once the pane is gone", async () => {
+    const reads = held();
+    const { unmount } = show({ planUsage: reads.planUsage });
+    await readAs(reads, limits(NEAR));
+    unmount();
+    // Passes the reset time, with every sign that would have the clock looked at.
+    vi.setSystemTime(NOW + 10 * HOUR);
+    await act(async () => {
+      fireEvent.focus(window);
+      fireEvent(document, new Event("visibilitychange"));
+    });
+    await wait(60_000);
+    expect(reads.planUsage).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("is about the agent in use while another one's models are looked at", async () => {

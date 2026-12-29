@@ -1,6 +1,6 @@
 import {
   Button,
-  CopyableText,
+  CodeBlock,
   Disclosure,
   RadioGroup,
   Select,
@@ -287,13 +287,9 @@ function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: 
   );
   const signInHelp = (
     <>
-      <CopyableText
-        label="Run this in a terminal"
-        value={signIn}
-        format="text"
-        linkify={false}
-        copyLabel={`Copy ${name} sign-in command`}
-      />
+      <CodeBlock title="Run this in a terminal" copyLabel={`Copy ${name} sign-in command`}>
+        {signIn}
+      </CodeBlock>
       {checkAgain}
     </>
   );
@@ -321,13 +317,13 @@ function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: 
             Choose the program…
           </Button>
           {/* The window can't open a browser page, so the address is there to copy. */}
-          <CopyableText
-            label={`How to install ${name}`}
-            value={install}
-            format="text"
-            linkify={false}
+          <CodeBlock
+            language="text"
+            title={`How to install ${name}`}
             copyLabel={`Copy ${name} install address`}
-          />
+          >
+            {install}
+          </CodeBlock>
         </>
       );
     case "unusable":

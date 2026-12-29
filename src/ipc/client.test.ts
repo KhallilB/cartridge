@@ -15,22 +15,27 @@ describe("createTauriStudioClient", () => {
     });
   });
 
-  it("looks at and chooses agent programs by the desktop's own names", async () => {
+  it("looks at, chooses and locates agent programs by the desktop's own names", async () => {
     const status = { configured: true, has_key: false, cli: "codex" };
+    const found = { kind: "claude_code", state: { status: "not_found" }, models: [] };
     const invoke = vi.fn(
       async (command: string, _args: unknown): Promise<unknown> =>
-        command === "agent_cli_check"
-          ? { kind: "codex", state: { status: "not_found" }, models: [] }
-          : status,
+        command === "agent_cli_check" ? found : command === "agent_choose_cli" ? status : null,
     );
     const client = createTauriStudioClient({ invoke, listen: async () => () => {} } as never);
 
     await client.cliAgents?.check("codex");
     await client.cliAgents?.choose("codex", null);
+    // Only the desktop names the file: the window sends no path.
+    expect(await client.cliAgents?.pickProgram("claude_code")).toBeNull();
+    invoke.mockResolvedValueOnce(found);
+    expect(await client.cliAgents?.pickProgram("claude_code")).toEqual(found);
 
     expect(invoke.mock.calls).toEqual([
       ["agent_cli_check", { kind: "codex" }],
       ["agent_choose_cli", { kind: "codex", model: null }],
+      ["agent_pick_program", { kind: "claude_code" }],
+      ["agent_pick_program", { kind: "claude_code" }],
     ]);
   });
 

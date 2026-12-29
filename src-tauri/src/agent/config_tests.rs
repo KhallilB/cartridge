@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 
 use serde_json::{json, Value};
 
@@ -335,4 +335,67 @@ fn a_damaged_settings_file_is_named_in_plain_words() {
         error.to_string(),
         "Cartridge can't read its saved agent settings. Set up your agent again."
     );
+}
+
+#[test]
+fn a_damaged_list_of_programs_is_set_aside_by_the_next_pick() {
+    let dir = tempfile::tempdir().expect("folder");
+    let store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    let file = dir.path().join("agent-programs.json");
+    let aside = dir.path().join("agent-programs.damaged.json");
+
+    for damaged in ["{ ", "[ "] {
+        std::fs::write(&file, damaged).expect("write");
+        assert_eq!(store.program(CliKind::Codex), None);
+        assert_eq!(std::fs::read_to_string(&file).expect("untouched"), damaged);
+
+        store
+            .save_program(CliKind::Codex, dir.path())
+            .expect("saved");
+        assert_eq!(store.program(CliKind::Codex).as_deref(), Some(dir.path()));
+        // The newer damaged list replaces the older one.
+        assert_eq!(std::fs::read_to_string(&aside).expect("kept"), damaged);
+    }
+}
+
+#[test]
+fn two_programs_picked_at_the_same_moment_are_both_kept() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().expect("folder");
+        let store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+        let together = Barrier::new(2);
+
+        std::thread::scope(|scope| {
+            for cli in [CliKind::ClaudeCode, CliKind::Codex] {
+                let (store, together, path) = (store.clone(), &together, dir.path());
+                scope.spawn(move || {
+                    together.wait();
+                    store.save_program(cli, path).expect("saved");
+                });
+            }
+        });
+
+        for cli in [CliKind::ClaudeCode, CliKind::Codex] {
+            assert_eq!(store.program(cli).as_deref(), Some(dir.path()), "{cli:?}");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_list_that_cant_be_set_aside_is_left_alone() {
+    let dir = tempfile::tempdir().expect("folder");
+    let store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    let file = dir.path().join("agent-programs.json");
+    std::fs::write(&file, "{ ").expect("write");
+    // A file can't be renamed onto a folder.
+    std::fs::create_dir_all(dir.path().join("agent-programs.damaged.json/in-the-way"))
+        .expect("folder");
+
+    let error = store.save_program(CliKind::Codex, dir.path());
+
+    assert_eq!(
+        error.expect_err("not saved").to_string(),
+        "Cartridge can't read its list of agent programs (agent-programs.json)."
+    );
+    assert_eq!(std::fs::read_to_string(&file).expect("kept"), "{ ");
 }

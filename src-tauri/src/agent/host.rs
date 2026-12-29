@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::cli::chat::{Question, Running};
+use crate::agent::cli::chat::{ProgramChat, Question, Running};
 use crate::agent::cli::{self, CliAgent, CliKind, StartOptions};
 use crate::agent::config::{
     AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, SavedAgent,
@@ -204,9 +204,10 @@ impl AgentHost {
         let looked = async {
             let _turn = turn.lock().await;
             let places = &self.places();
-            let state = cli::check(places, kind, helper);
+            let chosen = &self.config.program(kind);
+            let state = cli::check(places, kind, helper, chosen.as_deref());
             let models = async {
-                let program = cli::program(places, kind, helper)?;
+                let program = cli::program(places, kind, helper, chosen.as_deref())?;
                 cli::models(kind, &program).await
             };
             cli::look(kind, LOOK_LIMIT, state, models).await
@@ -239,6 +240,45 @@ impl AgentHost {
             () = stop.cancelled() => Err(AgentError::Cancelled),
             done = work => Ok(done),
         }
+    }
+
+    /// What the desktop's file picker gave, and that agent looked at again. `None` if cancelled.
+    pub async fn program_picked(
+        &self,
+        cli: CliKind,
+        picked: Option<&Path>,
+        helper: &Path,
+    ) -> Result<Option<CliAgent>, AgentError> {
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        let cli = cli::choosable(cli)?;
+        let picked = cli::as_linked(cli, picked);
+        // Asked first, so a wrong pick never replaces a good one.
+        if cli::startable(&picked) {
+            let asked = cli::answers_as(cli, &picked);
+            if !self.running(&self.quitting, asked).await? {
+                let why = format!("That isn't {}.", cli.name());
+                return Err(AgentError::InvalidParams(why));
+            }
+        }
+        self.set_program(cli, &picked)?;
+        self.check_cli(cli, helper).await.map(Some)
+    }
+
+    /// Not for the window to call: what is kept here gets run.
+    pub(super) fn set_program(&self, cli: CliKind, path: &Path) -> Result<(), AgentError> {
+        let cli = cli::choosable(cli)?;
+        if !cli::startable(path) {
+            let why = "Choose the agent's program file.";
+            return Err(AgentError::InvalidParams(why.into()));
+        }
+        self.config.save_program(cli, path)?;
+        // A running chat would keep talking to the program it started.
+        if let Some(project_id) = self.conversation.clear_program(cli, path) {
+            self.emit(&project_id, StudioEventKind::AgentChatCleared, json!({}));
+        }
+        Ok(())
     }
 
     fn drop_other_chat(&self) -> Result<(), AgentError> {
@@ -320,7 +360,7 @@ impl AgentHost {
                     prompt: &prompt,
                     cancel: &turn.cancel,
                 };
-                let start = self.start_program(*cli, model.clone(), &project_id);
+                let start = self.start_program(*cli, model.clone(), &project_id, &turn.program);
                 let on_text = |text: &str| self.emit_text(&project_id, &turn_id, text);
                 let answer = turn.program.ask(start, question, on_text).await;
                 answer.map(|(content, tool_calls)| AgentTurnReply {
@@ -366,6 +406,7 @@ impl AgentHost {
         cli: CliKind,
         model: Option<String>,
         project_id: &str,
+        chat: &ProgramChat,
     ) -> Result<Running, AgentError> {
         let open_key = self.open_key.as_ref().ok_or(AgentError::NotLimited(cli))?;
         let hold = Arc::clone(&self.programs).try_read_owned();
@@ -376,8 +417,11 @@ impl AgentHost {
         }
         let (key, helper) =
             open_key(project_id, cli.program()).map_err(|e| AgentError::Internal(e.to_string()))?;
+        let chosen = self.config.program(cli);
+        let program = cli::program(&self.places(), cli, &helper, chosen.as_deref())?;
+        chat.starting(&program);
         let options = StartOptions {
-            program: cli::program(&self.places(), cli, &helper)?,
+            program,
             helper,
             manifest: key.manifest_path().to_owned(),
             model,

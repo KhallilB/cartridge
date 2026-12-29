@@ -1074,6 +1074,11 @@ export function parseCliAgent(raw: unknown): ParseResult<CliAgent> {
   return models.ok ? ok({ kind: raw.kind, state: state.value, models: models.value }) : models;
 }
 
+/** Null means the file picker was cancelled. */
+export function parsePickedAgent(raw: unknown): ParseResult<CliAgent | null> {
+  return raw === null ? ok(null) : parseCliAgent(raw);
+}
+
 export function parseAgentTestResult(raw: unknown): ParseResult<AgentTestResult> {
   if (
     !isRecord(raw) ||

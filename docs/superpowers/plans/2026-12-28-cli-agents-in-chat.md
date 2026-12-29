@@ -136,9 +136,9 @@ impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken
 
 **Files:** Create `src/chat/AgentPicker.tsx` and test. Modify `AgentsDialog.tsx`, `src/ipc/{types,contracts,client}.ts`, `runtime/bridge.rs`.
 
-**Interfaces:** Produces Tauri commands `agent_cli_check(kind) -> CliAgent { kind, state, models }` and `agent_choose_cli(kind, model)`. `AgentStatus` gains `cli: CliKind | null`. Only Claude Code and Codex are accepted.
+**Interfaces:** Produces Tauri commands `agent_cli_check(kind) -> CliAgent { kind, state, models }`, `agent_choose_cli(kind, model)` and `agent_pick_program(kind) -> Option<CliAgent>`. `AgentStatus` gains `cli: CliKind | null`. Only Claude Code and Codex are accepted.
 
-**Found while building:** `kind` is there so that Check again asks one agent. Choosing a program by hand is left to its own change.
+**Found while building:** `kind` is there so that Check again asks one agent. Rust opens the file picker itself, because a command that took a path would let the window name any program for Cartridge to run. A chosen path is kept in `agent-programs.json`, apart from `agent-config.json`. It must start with `#!` or be a Mac or Linux program (on Windows, an `.exe`), because the system hands any other file to `/bin/sh`.
 
 - [ ] **Step 1:** Write tests: one per row of the design's state table, `offers_each_agents_own_models`, `warns_from_seven_days_before_a_sign_in_ends`, `check_again_updates_one_agent`, `keeps_an_existing_api_setup_selected`, `an_unreadable_list_still_offers_the_default_model`.
 - [ ] **Step 2:** They fail. **Step 3:** Implement with `@kb.ui/react` controls. API keys and "from your agent's own window" open from links below the list. **Step 4:** They pass.

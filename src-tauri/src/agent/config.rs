@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -12,8 +13,12 @@ use crate::agent::cli::CliKind;
 use crate::runtime::registry::ErrorPayload;
 
 pub const AGENT_CONFIG_FILENAME: &str = "agent-config.json";
+const AGENT_PROGRAMS_FILENAME: &str = "agent-programs.json";
+const DAMAGED_PROGRAMS_FILENAME: &str = "agent-programs.damaged.json";
 const KEYCHAIN_SERVICE: &str = "dev.cartridge.workbench.agent";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Held from reading the list of programs to writing it, or two picks at once lose one.
+static SAVING_PROGRAMS: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +85,8 @@ pub enum AgentError {
     NotConfigured,
     /// `agent-config.json` is there but can't be understood.
     DamagedSettings,
+    /// `agent-programs.json` can't be read, nor moved out of the way.
+    DamagedPrograms,
     Cancelled,
     Provider(String),
     /// HTTP 400 or 413: the provider refused this request, often for its size.
@@ -98,7 +105,7 @@ impl AgentError {
         match self {
             Self::InvalidParams(_) => "INVALID_PARAMS",
             Self::NotConfigured => "AGENT_NOT_CONFIGURED",
-            Self::DamagedSettings => "AGENT_SETTINGS_DAMAGED",
+            Self::DamagedSettings | Self::DamagedPrograms => "AGENT_SETTINGS_DAMAGED",
             Self::Cancelled => "TURN_CANCELLED",
             Self::Provider(_) | Self::Rejected(_) => "PROVIDER_ERROR",
             Self::Stopped(_) => "AGENT_STOPPED",
@@ -123,6 +130,10 @@ impl fmt::Display for AgentError {
             Self::NotConfigured => f.write_str("agent provider is not configured"),
             Self::DamagedSettings => f.write_str(
                 "Cartridge can't read its saved agent settings. Set up your agent again.",
+            ),
+            Self::DamagedPrograms => write!(
+                f,
+                "Cartridge can't read its list of agent programs ({AGENT_PROGRAMS_FILENAME})."
             ),
             Self::Cancelled => f.write_str("agent turn cancelled"),
             Self::SignedOut => f.write_str("Your agent is signed out. Sign in again."),
@@ -292,6 +303,36 @@ impl AgentConfigStore {
 
     pub fn save(&self, agent: &SavedAgent) -> Result<(), AgentError> {
         write_json_atomic(&self.config_path, agent)
+    }
+
+    /// Where the person said this agent's program is. A list that can't be read says nothing.
+    pub fn program(&self, cli: CliKind) -> Option<PathBuf> {
+        self.programs().ok()?.remove(&cli)
+    }
+
+    /// A list that can't be read is set aside, never erased.
+    pub fn save_program(&self, cli: CliKind, path: &Path) -> Result<(), AgentError> {
+        let _saving = SAVING_PROGRAMS.lock().unwrap_or_else(|e| e.into_inner());
+        let file = self.config_path.with_file_name(AGENT_PROGRAMS_FILENAME);
+        let mut programs = match self.programs() {
+            Ok(programs) => programs,
+            Err(damaged) => {
+                let aside = file.with_file_name(DAMAGED_PROGRAMS_FILENAME);
+                fs::rename(&file, aside).map_err(|_| damaged)?;
+                BTreeMap::new()
+            }
+        };
+        programs.insert(cli, path.to_owned());
+        write_json_atomic(&file, &programs)
+    }
+
+    fn programs(&self) -> Result<BTreeMap<CliKind, PathBuf>, AgentError> {
+        let file = self.config_path.with_file_name(AGENT_PROGRAMS_FILENAME);
+        match fs::read(file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| AgentError::DamagedPrograms),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(_) => Err(AgentError::DamagedPrograms),
+        }
     }
 
     /// Reads settings without saving them; a missing key falls back to the endpoint's saved one.

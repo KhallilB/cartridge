@@ -1,9 +1,11 @@
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::cli::chat::ProgramChat;
+use crate::agent::cli::CliKind;
 use crate::agent::config::{AgentError, SavedAgent};
 use crate::agent::providers::ChatMessage;
 
@@ -132,6 +134,13 @@ impl Conversation {
     pub fn clear_unless_using(&self, agent: &SavedAgent) -> Option<String> {
         let chat = self.clear_if(|c| c.agent != *agent)?;
         Some(chat.project_id.clone())
+    }
+
+    /// Forgets a chat with this agent unless it runs `picked`, and returns its project.
+    pub fn clear_program(&self, used: CliKind, picked: &Path) -> Option<String> {
+        let uses = |c: &Chat| matches!(c.agent, SavedAgent::Cli { cli, .. } if cli == used);
+        let stale = |c: &Chat| uses(c) && !c.program.runs(picked);
+        Some(self.clear_if(stale)?.project_id.clone())
     }
 
     /// Forgets the chat for good: no turn begins after this.

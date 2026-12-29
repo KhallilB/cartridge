@@ -25,7 +25,7 @@ export function UsageSection({ kind, plan, room, tokens }: UsageSectionProps) {
         <div className="crt-usage-plan" data-room={room || undefined}>
           {shown && (
             <>
-              <p className="wb-palette-meta">Your {PLAN_NAMES[shown]} plan</p>
+              <p className="crt-usage-title">Your {PLAN_NAMES[shown]} plan</p>
               <Limits plan={plan} />
             </>
           )}
@@ -40,7 +40,8 @@ function ChatSize({ used, window: size }: NonNullable<ChatUsage["tokens"]>) {
   if (!size) {
     return (
       <p>
-        <span>This chat</span> <span>{used.toLocaleString()} tokens used</span>
+        <span className="crt-usage-title">This chat</span>{" "}
+        <span>{used.toLocaleString()} tokens used</span>
       </p>
     );
   }
@@ -48,6 +49,7 @@ function ChatSize({ used, window: size }: NonNullable<ChatUsage["tokens"]>) {
   return (
     <Progress
       label="This chat"
+      classNames={{ label: "crt-usage-title" }}
       value={percent}
       valueText={`${percent}% full · ${used.toLocaleString()} of ${size.toLocaleString()} tokens`}
     />

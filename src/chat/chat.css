@@ -683,6 +683,27 @@
   min-block-size: calc(3lh + 16px);
 }
 
+.crt-usage .crt-usage-title {
+  color: var(--kb-color-fg);
+  font-size: var(--kb-text-small-size);
+  font-weight: var(--kb-font-weight-strong);
+}
+
+@media (height >= 720px) {
+  .crt-agent-picker {
+    block-size: min(var(--available-height, 100vh), 600px);
+  }
+
+  .crt-usage .kb-progress + .kb-progress,
+  .crt-usage-plan + * {
+    margin-top: 8px;
+  }
+
+  .crt-usage-plan[data-room] {
+    min-block-size: calc(3lh + 24px);
+  }
+}
+
 .crt-agent-picker .kb-radiogroup-label {
   overflow: hidden;
   text-overflow: ellipsis;

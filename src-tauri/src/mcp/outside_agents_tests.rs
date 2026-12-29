@@ -251,3 +251,41 @@ fn reads_agys_entry_and_whether_it_is_turned_off() {
     write(true);
     assert_eq!(home.found()[2].2, Registration::Disabled);
 }
+
+#[test]
+fn a_blank_settings_file_holds_no_servers() {
+    let home = Home::new("blank");
+    let places = home.places();
+    // agy leaves an empty file behind until something is in it.
+    for blank in ["", " \n"] {
+        fs::write(&places.agy_config, blank).expect("agy");
+        fs::write(&places.claude_config, blank).expect("claude");
+        let found = home.found();
+        assert_eq!(found[0].2, Registration::None);
+        assert_eq!(found[2].2, Registration::None);
+    }
+}
+
+#[test]
+fn only_agys_entry_is_turned_off_by_disabled() {
+    let home = Home::new("disabled");
+    let places = home.places();
+    let write = |disabled: serde_json::Value| {
+        let entry = serde_json::json!({
+            "command": "/Old/mcp-stdio-shim", "disabled": disabled
+        });
+        let settings = serde_json::json!({ "mcpServers": { "cartridge": entry } });
+        fs::write(&places.claude_config, settings.to_string()).expect("claude");
+        fs::write(&places.agy_config, settings.to_string()).expect("agy");
+    };
+
+    write(serde_json::Value::Null);
+    let found = home.found();
+    assert_eq!(found[0].2, Registration::Outdated);
+    assert_eq!(found[2].2, Registration::Outdated);
+
+    write(true.into());
+    let found = home.found();
+    assert_eq!(found[0].2, Registration::Outdated);
+    assert_eq!(found[2].2, Registration::Disabled);
+}

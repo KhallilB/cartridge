@@ -200,8 +200,7 @@ struct ServerEntry {
     /// Codex only; absent means on.
     enabled: Option<bool>,
     /// agy only.
-    #[serde(default)]
-    disabled: bool,
+    disabled: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -253,19 +252,24 @@ fn registration(
     config: &Path,
     connection: &McpConnection,
     parse: impl FnOnce(&str) -> Option<Servers>,
+    off_by_disabled: bool,
 ) -> Registration {
     let text = match fs::read_to_string(config) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Registration::None,
         Err(_) => return Registration::Unreadable,
     };
+    if text.trim().is_empty() {
+        return Registration::None;
+    }
     let Some(servers) = parse(&text) else {
         return Registration::Unreadable;
     };
     let Some(entry) = servers.cartridge else {
         return Registration::None;
     };
-    if entry.enabled == Some(false) || entry.disabled {
+    let disabled = off_by_disabled && entry.disabled == Some(true);
+    if entry.enabled == Some(false) || disabled {
         return Registration::Disabled;
     }
     let starts = starts_helper(places, &entry.command, connection.shim_path.as_deref());
@@ -283,13 +287,25 @@ fn json_servers(text: &str) -> Option<Servers> {
 }
 
 pub fn outside_agents(places: &AgentPlaces, connection: &McpConnection) -> Vec<OutsideAgent> {
-    let claude = registration(places, &places.claude_config, connection, json_servers);
-    let agy = registration(places, &places.agy_config, connection, json_servers);
-    let codex = registration(places, &places.codex_config, connection, |text| {
-        toml::from_str::<CodexSettings>(text)
-            .ok()
-            .map(|s| s.servers)
-    });
+    let claude = registration(
+        places,
+        &places.claude_config,
+        connection,
+        json_servers,
+        false,
+    );
+    let agy = registration(places, &places.agy_config, connection, json_servers, true);
+    let codex_servers = |text: &str| {
+        let settings = toml::from_str::<CodexSettings>(text).ok();
+        settings.map(|settings| settings.servers)
+    };
+    let codex = registration(
+        places,
+        &places.codex_config,
+        connection,
+        codex_servers,
+        false,
+    );
     [("claude", claude), ("codex", codex), ("agy", agy)]
         .map(|(id, registration)| OutsideAgent {
             id,

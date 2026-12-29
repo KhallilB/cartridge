@@ -5,9 +5,7 @@
 <!-- Scope (local fix / boundary change / structural change), end-to-end flow, key tradeoff, and 1-3 files to check first. -->
 
 ## Validation
-<!-- Only checks actually run after the final edit. -->
-- [ ] `cargo test`
-- [ ] `waveboard task check`
+<!-- Name the reviewed base and head, commands, tests that ran and their results. Flag missing or skipped targets and explain any remaining gaps. -->
 
 ## Tickets
 Closes: CRT-

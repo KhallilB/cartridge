@@ -1,37 +1,10 @@
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::Connection;
 
 use crate::persistence::blobs::BlobStore;
 use crate::persistence::schema;
 use crate::persistence::store::{NewProposal, PersistenceError, ProjectStore};
-
-static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let n = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "cartridge-crt005-{label}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp test dir");
-        Self { path }
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
 
 fn assert_send<T: Send>() {}
 
@@ -46,14 +19,14 @@ fn migrations_validate_and_reject_future_schema_version() {
         .validate()
         .expect("embedded SQLite migrations must validate cleanly");
 
-    let dir = TempDir::new("future-schema");
+    let dir = tempfile::tempdir().expect("test directory");
     {
-        let conn = Connection::open(dir.path.join("cartridge.db")).expect("open raw db");
+        let conn = Connection::open(dir.path().join("cartridge.db")).expect("open raw db");
         conn.pragma_update(None, "user_version", 999)
             .expect("set future user_version");
     }
 
-    let err = match ProjectStore::open_unchecked(&dir.path) {
+    let err = match ProjectStore::open_unchecked(dir.path()) {
         Ok(_) => panic!("future schema version must fail closed"),
         Err(err) => err,
     };
@@ -65,9 +38,9 @@ fn migrations_validate_and_reject_future_schema_version() {
 
 #[test]
 fn sqlite_wal_foreign_keys_four_tables_and_reopen() {
-    let dir = TempDir::new("wal-reopen");
+    let dir = tempfile::tempdir().expect("test directory");
     {
-        let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
+        let mut store = ProjectStore::open_unchecked(dir.path()).expect("open store");
         let project = store
             .create_project("proj-1", "Clean Room Demo", b"base-rom-v0")
             .expect("create project");
@@ -79,7 +52,7 @@ fn sqlite_wal_foreign_keys_four_tables_and_reopen() {
     }
 
     // Verify SQLite pragmas and all 4 tables directly on disk.
-    let conn = Connection::open(dir.path.join("cartridge.db")).expect("open raw db");
+    let conn = Connection::open(dir.path().join("cartridge.db")).expect("open raw db");
     let journal_mode: String = conn
         .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
         .expect("journal_mode");
@@ -109,7 +82,7 @@ fn sqlite_wal_foreign_keys_four_tables_and_reopen() {
     drop(conn);
 
     // Reopen through ProjectStore and confirm data and foreign keys persist.
-    let mut reopened = ProjectStore::open_unchecked(&dir.path).expect("reopen store");
+    let mut reopened = ProjectStore::open_unchecked(dir.path()).expect("reopen store");
     let loaded = reopened
         .get_project("proj-1")
         .expect("get reopened project");
@@ -140,8 +113,8 @@ fn sqlite_wal_foreign_keys_four_tables_and_reopen() {
 
 #[test]
 fn atomic_blob_store_dedup_integrity_and_path_traversal_rejection() {
-    let dir = TempDir::new("blobs");
-    let blobs = BlobStore::open(&dir.path).expect("open blob store");
+    let dir = tempfile::tempdir().expect("test directory");
+    let blobs = BlobStore::open(dir.path()).expect("open blob store");
 
     let d1 = blobs.write_atomic(b"clean-room-rom").expect("write first");
     let d2 = blobs.write_atomic(b"clean-room-rom").expect("write dedup");
@@ -180,7 +153,7 @@ fn atomic_blob_store_dedup_integrity_and_path_traversal_rejection() {
     );
 
     // Corrupting the blob on disk is caught by read_verified.
-    let blob_path = dir.path.join("blobs").join("sha256").join(d1.as_str());
+    let blob_path = dir.path().join("blobs").join("sha256").join(d1.as_str());
     fs::write(&blob_path, b"corrupted-data").expect("corrupt blob");
     let err = blobs
         .read_verified(d1.as_str())
@@ -197,8 +170,8 @@ fn atomic_blob_store_dedup_integrity_and_path_traversal_rejection() {
 
 #[test]
 fn proposal_idempotency_expiry_and_consumed_rejection() {
-    let dir = TempDir::new("proposals");
-    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
+    let dir = tempfile::tempdir().expect("test directory");
+    let mut store = ProjectStore::open_unchecked(dir.path()).expect("open store");
     store
         .create_project("p1", "Test", b"rom-v0")
         .expect("create");
@@ -300,8 +273,8 @@ fn proposal_idempotency_expiry_and_consumed_rejection() {
 
 #[test]
 fn cas_revision_conflict_rejects_stale_proposal_without_partial_writes() {
-    let dir = TempDir::new("cas-conflict");
-    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
+    let dir = tempfile::tempdir().expect("test directory");
+    let mut store = ProjectStore::open_unchecked(dir.path()).expect("open store");
     store
         .create_project("p1", "CAS Test", b"rom-v0")
         .expect("create");
@@ -334,7 +307,7 @@ fn cas_revision_conflict_rejects_stale_proposal_without_partial_writes() {
         .expect("commit a");
     assert_eq!(rev1.rev, 1);
 
-    let blobs_dir = dir.path.join("blobs").join("sha256");
+    let blobs_dir = dir.path().join("blobs").join("sha256");
     let blobs_before = fs::read_dir(&blobs_dir).expect("read blobs dir").count();
     let events_before = store.list_events_after("p1", 0).expect("events").len();
 
@@ -366,8 +339,8 @@ fn cas_revision_conflict_rejects_stale_proposal_without_partial_writes() {
 
 #[test]
 fn forward_only_undo_preserves_history_and_reuses_immutable_blob() {
-    let dir = TempDir::new("undo");
-    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
+    let dir = tempfile::tempdir().expect("test directory");
+    let mut store = ProjectStore::open_unchecked(dir.path()).expect("open store");
     let project = store
         .create_project("p1", "Undo Test", b"rom-v0")
         .expect("create");
@@ -447,8 +420,8 @@ fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
         .validate()
         .expect("embedded SQLite migrations must validate cleanly");
 
-    let dir = TempDir::new("checkpoints");
-    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
+    let dir = tempfile::tempdir().expect("test directory");
+    let mut store = ProjectStore::open_unchecked(dir.path()).expect("open store");
     let proj = store
         .create_project("p1", "Checkpoint Test", b"rom-v0")
         .expect("create p1");
@@ -458,7 +431,7 @@ fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
 
     // Foreign-key enforcement rejects checkpoints pointing to a non-existent (project_id, rev).
     {
-        let conn = Connection::open(dir.path.join("cartridge.db")).expect("open raw db");
+        let conn = Connection::open(dir.path().join("cartridge.db")).expect("open raw db");
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .expect("enable foreign keys");
         let fk_err = conn.execute(
@@ -583,7 +556,7 @@ fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
     ));
 
     // Rewind to c0 creates forward-only rev 2 without duplicating blobs or mutating history.
-    let blobs_dir = dir.path.join("blobs").join("sha256");
+    let blobs_dir = dir.path().join("blobs").join("sha256");
     let blobs_before = fs::read_dir(&blobs_dir).expect("blobs dir").count();
     let rev2 = store
         .rewind_to_checkpoint("p1", &c0.id, 50)
@@ -623,8 +596,8 @@ fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
 
 #[test]
 fn create_project_with_checkpoint_rolls_back_atomically_on_failure() {
-    let dir = TempDir::new("atomic-import");
-    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
+    let dir = tempfile::tempdir().expect("test directory");
+    let mut store = ProjectStore::open_unchecked(dir.path()).expect("open store");
 
     // Failing checkpoint validation inside the combined transaction rolls back the project row.
     let err = store
@@ -654,9 +627,9 @@ fn create_project_with_checkpoint_rolls_back_atomically_on_failure() {
 
 #[test]
 fn multi_project_base_blob_sharing_lifecycle_and_distinct_library() {
-    let dir = TempDir::new("multi-proj-library");
-    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
-    let blobs_dir = dir.path.join("blobs").join("sha256");
+    let dir = tempfile::tempdir().expect("test directory");
+    let mut store = ProjectStore::open_unchecked(dir.path()).expect("open store");
+    let blobs_dir = dir.path().join("blobs").join("sha256");
     let count_blobs = || {
         fs::read_dir(&blobs_dir)
             .expect("read blobs dir")
@@ -771,8 +744,8 @@ fn multi_project_base_blob_sharing_lifecycle_and_distinct_library() {
 
 #[test]
 fn a_replacement_that_cannot_be_stored_leaves_the_old_one_waiting() {
-    let dir = TempDir::new("replace-atomic");
-    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open");
+    let dir = tempfile::tempdir().expect("test directory");
+    let mut store = ProjectStore::open_unchecked(dir.path()).expect("open");
     store.create_project("p", "Game", b"rom").expect("project");
     let suggestion = |id: &str, replaces: Option<&str>| NewProposal {
         id: id.into(),
@@ -786,7 +759,7 @@ fn a_replacement_that_cannot_be_stored_leaves_the_old_one_waiting() {
     let old = store.propose(suggestion("old", None)).expect("old");
     let events = store.list_events_after("p", 0).expect("events");
     // The new one can't be stored once the old one has been rejected.
-    let raw = Connection::open(dir.path.join("cartridge.db")).expect("open raw db");
+    let raw = Connection::open(dir.path().join("cartridge.db")).expect("open raw db");
     raw.execute_batch(
         "CREATE TRIGGER full BEFORE INSERT ON proposals
          WHEN (SELECT status FROM proposals WHERE id='old')='rejected'

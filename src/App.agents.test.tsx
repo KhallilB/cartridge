@@ -361,6 +361,35 @@ describe("in the chat", () => {
     expect((await screen.findByRole("menu")).textContent).toContain("Switching starts a new chat.");
   });
 
+  const claudeSaved: AgentStatus = { ...NOTHING_SAVED, configured: true, cli: "claude_code" };
+  const notices = () => screen.queryAllByText("Sign in again.");
+
+  it("says before the first message that the saved agent is signed out", async () => {
+    const { cliAgents } = agentApp({ saved: claudeSaved, states: { claude_code: SIGNED_OUT } });
+    const notice = (await screen.findByText("Sign in again.")).closest("[role='alert']");
+    expect(notice?.textContent).toContain("Run claude auth login in a terminal.");
+    expect(cliAgents.check.mock.calls).toEqual([["claude_code"]]);
+
+    cliAgents.check.mockImplementation(async (kind) => ({ kind, state: READY, models: [] }));
+    await openMenu();
+    await waitFor(() => expect(notices()).toHaveLength(0));
+  });
+
+  it("drops the early notice once a message is sent, and never shows two", async () => {
+    const app = agentApp({ saved: claudeSaved, states: { claude_code: SIGNED_OUT } });
+    await screen.findByText("Sign in again.");
+    await say("Who is the hardest enemy?");
+    await screen.findByText("Done.");
+    expect(notices()).toHaveLength(0);
+
+    failsWith(app, "AGENT_SIGNED_OUT", "Your agent is signed out. Sign in again.");
+    await say("And the weakest?");
+    await waitFor(() => expect(notices()).toHaveLength(1));
+    await openMenu();
+    await settle();
+    expect(notices()).toHaveLength(1);
+  });
+
   it("returns the message and offers the fix when the sign-in has ended", async () => {
     const app = agentApp({ saved: codexSaved });
     await button("Change agent or model: Codex · made-up-model");

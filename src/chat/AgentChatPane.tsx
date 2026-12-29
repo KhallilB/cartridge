@@ -17,7 +17,14 @@ import { restoreCheckpoint, restoreRevision, whyNotSaved } from "../approvals/ve
 import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { CliAgentAccess, StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
+import type {
+  AgentStatus,
+  CliAgent,
+  CliKind,
+  EntitySchema,
+  ProposalSummary,
+  StudioEvent,
+} from "../ipc/types";
 import { LookedAt } from "../map/LookedAt";
 import { type MapLook, markKey } from "../map/look";
 import type { MapStore } from "../map/mapStore";
@@ -124,6 +131,15 @@ function groupTools(items: readonly ChatItem[]): readonly Row[] {
   return rows;
 }
 
+/** What to run, since Cartridge never signs in for you. */
+function SignInFix({ kind, after = "" }: { readonly kind: CliKind; readonly after?: string }) {
+  return (
+    <>
+      Run <code>{SIGN_IN[kind]}</code> in a terminal{after}.
+    </>
+  );
+}
+
 /** Keeps the newest text in view until the reader scrolls away from it. */
 function useStickToEnd(changed: unknown) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -219,6 +235,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     text: ReactNode;
     about: string | null;
   } | null>(null);
+  /** The menu's last answer about the agent in use. */
+  const [inUse, setInUse] = useState<CliAgent>();
   const [pointWarnings, setPointWarnings] = useState<readonly string[]>([]);
   // Off for the first paint, so an earlier conversation is simply there and only news moves.
   const [live, setLive] = useState(false);
@@ -317,6 +335,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     const onSent = props.onSending?.(isChecked ? [] : changed);
     let failed = true;
     setError(null);
+    setInUse(undefined);
     setPointWarnings([]);
     litPoint.clearAll();
     setDraft(left);
@@ -385,11 +404,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       if (code === TURN_CANCELLED) return;
       const about = isChecked ? null : subject.current;
       if (!signedOut) return setError({ text: message, about });
-      const fix = (
-        <>
-          Run <code>{SIGN_IN[signedOut]}</code> in a terminal, then send it again.
-        </>
-      );
+      const fix = <SignInFix kind={signedOut} after=", then send it again" />;
       setError({ title: "Sign in again.", text: fix, about });
     } finally {
       onSent?.(failed);
@@ -573,10 +588,16 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       }}
       onSettings={() => props.onSetUpAgent?.()}
       onError={(text) => setError({ text, about: null })}
+      onLook={setInUse}
       losesChat={talked}
       busy={streaming}
     />
   );
+  // Said before anything is sent, as a send would only come back.
+  const signedOut =
+    inUse?.state.status === "signed_out" && inUse.kind === agentStatus?.cli && inUse.kind;
+  const notice =
+    error ?? (signedOut ? { title: "Sign in again.", text: <SignInFix kind={signedOut} /> } : null);
   // Hidden once anything is typed, so a starter never replaces the user's words.
   const isHidden = streaming || draft.text !== "";
   const isEmpty = rows.length === 0;
@@ -672,16 +693,17 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             {pointWarnings.join(" ")}
           </SlimAlert>
         )}
-        {error && (
+        {notice && (
           <SlimAlert
             tone="danger"
-            title={error.title ?? "That didn't work."}
+            title={notice.title ?? "That didn't work."}
             actions={
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => {
                   setError(null);
+                  setInUse(undefined);
                   inputRef.current?.focus();
                 }}
               >
@@ -689,7 +711,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
               </Button>
             }
           >
-            {error.text}
+            {notice.text}
           </SlimAlert>
         )}
         {!isEmpty && starters}

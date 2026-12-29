@@ -363,3 +363,89 @@ async fn an_expired_sign_in_is_signed_out() {
         }
     }
 }
+
+/// Every start must carry all of these, so this list is written out apart from the adapter's.
+const LIMITS: [&str; 14] = [
+    "--print",
+    "--input-format=stream-json",
+    "--output-format=stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--no-session-persistence",
+    "--tools=",
+    "--setting-sources=",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--no-chrome",
+    r#"--settings={"disableAllHooks":true}"#,
+    "--permission-mode=dontAsk",
+    "--allowedTools=mcp__cartridge_chat",
+];
+
+#[tokio::test]
+async fn every_start_carries_every_limit() {
+    let folder = tempfile::tempdir().expect("folder");
+    let records = folder.path().join("records");
+    let variables = json!({ "CLAUDE_CODE_PLUGIN_DIRS": "" });
+    let names: Vec<_> = variables.as_object().expect("object").keys().collect();
+    let record = json!({ "record": { "to": records, "env": names } });
+
+    let script = Script::new();
+    let account = json!({ "apiProvider": "firstParty" });
+    let mut steps = vec![record.clone()];
+    steps.extend(introduces(
+        signed_in(Value::Null),
+        json!({ "account": account, "models": [] }),
+    ));
+    let program = script.launch(&json!(steps));
+    within(check_with(&program.program, &program.env)).await;
+    within(models_with(&program.program, &program.env))
+        .await
+        .expect("models");
+    let script = Script::new();
+    let program = script.launch(&json!([
+        record,
+        heard("first"),
+        { "print": [limited(), done()] },
+    ]));
+    let options = StartOptions {
+        program: program.program,
+        helper: PathBuf::from("made-up-helper"),
+        manifest: PathBuf::from("made-up-manifest"),
+        model: Some("made-up-model".into()),
+    };
+    let started = start_with(options, &program.env).await;
+    let mut chat = started.unwrap_or_else(|e| panic!("did not start: {e}"));
+    let _ = send(&mut chat, "first").await;
+
+    let recorded = std::fs::read_to_string(records).expect("records");
+    let recorded: Vec<Value> = recorded
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("JSON"))
+        .collect();
+    let [status, checked, listed, chatted] = &recorded[..] else {
+        panic!("four starts: {recorded:?}");
+    };
+    assert_eq!(
+        status["args"],
+        json!(["--setting-sources=", "auth", "status"])
+    );
+    assert_eq!(checked["args"], json!(LIMITS));
+    assert_eq!(listed["args"], json!(LIMITS));
+    let mut args: Vec<String> = serde_json::from_value(chatted["args"].clone()).expect("args");
+    assert_eq!(args.pop().as_deref(), Some("--model=made-up-model"));
+    let server = args.pop().expect("the server");
+    let server = server.strip_prefix("--mcp-config=").expect("the server");
+    assert_eq!(
+        serde_json::from_str::<Value>(server).expect("JSON"),
+        json!({ "mcpServers": { "cartridge_chat": {
+            "type": "stdio",
+            "command": "made-up-helper",
+            "args": ["--manifest", "made-up-manifest"],
+        }}})
+    );
+    assert_eq!(args, LIMITS);
+    for start in &recorded {
+        assert_eq!(start["env"], variables);
+    }
+}

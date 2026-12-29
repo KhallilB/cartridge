@@ -199,7 +199,7 @@ describe("AgentMenu", () => {
 
   it("keeps the last list while open again, and shows news the next time", async () => {
     const agents = makeAgents();
-    show({ agents });
+    show({ agents, status: saved({ cli: "claude_code" }) });
     await open();
     await item("Codex · Made-up Small");
     await close();
@@ -214,5 +214,21 @@ describe("AgentMenu", () => {
     await open();
     await act(async () => {});
     expect(names()).toEqual([]);
+  });
+
+  it("waits for new answers when the agent in use wasn't ready in the last list", async () => {
+    const agents = makeAgents();
+    agents.check.mockImplementation(async (kind) => signedOut(kind));
+    show({ agents, status: saved({ cli: "claude_code" }) });
+    await open();
+    await act(async () => {});
+    expect(names()).toEqual([]);
+    await close();
+
+    agents.check.mockImplementation(async (kind) => ready(kind));
+    await open();
+    expect(checking()).toBeTruthy();
+    await act(async () => {});
+    expect(names()).toHaveLength(4);
   });
 });

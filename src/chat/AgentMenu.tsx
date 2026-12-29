@@ -48,17 +48,16 @@ export function AgentMenu(props: AgentMenuProps) {
   const [looks, setLooks] = useState<Looks>({});
   // Held while the menu is open, so no row moves under the pointer.
   const [listed, setListed] = useState<Looks | null>(null);
-  if (!listed && CLI_KINDS.every((kind) => kind in looks)) setListed(looks);
   const note = useId();
   const said = busy
     ? "You can switch once the reply ends."
     : losesChat && "Switching starts a new chat.";
   const look = useCallback(
-    (kind: CliKind) =>
-      void agents.check(kind).then(
-        (found) => setLooks((prev) => ({ ...prev, [kind]: found })),
-        () => setLooks((prev) => ({ ...prev, [kind]: undefined })),
-      ),
+    async (kind: CliKind) => {
+      const found = await agents.check(kind).catch(() => undefined);
+      setLooks((prev) => ({ ...prev, [kind]: found }));
+      return [kind, found] as const;
+    },
     [agents],
   );
   const used = status?.cli ?? null;
@@ -75,6 +74,18 @@ export function AgentMenu(props: AgentMenuProps) {
       ? `${CLI_NAMES[current.kind]} · ${current.model.label}`
       : agentLabel(status);
 
+  const list = () => {
+    // The last list is shown again only if it offered the agent in use.
+    const isKept =
+      used !== null &&
+      looks[used]?.state.status === "ready" &&
+      CLI_KINDS.every((kind) => kind in looks);
+    setListed(isKept ? looks : null);
+    void Promise.all(CLI_KINDS.map(look)).then((found) =>
+      setListed((prev) => prev ?? Object.fromEntries(found)),
+    );
+  };
+
   const choose = async (kind: CliKind, model: string) => {
     try {
       onStatus(await agents.choose(kind, model === OWN_DEFAULT ? null : model));
@@ -84,13 +95,7 @@ export function AgentMenu(props: AgentMenuProps) {
   };
 
   return (
-    <Menu
-      onOpenChange={(open) => {
-        if (!open) return;
-        setListed(null);
-        CLI_KINDS.forEach(look);
-      }}
-    >
+    <Menu onOpenChange={(open) => open && list()}>
       <Menu.Trigger
         render={
           <Button

@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::cli::chat::ProgramChat;
 use crate::agent::config::{AgentError, SavedAgent};
 use crate::agent::providers::ChatMessage;
 
@@ -22,12 +23,22 @@ struct State {
     chat: Option<Chat>,
     /// Bumped by Stop and clearing, so a turn that has not begun yet sees them too.
     generation: u64,
+    /// Set while quitting, so that no turn begins any more.
+    closed: bool,
 }
 
 struct Chat {
     project_id: String,
     agent: SavedAgent,
     turns: VecDeque<Vec<ChatMessage>>,
+    /// Never started when the agent is an API.
+    program: Arc<ProgramChat>,
+}
+
+impl Drop for Chat {
+    fn drop(&mut self) {
+        self.program.end();
+    }
 }
 
 impl Chat {
@@ -67,20 +78,21 @@ impl Conversation {
         agent: &SavedAgent,
     ) -> Result<(ActiveTurn<'_>, Vec<ChatMessage>), AgentError> {
         let mut state = self.lock();
-        if state.generation != ticket.0 {
+        if state.closed || state.generation != ticket.0 {
             return Err(AgentError::Cancelled);
         }
         let cancel = CancellationToken::new();
         if let Some((_, prev)) = state.active.replace((turn, cancel.clone())) {
             prev.cancel();
         }
-        state
+        let replaced = state
             .chat
             .take_if(|c| c.project_id != project_id || c.agent != *agent);
         let chat = state.chat.get_or_insert_with(|| Chat {
             project_id: project_id.into(),
             agent: agent.clone(),
             turns: VecDeque::new(),
+            program: Arc::default(),
         });
         let history = chat.turns.iter().flatten().cloned().collect();
         let active = ActiveTurn {
@@ -89,7 +101,11 @@ impl Conversation {
             cancel,
             replayed: chat.turns.iter().map(Vec::len).collect(),
             dropped: 0,
+            program: Arc::clone(&chat.program),
         };
+        // Ending a program takes a moment, so it must not hold up the lock.
+        drop(state);
+        drop(replaced);
         Ok((active, history))
     }
 
@@ -114,17 +130,29 @@ impl Conversation {
 
     /// Forgets a chat held with another agent or other settings, and returns its project.
     pub fn clear_unless_using(&self, agent: &SavedAgent) -> Option<String> {
-        self.clear_if(|c| c.agent != *agent)
+        let chat = self.clear_if(|c| c.agent != *agent)?;
+        Some(chat.project_id.clone())
     }
 
-    fn clear_if(&self, stale: impl Fn(&Chat) -> bool) -> Option<String> {
+    /// Forgets the chat for good: no turn begins after this.
+    pub fn close(&self) {
+        self.lock().closed = true;
+        self.clear_if(|_| true);
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+
+    /// The caller drops the chat, which ends its program, once the lock is free.
+    fn clear_if(&self, stale: impl Fn(&Chat) -> bool) -> Option<Chat> {
         let mut state = self.lock();
         state.generation += 1;
         let chat = state.chat.take_if(|c| stale(c))?;
         if let Some((_, token)) = state.active.take() {
             token.cancel();
         }
-        Some(chat.project_id)
+        Some(chat)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -139,6 +167,7 @@ pub struct ActiveTurn<'a> {
     owner: &'a Conversation,
     turn: u64,
     pub cancel: CancellationToken,
+    pub program: Arc<ProgramChat>,
     /// Message counts of the replayed turns still at the front of the request, oldest first.
     replayed: VecDeque<usize>,
     dropped: usize,

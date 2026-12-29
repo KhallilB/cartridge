@@ -1,0 +1,112 @@
+//! One chat with an agent program, from its first message until the chat ends.
+
+use std::future::Future;
+use std::pin::pin;
+use std::time::Duration;
+
+use tokio::sync::{Mutex, OwnedRwLockReadGuard};
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+
+use super::CliChat;
+use crate::agent::config::AgentError;
+use crate::mcp::chat_key::ChatKey;
+
+/// How long a stopped reply gets to end before the program is ended instead.
+const STOP_LIMIT: Duration = Duration::from_secs(3);
+
+/// The program starts with the first message and ends, at the latest, when this is dropped.
+#[derive(Default)]
+pub struct ProgramChat {
+    ended: CancellationToken,
+    /// Held for a whole message, so the next one waits until a stopped reply has ended.
+    running: Mutex<Option<Running>>,
+}
+
+/// The fields drop in this order: the program first, then its key.
+pub struct Running {
+    pub chat: CliChat,
+    pub key: ChatKey,
+    /// Quitting waits until every one of these is gone.
+    pub hold: OwnedRwLockReadGuard<()>,
+}
+
+pub struct Question<'a> {
+    pub turn_id: &'a str,
+    pub prompt: &'a str,
+    pub cancel: &'a CancellationToken,
+}
+
+impl ProgramChat {
+    /// Ends the program even in the middle of a reply.
+    pub fn end(&self) {
+        self.ended.cancel();
+    }
+
+    /// Returns the whole reply and how many tools it called. The program is kept only after a
+    /// whole reply or a confirmed stop, so any other way out ends it.
+    pub async fn ask(
+        &self,
+        start: impl Future<Output = Result<Running, AgentError>>,
+        question: Question<'_>,
+        on_text: impl FnMut(&str) + Send,
+    ) -> Result<(String, usize), AgentError> {
+        let ready = async {
+            let mut slot = self.running.lock().await;
+            let running = match slot.take() {
+                Some(running) => running,
+                None => start.await?,
+            };
+            Ok((slot, running))
+        };
+        let (mut slot, mut running) = tokio::select! {
+            biased;
+            () = question.cancel.cancelled() => return Err(AgentError::Cancelled),
+            ready = ready => ready?,
+        };
+        let answer = tokio::select! {
+            biased;
+            () = self.ended.cancelled() => None,
+            answer = running.answer(question, on_text) => answer,
+        };
+        if matches!(answer, Some(Ok(_) | Err(AgentError::Cancelled))) {
+            *slot = Some(running);
+        }
+        answer.unwrap_or(Err(AgentError::Cancelled))
+    }
+}
+
+impl Running {
+    /// `None` if a stopped reply may still be going.
+    async fn answer(
+        &mut self,
+        question: Question<'_>,
+        mut on_text: impl FnMut(&str) + Send,
+    ) -> Option<Result<(String, usize), AgentError>> {
+        let cancel = question.cancel;
+        let tools = self.key.answer(question.turn_id);
+        let on_text = |text: &str| {
+            if !cancel.is_cancelled() {
+                on_text(text);
+            }
+        };
+        let mut reply = pin!(self.chat.send(question.prompt, cancel, on_text));
+        let text = match cancel.run_until_cancelled(&mut reply).await {
+            Some(Ok(text)) => text,
+            Some(Err(error)) => return Some(Err(error)),
+            None => {
+                drop(tools);
+                let ended = timeout(STOP_LIMIT, reply).await;
+                let confirmed = matches!(ended, Ok(Ok(_) | Err(AgentError::Cancelled)));
+                return confirmed.then_some(Err(AgentError::Cancelled));
+            }
+        };
+        // Dropping `tools` would cancel calls without showing that they ended.
+        let calls = cancel.run_until_cancelled(tools.finish()).await;
+        Some(
+            calls
+                .map(|calls| (text, calls))
+                .ok_or(AgentError::Cancelled),
+        )
+    }
+}

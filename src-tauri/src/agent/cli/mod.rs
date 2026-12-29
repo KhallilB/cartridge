@@ -1,7 +1,10 @@
+pub mod chat;
 pub mod claude;
 pub mod codex;
 pub mod process;
 
+#[cfg(test)]
+mod chat_tests;
 #[cfg(test)]
 mod process_tests;
 #[cfg(test)]
@@ -16,12 +19,17 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::config::AgentError;
 use crate::mcp::outside_agents::AgentPlaces;
 
+/// What an agent calls Cartridge's tool server. The person may already have a `cartridge` one.
+pub const SERVER_NAME: &str = "cartridge_chat";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CliKind {
     ClaudeCode,
     Codex,
     Agy,
+    #[cfg(test)]
+    Scripted,
 }
 
 impl CliKind {
@@ -30,6 +38,8 @@ impl CliKind {
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
             Self::Agy => "agy",
+            #[cfg(test)]
+            Self::Scripted => "scripted",
         }
     }
 
@@ -38,6 +48,8 @@ impl CliKind {
             Self::ClaudeCode => "claude",
             Self::Codex => "codex",
             Self::Agy => "agy",
+            #[cfg(test)]
+            Self::Scripted => "scripted",
         }
     }
 }
@@ -82,15 +94,21 @@ pub struct StartOptions {
 }
 
 /// One running agent program and its conversation.
+// There is one per chat, so the space a smaller variant wastes doesn't matter.
+#[allow(clippy::large_enum_variant)]
 pub enum CliChat {
     ClaudeCode(claude::Chat),
     Codex(codex::Chat),
+    #[cfg(test)]
+    Scripted(chat_tests::Scripted),
 }
 
 pub async fn start(cli: CliKind, options: StartOptions) -> Result<CliChat, AgentError> {
     match cli {
         CliKind::ClaudeCode => claude::start(options).await.map(CliChat::ClaudeCode),
         CliKind::Codex => codex::start(options).await.map(CliChat::Codex),
+        #[cfg(test)]
+        CliKind::Scripted => chat_tests::start(options).await.map(CliChat::Scripted),
         CliKind::Agy => Err(AgentError::NotLimited(cli)),
     }
 }
@@ -107,18 +125,21 @@ impl CliChat {
         match self {
             Self::ClaudeCode(chat) => chat.send(prompt, cancel, on_text).await,
             Self::Codex(chat) => chat.send(prompt, cancel, on_text).await,
+            #[cfg(test)]
+            Self::Scripted(chat) => chat.send(prompt, cancel, on_text).await,
         }
     }
 }
 
 /// What the person would see for this agent. Sends nothing to a model.
 pub async fn check(cli: CliKind, helper: &Path) -> AgentState {
-    let places = AgentPlaces::on_this_computer().map_err(|_| AgentState::NotFound);
-    match (cli, places.and_then(|places| find(&places, cli, helper))) {
+    match (cli, installed(cli, helper)) {
         (_, Err(state)) => state,
         (CliKind::ClaudeCode, Ok(program)) => claude::check(&program).await,
         (CliKind::Codex, Ok(program)) => codex::check(&program).await,
         (CliKind::Agy, Ok(_)) => not_yet(),
+        #[cfg(test)]
+        (CliKind::Scripted, Ok(_)) => not_yet(),
     }
 }
 
@@ -127,6 +148,8 @@ pub async fn models(cli: CliKind, program: &Path) -> Result<Vec<AgentModel>, Age
         CliKind::ClaudeCode => claude::models(program).await,
         CliKind::Codex => codex::models(program).await,
         CliKind::Agy => Err(AgentError::NotLimited(cli)),
+        #[cfg(test)]
+        CliKind::Scripted => Err(AgentError::NotLimited(cli)),
     }
 }
 
@@ -134,6 +157,26 @@ fn not_yet() -> AgentState {
     AgentState::Unusable {
         reason: "Cartridge can't chat with this agent yet.".into(),
     }
+}
+
+/// The program to start for a chat.
+pub fn program(cli: CliKind, helper: &Path) -> Result<PathBuf, AgentError> {
+    #[cfg(test)]
+    if cli == CliKind::Scripted {
+        return Ok(scripted_agent::PROGRAM.into());
+    }
+    installed(cli, helper).map_err(|state| {
+        AgentError::Stopped(match state {
+            AgentState::Unusable { reason } => reason,
+            AgentState::HelperMissing => "Cartridge's helper is missing.".into(),
+            _ => format!("{} was not found on this computer.", cli.name()),
+        })
+    })
+}
+
+fn installed(cli: CliKind, helper: &Path) -> Result<PathBuf, AgentState> {
+    let places = AgentPlaces::on_this_computer().map_err(|_| AgentState::NotFound)?;
+    find(&places, cli, helper)
 }
 
 /// The program to start, or why this agent can't be used.

@@ -182,21 +182,21 @@ impl McpGateway {
         let ctx = self.context(kind, self.writer.gated(&message.gate))?;
         let project_id = &caller.chat.project_id;
         let tools = self.registry.list_commands(&ctx.active_capabilities);
-        let Some(call_id) = message.next_call() else {
+        let Some(call) = message.next_call() else {
             return to_value(CallToolResult::err(&ErrorPayload {
                 code: "OUT_OF_CALLS".into(),
                 message: OUT_OF_ROUNDS.into(),
             })?);
         };
         let turn_id = &message.turn_id;
-        let started = tool_started(turn_id, &call_id, tool);
+        let started = tool_started(turn_id, &call.id, tool);
         ctx.publish(project_id, StudioEventKind::AgentToolCall, started)
             .ok_or_else(JsonRpcError::cancelled)?;
         let cut_off = Err(JsonRpcError::cancelled().to_payload());
         let mut end = EndEvent {
             ctx: &ctx,
             project_id,
-            payload: tool_ended(turn_id, &call_id, tool, cut_off),
+            payload: tool_ended(turn_id, &call.id, tool, cut_off),
         };
         let outcome = match caller.check(&tools, tool, &args) {
             Ok(()) => self.run_tool(&ctx, tool, args).await,
@@ -207,7 +207,7 @@ impl McpGateway {
             Ok(Err(err)) => Err(err.to_payload()),
             Err(err) => Err(err.to_payload()),
         };
-        end.payload = tool_ended(turn_id, &call_id, tool, ended);
+        end.payload = tool_ended(turn_id, &call.id, tool, ended);
         tool_answer(outcome?)
     }
 

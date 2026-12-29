@@ -1,10 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::watch;
 
 use crate::agent::host::{chat_tool, MAX_TOOL_ROUNDS};
 use crate::mcp::http::constant_time_eq;
@@ -33,7 +33,7 @@ impl ChatKey {
     pub fn answer(&self, turn_id: &str) -> AnswerGuard<'_> {
         let message = Arc::new(Message {
             turn_id: turn_id.into(),
-            calls: AtomicUsize::new(0),
+            calls: watch::Sender::default(),
             gate: WriteGate::default(),
         });
         self.chat.replace_message(Some(Arc::clone(&message)));
@@ -56,6 +56,30 @@ impl Drop for ChatKey {
 pub struct AnswerGuard<'a> {
     chat: &'a Chat,
     message: Arc<Message>,
+}
+
+impl AnswerGuard<'_> {
+    /// Waits until no call is open, then ends the message. Returns how many calls it made.
+    pub async fn finish(self) -> usize {
+        let calls = &self.message.calls;
+        let mut seen = calls.subscribe();
+        loop {
+            // Fails only without a sender, and `self` holds one.
+            let _ = seen.wait_for(|calls| calls.open == 0).await;
+            let mut made = None;
+            // Closed under the lock that opens a call, so none starts in between.
+            calls.send_if_modified(|calls| {
+                if calls.open == 0 {
+                    self.message.gate.close();
+                    made = Some(calls.made);
+                }
+                false
+            });
+            if let Some(made) = made {
+                return made;
+            }
+        }
+    }
 }
 
 impl Drop for AnswerGuard<'_> {
@@ -91,15 +115,44 @@ impl Chat {
 /// One message being answered, and what its calls share.
 pub(crate) struct Message {
     pub(crate) turn_id: String,
-    calls: AtomicUsize,
+    calls: watch::Sender<Calls>,
     pub(crate) gate: WriteGate,
 }
 
+#[derive(Default)]
+struct Calls {
+    made: usize,
+    open: usize,
+}
+
+/// A running call. Drop it only after the chat was told that the call ended.
+pub(crate) struct OpenCall<'a> {
+    pub(crate) id: String,
+    calls: &'a watch::Sender<Calls>,
+}
+
+impl Drop for OpenCall<'_> {
+    fn drop(&mut self) {
+        self.calls.send_modify(|calls| calls.open -= 1);
+    }
+}
+
 impl Message {
-    /// An id for the next call, or `None` once the message has used all of its calls.
-    pub(crate) fn next_call(&self) -> Option<String> {
-        let used = self.calls.fetch_add(1, Ordering::Relaxed);
-        (used < MAX_TOOL_ROUNDS).then(|| format!("{}-call-{}", self.turn_id, used + 1))
+    /// Opens the next call, or `None` once the message has used all of its calls.
+    pub(crate) fn next_call(&self) -> Option<OpenCall<'_>> {
+        let mut number = None;
+        self.calls.send_if_modified(|calls| {
+            if calls.made < MAX_TOOL_ROUNDS {
+                calls.made += 1;
+                calls.open += 1;
+                number = Some(calls.made);
+            }
+            number.is_some()
+        });
+        number.map(|number| OpenCall {
+            id: format!("{}-call-{number}", self.turn_id),
+            calls: &self.calls,
+        })
     }
 }
 

@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::iter;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -81,7 +81,11 @@ async fn state(program: &Path, env: &Env) -> Result<AgentState, AgentState> {
     let status = process::run(launch(program, env, args.into()), LIMIT).await;
     let status = status.map_err(|_| unusable())?.text;
     let status: SignIn = serde_json::from_str(&status).map_err(|_| unusable())?;
-    if !status.logged_in {
+    // The program still says it is signed in after its sign-in has ended.
+    let ends = status.login_expires_at.as_deref().and_then(epoch_seconds);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let ended = ends.is_some_and(|ends| now.is_ok_and(|now| ends <= now.as_secs()));
+    if !status.logged_in || ended {
         return Err(AgentState::SignedOut);
     }
     let answer = introduce(program, env).await.map_err(|_| unusable())?;
@@ -95,6 +99,19 @@ fn unusable() -> AgentState {
     AgentState::Unusable {
         reason: "Cartridge can't use this version of Claude Code.".into(),
     }
+}
+
+/// Seconds since 1970 of a UTC time such as `2001-02-03T04:05:06.000Z`.
+pub(super) fn epoch_seconds(utc: &str) -> Option<u64> {
+    let mut parts = utc.split(['-', 'T', ':', '.', 'Z']);
+    let mut next = || parts.next()?.parse::<u32>().ok().map(u64::from);
+    let (year, month, day) = (next()?, next()?, next()?);
+    let time = next()? * 3600 + next()? * 60 + next()?;
+    // Years are counted from March here, so that a leap day comes last.
+    let year = year.checked_sub(u64::from(month < 3))?;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day;
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + day_of_year;
+    Some(days.checked_sub(719_469)? * 86_400 + time)
 }
 
 /// How a chat would be billed, from the `account` in the program's introduction.

@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use super::claude::{check_with, models_with, start_with, Chat};
+use super::claude::{check_with, epoch_seconds, models_with, start_with, Chat};
 use super::process_tests::{assert_ends, Lifeline, Script, DEADLINE, LONG_MS};
 use super::{AgentModel, AgentState, Billing, CliKind, StartOptions};
 use crate::agent::config::AgentError;
@@ -153,7 +153,7 @@ fn ready(billing: Billing, ends: Option<&str>) -> AgentState {
 #[tokio::test]
 async fn reads_sign_in_and_its_end_date() {
     let account = json!({ "apiProvider": "firstParty" });
-    let ends = "2001-02-03T04:05:06.000Z";
+    let ends = "2999-02-03T04:05:06.000Z";
 
     let state = checked(signed_in(json!(ends)), account.clone()).await;
     assert_eq!(state, ready(Billing::SignIn, Some(ends)));
@@ -162,6 +162,11 @@ async fn reads_sign_in_and_its_end_date() {
     let script = Script::new();
     let program = script.launch(&json!([{ "print": [{ "loggedIn": false }] }, { "exit": 1 }]));
     let state = within(check_with(&program.program, &program.env)).await;
+    assert_eq!(state, AgentState::SignedOut);
+
+    // The program still says it is signed in after its sign-in has ended.
+    let ended = signed_in(json!("2001-02-03T04:05:06.000Z"));
+    let state = checked(ended, account.clone()).await;
     assert_eq!(state, AgentState::SignedOut);
 
     let state = checked(json!(["not a status"]), account).await;
@@ -585,5 +590,20 @@ async fn a_cut_or_blank_reply_is_an_error() {
             matches!(reply, Err(AgentError::Stopped(_))),
             "{what}: {reply:?}"
         );
+    }
+}
+
+#[test]
+fn a_date_is_read_as_seconds_since_1970() {
+    // Worked out by hand: a leap day, the March after one, and a century without one.
+    for (date, seconds) in [
+        ("1970-01-01T00:00:00.000Z", Some(0)),
+        ("2001-02-03T04:05:06.000Z", Some(981_173_106)),
+        ("2024-02-29T12:00:00.000Z", Some(1_709_208_000)),
+        ("2000-03-01T00:00:00Z", Some(951_868_800)),
+        ("2100-03-01T00:00:00.000Z", Some(4_107_542_400)),
+        ("made up", None),
+    ] {
+        assert_eq!(epoch_seconds(date), seconds, "{date}");
     }
 }

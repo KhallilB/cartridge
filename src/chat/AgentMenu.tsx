@@ -12,7 +12,7 @@ import {
 } from "react";
 import type { CliAgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { AgentStatus, CliAgent, CliKind, Effort } from "../ipc/types";
+import type { AgentStatus, CliAgent, CliKind, CliModel, Effort } from "../ipc/types";
 import { isComposing } from "../shell/useShortcuts";
 import { Glide } from "../ui/Glide";
 import { OWN_DEFAULT, modelChoices, stateLine } from "./AgentPicker";
@@ -199,7 +199,10 @@ export function AgentMenu(props: AgentMenuProps) {
         <Popover.Footer>
           {current && (
             <EffortRow
-              model={current}
+              model={current.listed}
+              name={
+                used && used !== browsed ? `${CLI_NAMES[used]} · ${current.name}` : current.name
+              }
               saved={status?.effort ?? null}
               busy={busy}
               onPick={pickEffort}
@@ -372,16 +375,19 @@ function WhyNot({ found }: { readonly found: CliAgent | undefined }) {
 }
 
 interface EffortRowProps {
-  readonly model: NonNullable<ReturnType<typeof modelInUse>>;
+  /** Undefined for a model its agent no longer lists. */
+  readonly model: CliModel | undefined;
+  /** With its agent's name while another agent's models are shown. */
+  readonly name: string;
   readonly saved: Effort | null;
   readonly busy: boolean;
   readonly onPick: (effort: Effort | null) => void;
 }
 
 /** How hard the model in use thinks, from the levels it lists. */
-function EffortRow({ model: { name, listed }, saved, busy, onPick }: EffortRowProps) {
-  const own = listed?.defaultEffort;
-  const levels = listed?.efforts ?? [];
+function EffortRow({ model, name, saved, busy, onPick }: EffortRowProps) {
+  const own = model?.defaultEffort;
+  const levels = model?.efforts ?? [];
   const gone = saved !== null && !levels.includes(saved) ? saved : null;
   if (levels.length === 0 && !gone)
     return <p className="wb-palette-meta">{name} has no effort setting.</p>;

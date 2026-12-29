@@ -171,7 +171,7 @@ describe("AgentMenu", () => {
     expect(names()).toHaveLength(2);
     // The one in use is Claude Code's.
     expect(screen.queryByRole("option", { selected: true })).toBeNull();
-    expect(efforts("Made-up Large")).toBeTruthy();
+    expect(efforts("Claude Code · Made-up Large")).toBeTruthy();
   });
 
   it("saves a pick and stays open, and does nothing for the one in use", async () => {
@@ -387,6 +387,18 @@ describe("AgentMenu", () => {
       fireEvent.keyUp(effort("X-high"), { key: " " });
       await trigger("Codex · Made-up Large · X-high");
       expect(agents.choose).toHaveBeenCalledTimes(2);
+    });
+
+    it("names the agent too while another one's models are shown", async () => {
+      show({ status: saved({ cli: "codex", model: "made-small" }) });
+      await open();
+      await item("Made-up Small");
+      expect(efforts("Made-up Small")).toBeTruthy();
+      browse("Claude Code");
+      expect(efforts("Codex · Made-up Small")).toBeTruthy();
+      expect(screen.getByText("Effort for Codex · Made-up Small")).toBeTruthy();
+      browse("Codex");
+      expect(efforts("Made-up Small")).toBeTruthy();
     });
 
     it("says when a model has none, and shows a saved level it no longer lists", async () => {

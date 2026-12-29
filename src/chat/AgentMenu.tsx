@@ -331,6 +331,8 @@ function ModelList({ kind, looks, status, busy, search, onPick }: ModelListProps
               aria-disabled={busy || undefined}
               data-active={i === at || undefined}
               className="crt-mention"
+              // Keeps the keyboard in the search box.
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(row)}
             >
               <span>{row.label}</span>

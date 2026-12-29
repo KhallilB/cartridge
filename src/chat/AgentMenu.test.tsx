@@ -339,6 +339,12 @@ describe("AgentMenu", () => {
       await waitFor(() => expect(agents.choose).toHaveBeenLastCalledWith("codex", "made-a", null));
     });
 
+    it("leaves the keyboard in the search box when a row is clicked", async () => {
+      await opened();
+      // False when the browser is told not to move the focus.
+      expect(fireEvent.mouseDown(await item("Cedar"))).toBe(false);
+    });
+
     it("picks the first match, but not with an Enter still held from opening", async () => {
       const { agents } = await opened();
       type("drift");

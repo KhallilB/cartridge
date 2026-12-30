@@ -1,3 +1,4 @@
+pub mod decomp_gen3;
 pub mod gba_codec;
 pub mod gba_platform;
 pub mod gen3;

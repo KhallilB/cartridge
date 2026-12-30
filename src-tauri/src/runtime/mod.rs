@@ -12,6 +12,7 @@ pub mod pictures;
 pub mod preview;
 pub mod project;
 pub mod registry;
+pub mod source_workspace;
 mod staged_edits;
 pub mod version_names;
 pub mod workspace;
@@ -36,8 +37,14 @@ pub fn register_all_commands(
     registry::register_core_commands_with_adapters(reg, Arc::clone(&platform), catalog.clone())?;
     project::register_project_commands_with_adapters(reg, Arc::clone(&platform), catalog.clone())?;
     entities::register_entity_commands(reg, Arc::clone(&platform), catalog.clone())?;
-    patch::register_patch_commands(reg, platform, catalog, patch_root)?;
-    emulator::register_emulator_commands(reg, emulator)?;
+    patch::register_patch_commands(reg, Arc::clone(&platform), catalog, patch_root)?;
+    emulator::register_emulator_commands(reg, Arc::clone(&emulator))?;
+    source_workspace::register_source_workspace_commands(
+        reg,
+        platform,
+        emulator,
+        source_workspace::SourceWorkspaceRegistry::new(),
+    )?;
     crate::scenarios::register_scenario_commands(reg)
 }
 

@@ -231,4 +231,47 @@ describe("AgentMenu", () => {
     await act(async () => {});
     expect(names()).toHaveLength(4);
   });
+
+  it("ignores what an earlier opening heard", async () => {
+    const agents = makeAgents();
+    let answer = (_: CliAgent) => {};
+    const slow = new Promise<CliAgent>((resolve) => {
+      answer = resolve;
+    });
+    agents.check.mockImplementation(async (kind) => (kind === "codex" ? slow : signedOut(kind)));
+    show({ agents });
+    await open();
+    await act(async () => {});
+    await close();
+
+    agents.check.mockImplementation(async (kind) => (kind === "codex" ? slow : ready(kind)));
+    await open();
+    await act(async () => answer(ready("codex")));
+    expect(names()).toHaveLength(4);
+  });
+
+  it("lists the others when a check fails", async () => {
+    const agents = makeAgents();
+    agents.check.mockImplementation(async (kind) => {
+      if (kind === "codex") throw { code: "INTERNAL", message: "made up" };
+      return ready(kind);
+    });
+    show({ agents });
+    await open();
+    await act(async () => {});
+    expect(checking()).toBeNull();
+    expect(names()).toHaveLength(2);
+  });
+
+  it("keeps no list while no agent program is in use", async () => {
+    const agents = makeAgents();
+    show({ agents });
+    await open();
+    await item("Codex · Made-up Small");
+    await close();
+
+    await open();
+    expect(checking()).toBeTruthy();
+    expect(names()).toEqual([]);
+  });
 });

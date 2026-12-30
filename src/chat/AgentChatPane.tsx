@@ -241,9 +241,16 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   } | null>(null);
   /** Each agent's newest answer, whether the menu or Agent settings asked. */
   const [heard, setHeard] = useState<Partial<Record<CliKind, CliAgent>>>({});
+  /** Checks up to this one began before the last send, failure or Dismiss. */
+  const stale = useRef(0);
+  const forgetHeard = () => {
+    stale.current = props.cliAgents?.begun() ?? 0;
+    setHeard({});
+  };
   useEffect(
     () =>
-      props.cliAgents?.onAnswer((found) => {
+      props.cliAgents?.onAnswer((found, check) => {
+        if (check <= stale.current) return;
         setHeard((prev) => ({ ...prev, [found.kind]: found }));
         if (found.state.status !== "ready") return;
         setError((prev) => (prev?.signIn === found.kind ? null : prev));
@@ -348,7 +355,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     const onSent = props.onSending?.(isChecked ? [] : changed);
     let failed = true;
     setError(null);
-    setHeard({});
+    forgetHeard();
     setPointWarnings([]);
     litPoint.clearAll();
     setDraft(left);
@@ -415,6 +422,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
         return isKept ? now : joinDrafts(sent, now);
       });
       if (code === TURN_CANCELLED) return;
+      forgetHeard();
       const about = isChecked ? null : subject.current;
       if (!signedOut) return setError({ text: message, about });
       const fix = <SignInFix kind={signedOut} after=", then send it again" />;
@@ -516,7 +524,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       case "error": {
         const said = row.message.replace(/\.?$/, ".");
         return (
-          <SlimAlert tone="danger" title="The agent couldn't finish.">
+          <SlimAlert tone="danger" isQuiet title="The agent couldn't finish.">
             {row.chatEnded && !/next message|new chat/i.test(said)
               ? `${said} ${STARTS_OVER}`
               : row.message}
@@ -608,8 +616,11 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   // Said before anything is sent, as a send would only come back.
   const used = agentStatus?.cli;
   const signedOut = used && heard[used]?.state.status === "signed_out" && used;
+  // A sign-in asked of an agent you have left is not yours to do now.
+  const failure = error?.signIn && error.signIn !== used ? null : error;
   const notice =
-    error ?? (signedOut ? { title: "Sign in again.", text: <SignInFix kind={signedOut} /> } : null);
+    failure ??
+    (signedOut ? { title: "Sign in again.", text: <SignInFix kind={signedOut} /> } : null);
   // Hidden once anything is typed, so a starter never replaces the user's words.
   const isHidden = streaming || draft.text !== "";
   const isEmpty = rows.length === 0;
@@ -715,7 +726,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
                 size="sm"
                 onClick={() => {
                   setError(null);
-                  setHeard({});
+                  forgetHeard();
                   inputRef.current?.focus();
                 }}
               >

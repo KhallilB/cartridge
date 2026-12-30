@@ -1,5 +1,5 @@
 import { Button, Menu } from "@kb.ui/react";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { CliAgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, CliAgent, CliKind } from "../ipc/types";
@@ -70,16 +70,18 @@ export function AgentMenu(props: AgentMenuProps) {
       ? `${CLI_NAMES[current.kind]} · ${current.model.label}`
       : agentLabel(status);
 
+  const opening = useRef(0);
   const list = () => {
+    const turn = ++opening.current;
     // The last list is shown again only if it offered the agent in use.
     const isKept =
       used !== null &&
       looks[used]?.state.status === "ready" &&
       CLI_KINDS.every((kind) => kind in looks);
     setListed(isKept ? looks : null);
-    void Promise.all(CLI_KINDS.map(look)).then((found) =>
-      setListed((prev) => prev ?? Object.fromEntries(found)),
-    );
+    void Promise.all(CLI_KINDS.map(look)).then((found) => {
+      if (turn === opening.current) setListed((prev) => prev ?? Object.fromEntries(found));
+    });
   };
 
   const choose = async (kind: CliKind, model: string) => {

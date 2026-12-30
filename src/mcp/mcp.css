@@ -43,3 +43,8 @@
 .mcp-agent-connect {
   margin-left: auto;
 }
+
+/* It takes the focus as it opens, so a ring round all of it would say nothing. */
+.mcp-popover:focus-visible {
+  outline: none;
+}

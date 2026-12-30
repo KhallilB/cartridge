@@ -78,4 +78,19 @@ describe("shareChecks", () => {
     await shared.check("codex");
     expect(agents.check).toHaveBeenCalledTimes(1);
   });
+
+  it("tells what a picked program answered, until told to stop", async () => {
+    const agents = makeAgents();
+    agents.pickProgram.mockResolvedValue(found);
+    const shared = shareChecks(agents);
+    const hear = vi.fn();
+    const stop = shared.onAnswer(hear);
+    await shared.pickProgram("codex");
+    expect(hear.mock.calls).toEqual([[found, 1]]);
+
+    stop();
+    await shared.pickProgram("codex");
+    await shared.check("codex");
+    expect(hear).toHaveBeenCalledTimes(1);
+  });
 });

@@ -25,17 +25,24 @@ export interface SharedChecks extends CliAgentAccess {
   /** The next check of this agent takes this answer and starts nothing. */
   answerNext(found: CliAgent): void;
   /** Hears every answer from a program, whoever asked. Gives what stops it. */
-  onAnswer(hear: (found: CliAgent) => void): () => void;
+  onAnswer(hear: (found: CliAgent, check: number) => void): () => void;
+  /** The number of the newest check begun. */
+  begun(): number;
 }
 
 /** A second check of an agent ends the first in the host, so callers join the one still out. */
 export function shareChecks(agents: CliAgentAccess): SharedChecks {
   const out = new Map<CliKind, Promise<CliAgent>>();
   const next = new Map<CliKind, CliAgent>();
-  const hearers = new Set<(found: CliAgent) => void>();
-  const tell = <T extends CliAgent | null>(found: T) => {
-    if (found) for (const hear of hearers) hear(found);
-    return found;
+  const hearers = new Set<(found: CliAgent, check: number) => void>();
+  let checks = 0;
+  /** Call as a check begins, as that is when it is numbered. */
+  const teller = () => {
+    const check = ++checks;
+    return <T extends CliAgent | null>(found: T) => {
+      if (found) for (const hear of hearers) hear(found, check);
+      return found;
+    };
   };
   let pickedByHand = false;
   return {
@@ -46,6 +53,7 @@ export function shareChecks(agents: CliAgentAccess): SharedChecks {
     },
     // Whoever picked by hand had a menu already, so a kept answer would be heard late.
     answerNext: (found) => void (pickedByHand || next.set(found.kind, found)),
+    begun: () => checks,
     onAnswer(hear) {
       hearers.add(hear);
       return () => void hearers.delete(hear);
@@ -57,7 +65,7 @@ export function shareChecks(agents: CliAgentAccess): SharedChecks {
       if (waiting) return waiting;
       const look: Promise<CliAgent> = agents
         .check(kind)
-        .then(tell)
+        .then(teller())
         .finally(() => {
           if (out.get(kind) === look) out.delete(kind);
         });
@@ -68,7 +76,7 @@ export function shareChecks(agents: CliAgentAccess): SharedChecks {
       // The host's look after a pick ends the older one.
       out.delete(kind);
       next.delete(kind);
-      return agents.pickProgram(kind).then(tell);
+      return agents.pickProgram(kind).then(teller());
     },
   };
 }

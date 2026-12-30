@@ -574,3 +574,15 @@ fn an_original_script_that_cant_be_read_stops_nothing() {
         try_growing_a_party(&game).expect("edited");
     }
 }
+
+#[test]
+fn a_list_with_nothing_in_it_may_point_nowhere() {
+    for (at, size) in SECOND_LISTS {
+        let mut game = Game::new();
+        game.rom[at.1..at.1 + 4].fill(0);
+        game.rom[at.0] = 0;
+        assert!(game.is_known(), "{size}-byte entries");
+        game.rom[at.0] = 1;
+        assert!(!game.is_known(), "one entry nowhere, {size}-byte entries");
+    }
+}

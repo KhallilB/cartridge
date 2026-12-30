@@ -279,6 +279,10 @@ pub(crate) fn verify_event_lists(
                 }
                 continue;
             }
+            // With nothing in it, a list needs no place.
+            if (now.count, now.ptr) == (0, 0) {
+                continue;
+            }
             if now.count > list.max_count {
                 return refuse("has too many entries");
             }

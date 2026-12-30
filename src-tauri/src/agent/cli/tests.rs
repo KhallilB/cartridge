@@ -16,13 +16,18 @@ use futures_util::FutureExt;
 #[cfg(unix)]
 use super::as_linked;
 #[cfg(unix)]
+use super::chat_tests::files_with;
+#[cfg(unix)]
 use super::process_tests::{assert_ends, Lifeline, Script};
-use super::{find, look, startable, AgentModel, AgentState, Billing, CliAgent, CliKind, Effort};
+use super::{
+    find, look, read_plan, startable, AgentModel, AgentState, Billing, CliAgent, CliKind, Effort,
+};
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
 #[cfg(unix)]
 use crate::agent::host::{AgentHost, AgentSendInput};
 use crate::agent::host_tests::setup_host;
+use crate::agent::usage::{PlanLimit, PlanUsage};
 #[cfg(unix)]
 use crate::mcp::chat_key::ChatKeys;
 use crate::mcp::outside_agents::AgentPlaces;
@@ -310,7 +315,7 @@ fn each_agent_command_takes_exactly_its_known_arguments() {
         })
         .collect();
 
-    let known: [(&str, &[&str]); 11] = [
+    let known: [(&str, &[&str]); 12] = [
         ("agent_cancel_turn", &[]),
         ("agent_choose_cli", &["kind", "model", "effort"]),
         ("agent_choose_first_cli", &["kind"]),
@@ -319,6 +324,7 @@ fn each_agent_command_takes_exactly_its_known_arguments() {
         ("agent_find_local_models", &[]),
         ("agent_new_chat", &["project_id"]),
         ("agent_pick_program", &["kind"]),
+        ("agent_plan_usage", &["kind"]),
         ("agent_send_message", &["input"]),
         ("agent_status", &[]),
         ("agent_test_connection", &["input"]),
@@ -766,4 +772,133 @@ fn only_this_systems_kind_of_program_can_be_started() {
         std::fs::write(&program, header).expect("file");
         assert_eq!(startable(&program), here, "{header:?}");
     }
+}
+
+#[tokio::test]
+async fn a_slow_or_failing_program_only_means_the_plan_is_not_available() {
+    let limit = Duration::from_millis(100);
+    let slow = read_plan(limit, std::future::pending());
+    let slow = tokio::time::timeout(limit * 50, slow).await;
+    assert_eq!(slow, Ok(PlanUsage::NotAvailable));
+    let failing = async { Err(AgentError::SignedOut) };
+    assert_eq!(read_plan(limit, failing).await, PlanUsage::NotAvailable);
+}
+
+#[test]
+fn the_plan_reaches_the_window_in_the_shape_it_reads() {
+    let limit = PlanLimit {
+        minutes: Some(300),
+        model: None,
+        used_percent: 12,
+        resets_at: Some(1_000),
+    };
+    let limits = PlanUsage::Limits {
+        limits: vec![limit],
+    };
+    let shape = json!({ "status": "limits", "limits": [
+        { "minutes": 300, "model": null, "used_percent": 12, "resets_at": 1_000 },
+    ]});
+    for (usage, shape) in [
+        (limits, shape),
+        (PlanUsage::NoPlanLimit, json!({ "status": "no_plan_limit" })),
+        (
+            PlanUsage::NotAvailable,
+            json!({ "status": "not_available" }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(usage).expect("json"), shape);
+    }
+}
+
+/// A stand-in for Claude Code whose plan resets at a date that is easy to find again.
+#[cfg(unix)]
+fn claude_with_a_plan(folder: &tempfile::TempDir) -> PathBuf {
+    let answer = |id: &str, response: serde_json::Value| {
+        json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": id, "response": response,
+        }})
+    };
+    let account = json!({ "account": { "apiProvider": "firstParty" } });
+    let window = json!({ "utilization": 41, "resets_at": "2195-01-01T00:05:00Z" });
+    let plan = json!({ "rate_limits": { "five_hour": window } });
+    let body = format!(
+        "read -r line; echo '{}'\nread -r line; echo '{}'",
+        answer("initialize", account),
+        answer("usage", plan)
+    );
+    script(folder, "claude", &body)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reading_the_plan_leaves_nothing_behind_and_disturbs_no_look() {
+    let (dir, host, _writer, events) = setup_host("plan").await;
+    let mut seen = events.subscribe();
+    let folder = tempfile::tempdir().expect("folder");
+    let (steps, lifeline) = (Script::new(), Lifeline::new().await);
+    let stuck = stuck_agent(&folder, &steps, &lifeline);
+    host.set_program(CliKind::ClaudeCode, &stuck)
+        .expect("picked");
+    let helper = put(&folder, "helper");
+    let look = {
+        let (host, helper) = (Arc::clone(&host), helper.clone());
+        tokio::spawn(async move { host.check_cli(CliKind::ClaudeCode, &helper).await })
+    };
+    let _running = lifeline.connected().await;
+    host.set_program(CliKind::ClaudeCode, &claude_with_a_plan(&folder))
+        .expect("picked");
+
+    let read = host.plan_usage(CliKind::ClaudeCode, &helper).await;
+
+    let limits = vec![PlanLimit {
+        minutes: Some(300),
+        model: None,
+        used_percent: 41,
+        resets_at: Some(7_100_352_300),
+    }];
+    assert_eq!(read, PlanUsage::Limits { limits });
+    assert!(!look.is_finished(), "it ended a look at the same agent");
+    assert!(seen.try_recv().is_err(), "it was published");
+    assert_eq!(
+        files_with(&dir, &["7100352300", "2195-01-01"]),
+        Vec::<PathBuf>::new()
+    );
+    for kind in [CliKind::Codex, CliKind::Agy] {
+        let read = host.plan_usage(kind, &helper).await;
+        assert_eq!(read, PlanUsage::NotAvailable, "{kind:?}");
+    }
+    host.shut_down().await;
+    let after = host.plan_usage(CliKind::ClaudeCode, &helper).await;
+    assert_eq!(after, PlanUsage::NotAvailable);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_newer_plan_read_ends_the_older_one_and_quitting_ends_them_all() {
+    let (dir, host, ..) = setup_host("plan-reads").await;
+    let folder = tempfile::tempdir().expect("folder");
+    let (steps, lifeline) = (Script::new(), Lifeline::new().await);
+    let agent = stuck_agent(&folder, &steps, &lifeline);
+    host.set_program(CliKind::Codex, &agent).expect("picked");
+    let helper = put(&folder, "helper");
+    let read = || {
+        let (host, helper) = (Arc::clone(&host), helper.clone());
+        tokio::spawn(async move { host.plan_usage(CliKind::Codex, &helper).await })
+    };
+
+    let older = read();
+    let first = lifeline.connected().await;
+    let newer = read();
+    // Sooner than the 20 seconds after which Codex is given up anyway.
+    let ended = tokio::time::timeout(Duration::from_secs(10), assert_ends(first));
+    ended.await.expect("the newer one ended it");
+    assert_eq!(older.await.expect("joined"), PlanUsage::NotAvailable);
+
+    let second = lifeline.connected().await;
+    assert!(!newer.is_finished(), "the newer one ended too");
+    host.shut_down().await;
+    assert!(has_ended(second), "quitting left a program running");
+    assert_eq!(newer.await.expect("joined"), PlanUsage::NotAvailable);
+    let _ = std::fs::remove_dir_all(&dir);
 }

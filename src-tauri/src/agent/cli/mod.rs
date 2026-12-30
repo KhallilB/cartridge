@@ -27,6 +27,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::AgentError;
+use crate::agent::usage::{ChatUsage, PlanUsage};
 use crate::mcp::outside_agents::{is_program, AgentPlaces};
 use process::Launch;
 
@@ -208,6 +209,16 @@ impl CliChat {
             Self::Scripted(chat) => chat.send(prompt, cancel, on_text).await,
         }
     }
+
+    /// The newest numbers the program gave by itself.
+    pub fn usage(&self) -> ChatUsage {
+        match self {
+            Self::ClaudeCode(chat) => chat.meter.usage(),
+            Self::Codex(chat) => chat.meter.usage(),
+            #[cfg(test)]
+            Self::Scripted(chat) => chat.1.usage(),
+        }
+    }
 }
 
 /// What the person would see for this agent. Sends nothing to a model.
@@ -235,6 +246,26 @@ pub async fn models(cli: CliKind, program: &Path) -> Result<Vec<AgentModel>, Age
         #[cfg(test)]
         CliKind::Scripted => Err(AgentError::NotLimited(cli)),
     }
+}
+
+/// How much of the person's plan is used. Sends nothing to a model.
+pub async fn plan_usage(cli: CliKind, program: &Path) -> Result<PlanUsage, AgentError> {
+    match cli {
+        CliKind::ClaudeCode => claude::plan_usage(program).await,
+        CliKind::Codex => codex::plan_usage(program).await,
+        CliKind::Agy => Err(AgentError::NotLimited(cli)),
+        #[cfg(test)]
+        CliKind::Scripted => Err(AgentError::NotLimited(cli)),
+    }
+}
+
+/// An old, slow or strange program only means that the numbers aren't available.
+pub async fn read_plan(
+    limit: Duration,
+    read: impl Future<Output = Result<PlanUsage, AgentError>>,
+) -> PlanUsage {
+    let read = timeout(limit, read).await.ok().and_then(Result::ok);
+    read.unwrap_or(PlanUsage::NotAvailable)
 }
 
 fn not_yet() -> AgentState {

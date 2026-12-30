@@ -3,6 +3,7 @@ import { parseRecordView } from "../outcome/model";
 import { createPreviewStudioClient, createTauriStudioClient } from "./client";
 import {
   parseAgentStatus,
+  parseAgentTurnReply,
   parseCheckpointListResponse,
   parseCheckpointPinnedEvent,
   parseCheckpointRecord,
@@ -11,6 +12,7 @@ import {
   parseEntitySchemasResponse,
   parseEntitySearchResponse,
   parseErrorPayload,
+  parsePlanUsage,
   parseProjectSnapshot,
   parseProposalList,
   parseStudioEvent,
@@ -623,5 +625,62 @@ describe("agent programs", () => {
     expect(reads({ efforts: ["low", "ultra"], default_effort: null })).toBe(false);
     expect(reads({ efforts: ["low"], default_effort: "ultra" })).toBe(false);
     expect(reads({ default_effort: null })).toBe(false);
+  });
+});
+
+describe("usage", () => {
+  const limit = { minutes: 300, model: null, used_percent: 41, resets_at: 1_000 };
+  const read = { minutes: 300, model: null, usedPercent: 41, resetsAt: 1_000 };
+  const broken = [
+    { ...limit, used_percent: "41" },
+    { ...limit, used_percent: -1 },
+    { ...limit, minutes: 1.5 },
+    { ...limit, resets_at: undefined },
+    { ...limit, model: " " },
+    null,
+  ];
+
+  it("reads how much of a plan is used, and refuses what it can't be sure of", () => {
+    const scoped = { minutes: null, model: "Made Up", used_percent: 104, resets_at: null };
+    expect(parsePlanUsage({ status: "limits", limits: [limit, scoped] })).toEqual({
+      ok: true,
+      value: {
+        status: "limits",
+        limits: [read, { minutes: null, model: "Made Up", usedPercent: 104, resetsAt: null }],
+      },
+    });
+    for (const status of ["no_plan_limit", "not_available"]) {
+      expect(parsePlanUsage({ status })).toEqual({ ok: true, value: { status } });
+    }
+    for (const wrong of [
+      { status: "made_up", limits: [limit] },
+      { status: "limits" },
+      ...broken.map((one) => ({ status: "limits", limits: [one] })),
+    ]) {
+      expect(parsePlanUsage(wrong).ok, JSON.stringify(wrong)).toBe(false);
+    }
+  });
+
+  it("reads a reply's usage, and keeps the reply when it can't", () => {
+    const reply = { turn_id: "t1", content: "Done", tool_calls: 0 };
+    const usageOf = (usage: unknown) => {
+      const parsed = parseAgentTurnReply({ ...reply, usage });
+      expect(parsed).toMatchObject({ ok: true, value: reply });
+      return parsed.ok ? parsed.value.usage : null;
+    };
+    const tokens = { used: 5_000, window: 200_000 };
+    expect(usageOf({ limits: [limit], tokens })).toEqual({ limits: [read], tokens });
+    const unsized = { used: 5_000, window: null };
+    expect(usageOf({ limits: [], tokens: unsized })).toEqual({ limits: [], tokens: unsized });
+    expect(usageOf({ limits: [], tokens: null })).toEqual({ limits: [], tokens: null });
+    for (const wrong of [
+      undefined,
+      { limits: [] },
+      { limits: [], tokens: { used: -1, window: null } },
+      { limits: [], tokens: { used: 1 } },
+      { limits: broken, tokens: null },
+    ]) {
+      expect(usageOf(wrong), JSON.stringify(wrong)).toBeUndefined();
+    }
   });
 });

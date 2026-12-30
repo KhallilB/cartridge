@@ -19,6 +19,7 @@ use crate::agent::config::{
 };
 use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::providers::{self, ChatMessage};
+use crate::agent::usage::{ChatTokens, ChatUsage, PlanUsage};
 use crate::mcp::chat_key::ChatKey;
 use crate::mcp::outside_agents::AgentPlaces;
 use crate::mcp::McpError;
@@ -96,6 +97,8 @@ pub struct AgentTurnReply {
     pub turn_id: String,
     pub content: String,
     pub tool_calls: usize,
+    /// Goes back to the window only, never into an event.
+    pub usage: ChatUsage,
 }
 
 /// Opens a key for a chat in this project with this agent, and gives the path of
@@ -123,6 +126,8 @@ pub struct AgentHost {
     /// Each running program holds this open until it has ended.
     programs: Arc<tokio::sync::RwLock<()>>,
     looks: Mutex<BTreeMap<CliKind, Look>>,
+    /// Apart from `looks`, so that reading a plan never ends a check.
+    plan_reads: Mutex<BTreeMap<CliKind, Look>>,
     /// Held while a choice is saved, so first use can't overwrite one made meanwhile.
     saving: Mutex<()>,
     quitting: CancellationToken,
@@ -149,6 +154,7 @@ impl AgentHost {
             places: None,
             programs: Arc::default(),
             looks: Mutex::default(),
+            plan_reads: Mutex::default(),
             saving: Mutex::default(),
             quitting: CancellationToken::new(),
         })
@@ -225,7 +231,7 @@ impl AgentHost {
     /// One look at an agent runs at a time. A newer one ends the older, and so does quitting.
     pub async fn check_cli(&self, kind: CliKind, helper: &Path) -> Result<CliAgent, AgentError> {
         let kind = cli::choosable(kind)?;
-        let (stop, turn) = self.newest_look(kind)?;
+        let (stop, turn) = self.newest_look(&self.looks, kind)?;
         let looked = async {
             let _turn = turn.lock().await;
             let places = &self.places();
@@ -240,11 +246,31 @@ impl AgentHost {
         self.running(&stop, looked).await
     }
 
+    /// How much of this agent's plan is used. Whatever goes wrong only means it isn't available.
+    pub async fn plan_usage(&self, kind: CliKind, helper: &Path) -> PlanUsage {
+        let Ok((stop, turn)) = self.newest_look(&self.plan_reads, kind) else {
+            return PlanUsage::NotAvailable;
+        };
+        let read = async {
+            let _turn = turn.lock().await;
+            let program = async {
+                let kind = cli::choosable(kind)?;
+                let chosen = self.config.program(kind);
+                let program = cli::program(&self.places(), kind, helper, chosen.as_deref())?;
+                cli::plan_usage(kind, &program).await
+            };
+            cli::read_plan(LOOK_LIMIT, program).await
+        };
+        let read = self.running(&stop, read).await;
+        read.unwrap_or(PlanUsage::NotAvailable)
+    }
+
     fn newest_look(
         &self,
+        looks: &Mutex<BTreeMap<CliKind, Look>>,
         kind: CliKind,
     ) -> Result<(CancellationToken, Arc<tokio::sync::Mutex<()>>), AgentError> {
-        let lock = self.looks.lock();
+        let lock = looks.lock();
         let mut looks = lock.map_err(|_| AgentError::Internal("looks lock poisoned".into()))?;
         let look = looks.entry(kind).or_default();
         look.stop.cancel();
@@ -391,10 +417,11 @@ impl AgentHost {
                 let on_text = |text: &str| self.emit_text(&project_id, &turn_id, text);
                 let (answer, ended) = turn.program.ask(start, question, on_text).await;
                 chat_ended = ended;
-                answer.map(|(content, tool_calls)| AgentTurnReply {
+                answer.map(|(content, tool_calls, usage)| AgentTurnReply {
                     turn_id: turn_id.clone(),
                     content,
                     tool_calls,
+                    usage,
                 })
             }
         };
@@ -501,7 +528,7 @@ impl AgentHost {
             if words_only {
                 messages.push(ChatMessage::User(OUT_OF_ROUNDS.into()));
             }
-            let (text, calls) = loop {
+            let (text, calls, tokens) = loop {
                 let on_delta = |text: &str| self.emit_text(project_id, turn_id, text);
                 let (client, tools) = (&self.client, &tools);
                 let res = if words_only {
@@ -539,6 +566,10 @@ impl AgentHost {
                     turn_id: turn_id.into(),
                     content: text,
                     tool_calls,
+                    usage: ChatUsage {
+                        limits: Vec::new(),
+                        tokens: tokens.map(|used| ChatTokens { used, window: None }),
+                    },
                 });
             }
 

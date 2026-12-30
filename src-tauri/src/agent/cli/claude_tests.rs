@@ -7,10 +7,14 @@ use serde_json::{json, Value};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use super::claude::{check_with, epoch_seconds, models_with, start_with, Chat};
+use super::claude::{
+    check_with, epoch_seconds, models_with, plan_usage_with, reset_seconds, start_with, window_of,
+    Chat,
+};
 use super::process_tests::{assert_ends, Lifeline, Script, DEADLINE, LONG_MS};
 use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions};
 use crate::agent::config::AgentError;
+use crate::agent::usage::{ChatTokens, PlanLimit, PlanUsage};
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::ClaudeCode);
 
@@ -458,11 +462,18 @@ async fn every_start_carries_every_limit() {
         signed_in(Value::Null),
         json!({ "account": account, "models": [] }),
     ));
+    steps.extend([
+        json!({ "expect": "get_usage" }),
+        json!({ "print": [replies("usage", json!({ "rate_limits": {} }))] }),
+    ]);
     let program = script.launch(&json!(steps));
     within(check_with(&program.program, &program.env)).await;
     within(models_with(&program.program, &program.env))
         .await
         .expect("models");
+    within(plan_usage_with(&program.program, &program.env))
+        .await
+        .expect("the plan");
     let script = Script::new();
     let program = script.launch(&json!([
         record,
@@ -485,8 +496,8 @@ async fn every_start_carries_every_limit() {
         .lines()
         .map(|line| serde_json::from_str(line).expect("JSON"))
         .collect();
-    let [status, checked, listed, chatted] = &recorded[..] else {
-        panic!("four starts: {recorded:?}");
+    let [status, checked, listed, metered, chatted] = &recorded[..] else {
+        panic!("five starts: {recorded:?}");
     };
     assert_eq!(
         status["args"],
@@ -494,6 +505,7 @@ async fn every_start_carries_every_limit() {
     );
     assert_eq!(checked["args"], json!(LIMITS));
     assert_eq!(listed["args"], json!(LIMITS));
+    assert_eq!(metered["args"], json!(LIMITS));
     let mut args: Vec<String> = serde_json::from_value(chatted["args"].clone()).expect("args");
     assert_eq!(args.pop().as_deref(), Some("--model=made-up-model"));
     let server = args.pop().expect("the server");
@@ -912,5 +924,250 @@ async fn a_long_reply_and_a_full_chat_are_named() {
 
         assert!(message.contains(named), "{said}: {message}");
         assert!(!message.contains("made-up"), "it repeats the reply");
+    }
+}
+
+fn limit(minutes: u64, model: Option<&str>, used_percent: u32, resets_at: u64) -> PlanLimit {
+    PlanLimit {
+        minutes: Some(minutes),
+        model: model.map(str::to_owned),
+        used_percent,
+        resets_at: Some(resets_at),
+    }
+}
+
+/// How much of the plan is used, by a program with this account that then answers like this.
+async fn plan(account: Value, answer: Value) -> Result<PlanUsage, AgentError> {
+    let script = Script::new();
+    let mut steps = introduces(json!([]), json!({ "account": account }));
+    // Without this field, the program would read the person's chats.
+    let request = json!({ "subtype": "get_usage", "skip_behaviors": true });
+    steps.extend([
+        json!({ "expect": format!("\"request\":{request}") }),
+        json!({ "print": [answer] }),
+    ]);
+    let program = script.launch(&json!(steps));
+    within(plan_usage_with(&program.program, &program.env)).await
+}
+
+#[tokio::test]
+async fn reads_the_plans_limits_without_reading_the_persons_chats() {
+    let account = json!({ "apiProvider": "firstParty" });
+    let window = |used: Value, resets: Value| json!({ "utilization": used, "resets_at": resets });
+    let mut scoped = window(json!(61), json!("2001-02-03T04:05:06Z"));
+    scoped["display_name"] = json!("Made-up Model");
+    // Without a name it would pass for the whole plan's.
+    let mut nameless = scoped.clone();
+    nameless["display_name"] = json!(" ");
+    let answer = json!({
+        "session": { "total_cost_usd": 1 },
+        "subscription_type": "made-up plan",
+        "rate_limits_available": true,
+        "rate_limits": {
+            "five_hour": window(json!(12.6), json!("2001-02-03T04:05:06.123456+00:00")),
+            "seven_day": window(json!(0), Value::Null),
+            "seven_day_opus": null,
+            "model_scoped": [nameless, scoped],
+            "extra_usage": { "is_enabled": true, "used_credits": 5, "utilization": 6 },
+        },
+        "behaviors": null,
+    });
+
+    let read = plan(account.clone(), replies("usage", answer)).await;
+
+    let mut week = limit(10_080, None, 0, 0);
+    week.resets_at = None;
+    let limits = vec![
+        limit(300, None, 13, 981_173_106),
+        week,
+        limit(10_080, Some("Made-up Model"), 61, 981_173_106),
+    ];
+    assert_eq!(read, Ok(PlanUsage::Limits { limits }));
+
+    let unknown = json!({ "rate_limits_available": false, "rate_limits": null });
+    let strange = json!({ "rate_limits": { "five_hour": { "utilization": "most" } } });
+    let old = json!({ "type": "control_response", "response": {
+        "subtype": "error", "request_id": "usage", "error": "made up",
+    }});
+    for answer in [replies("usage", unknown), replies("usage", strange), old] {
+        let read = plan(account.clone(), answer.clone()).await;
+        assert!(
+            matches!(read, Err(_) | Ok(PlanUsage::NotAvailable)),
+            "{answer}"
+        );
+    }
+}
+
+/// An API key or another cloud has no plan, and a token that can't read it may still have one.
+#[tokio::test]
+async fn only_a_sign_in_has_a_plan() {
+    let first = |name: &str, value: &str| json!({ "apiProvider": "firstParty", name: value });
+    for (account, expected) in [
+        (
+            first("apiKeySource", "ANTHROPIC_API_KEY"),
+            PlanUsage::NoPlanLimit,
+        ),
+        (
+            first("tokenSource", "ANTHROPIC_AUTH_TOKEN"),
+            PlanUsage::NoPlanLimit,
+        ),
+        (json!({ "apiProvider": "bedrock" }), PlanUsage::NoPlanLimit),
+        (first("tokenSource", "none"), PlanUsage::NotAvailable),
+    ] {
+        let read = plan(account.clone(), Value::Null).await;
+        assert_eq!(read, Ok(expected), "{account}");
+    }
+}
+
+/// The service's own dates have more digits than the program's, and an offset for `Z`.
+#[test]
+fn a_reset_is_read_however_the_service_writes_it() {
+    for (text, seconds) in [
+        ("2001-02-03T04:05:06Z", Some(981_173_106)),
+        ("2001-02-03T04:05:06.123456+00:00", Some(981_173_106)),
+        ("2001-02-03T04:05:06+02:00", None),
+        ("2001-02-03", None),
+        ("made up, and long enough to cut あ", None),
+    ] {
+        assert_eq!(reset_seconds(text), seconds, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_chat_keeps_the_newest_limits_and_how_full_it_is() {
+    let told = |info: Value| json!({ "type": "rate_limit_event", "rate_limit_info": info });
+    let window = |used: f64, resets: u64| json!({ "utilization": used, "resetsAt": resets });
+    let started = event(
+        json!({ "type": "message_start", "message": { "model": "made-up-model", "usage": {
+            "input_tokens": 10, "cache_creation_input_tokens": 200,
+            "cache_read_input_tokens": 3000, "output_tokens": 1,
+        }}}),
+    );
+    let written = |tokens: u64| {
+        event(json!({ "type": "message_delta", "usage": { "output_tokens": tokens } }))
+    };
+    let mut whole = done();
+    // Totals of the whole chat, which must not count as how full it is.
+    whole["usage"] = json!({ "input_tokens": 900_000, "output_tokens": 900_000 });
+    whole["modelUsage"] = json!({
+        "a-helper": { "contextWindow": 1 }, "made-up-model": { "contextWindow": 200_000 },
+    });
+    let mut two_models = done();
+    two_models["modelUsage"] = json!({ "a": { "contextWindow": 1 }, "b": { "contextWindow": 2 } });
+    let script = Script::new();
+    let mut chat = chat(
+        &script,
+        json!([
+            heard("first"),
+            { "print": [
+                limited(),
+                told(json!({ "unifiedWindows": {
+                    "five_hour": window(0.25, 300), "seven_day": window(0.5, 400),
+                }})),
+                started, delta("One"), wrote("One"), written(7),
+                whole,
+            ]},
+            heard("second"),
+            { "print": [
+                // Left over from the message before, so a plan read since may know better.
+                told(json!({ "rateLimitType": "seven_day", "utilization": 0.9, "resetsAt": 600 })),
+                limited(),
+                told(json!({ "rateLimitType": "five_hour", "utilization": 0.75, "resetsAt": 500 })),
+                told(json!("strange")),
+                delta("Two"), wrote("Two"), written(9),
+                two_models,
+            ]},
+        ]),
+    )
+    .await;
+
+    let (first, _) = send(&mut chat, "first").await;
+    assert_eq!(first.as_deref(), Ok("One"));
+    let tokens = |used| ChatTokens {
+        used,
+        window: Some(200_000),
+    };
+    let usage = chat.meter.usage();
+    let expected = [limit(300, None, 25, 300), limit(10_080, None, 50, 400)];
+    assert_eq!(usage.limits, expected);
+    assert_eq!(usage.tokens, Some(tokens(3_217)));
+
+    let (second, _) = send(&mut chat, "second").await;
+    assert_eq!(second.as_deref(), Ok("Two"));
+    let usage = chat.meter.usage();
+    assert_eq!(usage.limits, [limit(300, None, 75, 500)]);
+    // This time nothing said how much was read, so the earlier count stays.
+    assert_eq!(usage.tokens, Some(tokens(3_217)));
+}
+
+/// The totals go by the name that was asked for, and the reply by the one that answered.
+#[test]
+fn the_size_is_the_answering_models() {
+    let sized = |models: &[(&str, u64)]| {
+        let models = models.iter().map(|&(name, size)| {
+            let canonical = name.replace("alias", "made-up");
+            let model = json!({ "contextWindow": size, "canonicalModel": canonical });
+            (name.to_owned(), model)
+        });
+        json!({ "modelUsage": models.collect::<serde_json::Map<_, _>>() })
+    };
+    for (models, size) in [
+        (&[("made-up-4", 200), ("helper", 1)][..], Some(200)),
+        (&[("made-up-4[1m]", 200), ("helper", 1)], Some(200)),
+        (&[("alias-4", 200), ("helper", 1)], Some(200)),
+        // Without a match, only a single model leaves no doubt.
+        (&[("elsewhere", 200)], Some(200)),
+        (&[("made-up-4-5", 200), ("helper", 1)], None),
+        (&[("made-up", 200), ("helper", 1)], None),
+        (&[("made-up-4", 200), ("made-up-4[1m]", 1_000)], None),
+        (&[], None),
+    ] {
+        for named in ["made-up-4", "made-up-4-20010203"] {
+            assert_eq!(window_of(named, &sized(models)), size, "{named} {models:?}");
+        }
+    }
+}
+
+/// Against the size of the wrong model, a nearly full chat could look almost empty.
+#[tokio::test]
+async fn a_size_is_kept_only_for_the_model_it_belongs_to() {
+    let named = |model: Value| {
+        event(json!({ "type": "message_start", "message": {
+            "model": model, "usage": { "input_tokens": 100 },
+        }}))
+    };
+    let written = event(json!({ "type": "message_delta", "usage": { "output_tokens": 1 } }));
+    let sized = json!({ "first-4": { "contextWindow": 1_000_000 } });
+    let unclear = json!({
+        "first-4": { "contextWindow": 1_000_000 },
+        "vendor/second-5": { "contextWindow": 200_000 },
+    });
+    let silent = json!({});
+    let known = Some(1_000_000);
+    for (second, totals, size) in [
+        (json!("second-5"), &unclear, None),
+        (json!("first-4"), &silent, known),
+        (Value::Null, &unclear, known),
+    ] {
+        let mut steps = Vec::new();
+        for (prompt, model, totals) in [
+            ("first", json!("first-4"), &sized),
+            ("second", second.clone(), totals),
+        ] {
+            let mut whole = done();
+            whole["modelUsage"] = totals.clone();
+            steps.push(heard(prompt));
+            steps.push(json!({ "print": [
+                limited(), named(model), wrote("Done"), written, whole,
+            ]}));
+        }
+        let script = Script::new();
+        let mut chat = chat(&script, json!(steps)).await;
+        let mut sizes = Vec::new();
+        for prompt in ["first", "second"] {
+            send(&mut chat, prompt).await.0.expect("reply");
+            sizes.push(chat.meter.usage().tokens.expect("tokens").window);
+        }
+        assert_eq!(sizes, [known, size], "{second}");
     }
 }

@@ -6,11 +6,12 @@ use serde_json::{json, Value};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use super::codex::{check_with, models_with, start_with, Chat};
+use super::codex::{check_with, models_with, plan_usage_with, start_with, Chat};
 use super::process::Launch;
 use super::process_tests::{Script, DEADLINE};
 use super::{AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
+use crate::agent::usage::{ChatTokens, PlanLimit, PlanUsage};
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::Codex);
 const FEATURES: &str = "code_mode_host   stable             true
@@ -937,4 +938,272 @@ async fn says_why_codex_could_not_answer() {
     }
     let unreadable = failure(&json!("not JSON")).await;
     assert_eq!(unreadable.code(), "AGENT_STOPPED");
+}
+
+fn window(used: i64, minutes: Value, resets: Value) -> Value {
+    json!({ "usedPercent": used, "windowDurationMins": minutes, "resetsAt": resets })
+}
+
+fn limit(minutes: Option<u64>, used_percent: u32, resets_at: Option<u64>) -> PlanLimit {
+    PlanLimit {
+        minutes,
+        model: None,
+        used_percent,
+        resets_at,
+    }
+}
+
+async fn plan(account: Value, answer: Value) -> Result<PlanUsage, AgentError> {
+    let mut steps = [
+        answers(1, "initialize", json!({})),
+        answers(2, "account/read", account),
+        answers(3, "account/rateLimits/read", answer),
+    ];
+    // Without this, the answer also holds what the person bought.
+    let params = json!({ "excludeResetCreditDetails": true });
+    let asked = format!("\"method\":\"account/rateLimits/read\",\"params\":{params}");
+    steps[2][0] = json!({ "expect": asked });
+    let codex = Codex::new(steps.concat());
+    let launch = |args| codex.launch(args);
+    timeout(DEADLINE, plan_usage_with(&launch))
+        .await
+        .expect("read in time")
+}
+
+#[tokio::test]
+async fn reads_the_plans_limits_and_nothing_else() {
+    let account = json!({ "account": { "type": "chatgpt", "email": "made-up" } });
+    let answer = |primary: Value, secondary: Value| {
+        json!({ "accountId": "made-up", "rateLimits": {
+            "primary": primary, "secondary": secondary,
+            "planType": "made-up", "credits": { "balance": "1" },
+        }})
+    };
+    let hours = window(12, json!(300), json!(1_000));
+    let unnamed = window(99, Value::Null, Value::Null);
+    for (answered, limits) in [
+        (
+            answer(hours.clone(), unnamed),
+            vec![limit(Some(300), 12, Some(1_000)), limit(None, 99, None)],
+        ),
+        (
+            answer(Value::Null, hours),
+            vec![limit(Some(300), 12, Some(1_000))],
+        ),
+    ] {
+        let read = plan(account.clone(), answered).await;
+        assert_eq!(read, Ok(PlanUsage::Limits { limits }));
+    }
+
+    let negative = window(-1, json!(300), Value::Null);
+    for answered in [
+        answer(Value::Null, Value::Null),
+        answer(json!("strange"), negative),
+        // What an error looks like, as from a version without this request.
+        Value::Null,
+    ] {
+        let read = plan(account.clone(), answered.clone()).await;
+        assert!(
+            matches!(read, Err(_) | Ok(PlanUsage::NotAvailable)),
+            "{answered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_a_sign_in_has_a_plan() {
+    for (account, requires, expected) in [
+        (
+            json!({ "type": "apiKey" }),
+            true,
+            Some(PlanUsage::NoPlanLimit),
+        ),
+        (
+            json!({ "type": "amazonBedrock" }),
+            false,
+            Some(PlanUsage::NoPlanLimit),
+        ),
+        (Value::Null, false, Some(PlanUsage::NoPlanLimit)),
+        (Value::Null, true, None),
+    ] {
+        let account = json!({ "account": account, "requiresOpenaiAuth": requires });
+        let read = plan(account.clone(), Value::Null).await;
+        assert_eq!(read.ok(), expected, "{account}");
+    }
+}
+
+#[tokio::test]
+async fn one_models_limit_is_never_the_whole_plans() {
+    let account = json!({ "account": { "type": "chatgpt" } });
+    let hours = window(12, json!(300), json!(1_000));
+    let bucket = |name: Value| json!({ "limitName": name, "primary": hours });
+    let plans = limit(Some(300), 12, Some(1_000));
+    let models = |name: &str| PlanLimit {
+        model: Some(name.into()),
+        ..plans.clone()
+    };
+    let single = |id: Value| {
+        let mut single = bucket(json!("Made-up Model"));
+        single["limitId"] = id;
+        single
+    };
+    for (answered, limits) in [
+        (
+            json!({ "rateLimits": single(json!("made_up")), "rateLimitsByLimitId": {
+                "a_model": bucket(json!("Made-up Model")),
+                "codex": bucket(Value::Null),
+                "unnamed": bucket(Value::Null),
+                // The window refuses a blank name, and the whole answer with it.
+                " ": bucket(Value::Null),
+            }}),
+            vec![plans.clone(), models("Made-up Model"), models("unnamed")],
+        ),
+        // Older versions have no map.
+        (
+            json!({ "rateLimits": single(json!("made_up")) }),
+            vec![models("Made-up Model")],
+        ),
+        (
+            json!({ "rateLimits": single(json!("codex")), "rateLimitsByLimitId": null }),
+            vec![plans.clone()],
+        ),
+        (
+            json!({ "rateLimits": single(Value::Null), "rateLimitsByLimitId": {} }),
+            vec![plans.clone()],
+        ),
+    ] {
+        let read = plan(account.clone(), answered.clone()).await;
+        assert_eq!(read, Ok(PlanUsage::Limits { limits }), "{answered}");
+    }
+}
+
+/// Reading the plan starts Codex too, so it is held to a chat's limits.
+#[tokio::test]
+async fn a_plan_is_read_with_everything_turned_off() {
+    let account = json!({ "account": { "type": "apiKey" } });
+    let steps = [
+        answers(1, "initialize", json!({})),
+        answers(2, "account/read", account),
+    ];
+    let theirs = json!([{ "name": "made-up" }]).to_string();
+    let codex = Codex::new(steps.concat()).on("mcp", prints(&theirs));
+
+    let read = plan_usage_with(&|args| codex.launch(args)).await;
+
+    assert_eq!(read, Ok(PlanUsage::NoPlanLimit));
+    let expected = [
+        "app-server",
+        "-c",
+        "mcp_servers={\"made-up\"={enabled=false}}",
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "agents.enabled=false",
+        "-c",
+        "notify=[]",
+        "-c",
+        "skills.include_instructions=false",
+        "--disable=shell_tool",
+        "--disable=made_up_feature",
+    ];
+    assert_eq!(codex.server_args().expect("started"), expected);
+}
+
+fn told(limits: Value) -> Value {
+    json!({ "method": "account/rateLimits/updated", "params": { "rateLimits": limits } })
+}
+
+#[tokio::test]
+async fn a_chat_keeps_the_newest_limits_and_how_full_it_is() {
+    let filled = |thread: &str, last: u64, window: Value| {
+        let usage = json!({
+            "last": { "totalTokens": last }, "total": { "totalTokens": 900_000 },
+            "modelContextWindow": window,
+        });
+        let params = json!({ "threadId": thread, "turnId": "one", "tokenUsage": usage });
+        json!({ "method": "thread/tokenUsage/updated", "params": params })
+    };
+    let hours = |used| window(used, json!(300), json!(1_000));
+    let week = window(40, json!(10_080), json!(2_000));
+    let own = |name: Value, used| json!({ "limitId": "made-up", "limitName": name, "primary": hours(used) });
+    let (_codex, mut chat) = answering(json!([
+        told(json!({ "limitId": "codex", "primary": hours(10), "secondary": week })),
+        filled("t1", 5_000, json!(200_000)),
+        filled("another", 1, Value::Null),
+        // A later update names only what changed, and may leave out what was said before.
+        told(json!({ "limitId": null, "primary": window(11, Value::Null, Value::Null) })),
+        told(own(json!("Made-up Model"), 90)),
+        told(own(Value::Null, 91)),
+        // Nothing said whose limit this is, and it isn't the plan's.
+        told(json!({ "limitId": "unnamed", "primary": hours(99) })),
+        told(json!("strange")),
+        whole("a", "Done"),
+        completed("one"),
+    ]))
+    .await;
+
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok("Done"));
+
+    let models = PlanLimit {
+        model: Some("Made-up Model".into()),
+        ..limit(Some(300), 91, Some(1_000))
+    };
+    let expected = [
+        limit(Some(300), 11, Some(1_000)),
+        limit(Some(10_080), 40, Some(2_000)),
+        models,
+    ];
+    let usage = chat.meter.usage();
+    assert_eq!(usage.limits, expected);
+    let tokens = ChatTokens {
+        used: 5_000,
+        window: Some(200_000),
+    };
+    assert_eq!(usage.tokens, Some(tokens));
+}
+
+/// Codex tells them apart by place, so neither may take the place of the other.
+#[tokio::test]
+async fn two_limits_without_a_length_stay_two() {
+    let unnamed = |used| window(used, Value::Null, Value::Null);
+    let (_codex, mut chat) = answering(json!([
+        told(json!({ "primary": unnamed(10), "secondary": unnamed(20) })),
+        told(json!({ "secondary": unnamed(21) })),
+        whole("a", "Done"),
+        completed("one"),
+    ]))
+    .await;
+
+    send(&mut chat, |_| {}).await.expect("reply");
+
+    let expected = [limit(None, 10, None), limit(None, 21, None)];
+    assert_eq!(chat.meter.usage().limits, expected);
+}
+
+/// The person's plan may have been read since, and an old number must not replace that.
+#[tokio::test]
+async fn a_reply_brings_only_the_limits_named_while_it_was_written() {
+    let hours = |used| json!({ "primary": window(used, json!(300), json!(1_000)) });
+    let mut steps = begins(6, "one");
+    steps.push(json!({ "print": [
+        told(hours(85)), whole("a", "One"), completed("one"),
+        // Sent after the first reply, but read only with the second message.
+        told(hours(86)),
+    ]}));
+    let mut second = begins(7, "two");
+    let reply = json!({ "type": "agentMessage", "id": "b", "text": "Two" });
+    let week = json!({ "secondary": window(3, json!(10_080), Value::Null) });
+    second.push(json!({ "print": [
+        told(week), item("item/completed", "two", reply), completed("two"),
+    ]}));
+    steps.extend(second);
+    let (_codex, mut chat) = chatting(steps).await;
+
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok("One"));
+    assert_eq!(
+        chat.meter.usage().limits,
+        [limit(Some(300), 85, Some(1_000))]
+    );
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok("Two"));
+    assert_eq!(chat.meter.usage().limits, [limit(Some(10_080), 3, None)]);
 }

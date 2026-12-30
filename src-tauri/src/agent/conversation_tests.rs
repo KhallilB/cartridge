@@ -21,27 +21,26 @@ use crate::runtime::events::{StudioEvent, StudioEventKind};
 /// Plays one scripted reply (a list of SSE events) per request and keeps every request body.
 #[derive(Clone, Default)]
 pub(super) struct Script {
-    replies: Arc<Mutex<Vec<String>>>,
+    replies: Arc<Mutex<Vec<Vec<Value>>>>,
     bodies: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Script {
     pub(super) async fn serve(replies: Vec<Vec<Value>>) -> (Self, String) {
         let script = Self {
-            replies: Arc::new(Mutex::new(
-                replies
-                    .iter()
-                    .rev()
-                    .map(|events| events.iter().map(|e| format!("data: {e}\n\n")).collect())
-                    .collect(),
-            )),
+            replies: Arc::new(Mutex::new(replies.into_iter().rev().collect())),
             ..Self::default()
         };
         let app = Router::new()
             .fallback(
                 |State(s): State<Script>, Json(body): Json<Value>| async move {
+                    // Servers of OpenAI's kind, such as Ollama, count tokens only when asked.
+                    let asked = body["stream_options"]["include_usage"] == true;
                     s.bodies.lock().expect("bodies").push(body);
-                    let sse = s.replies.lock().expect("replies").pop().unwrap_or_default();
+                    let reply = s.replies.lock().expect("replies").pop();
+                    let reply = reply.unwrap_or_default().into_iter();
+                    let sent = reply.filter(|e| asked || e["choices"] != json!([]));
+                    let sse: String = sent.map(|e| format!("data: {e}\n\n")).collect();
                     Response::builder()
                         .header("content-type", "text/event-stream")
                         .body(Body::from(sse))
@@ -482,9 +481,20 @@ async fn a_request_rejected_for_its_size_drops_the_oldest_turns_and_retries() {
         send(&host, "proj-1", "two").await;
         send(&host, "proj-1", "three").await;
         send(&host, "proj-1", "four").await;
-        assert_eq!(prompts(&script.body(2)), ["one", "two", "three"]);
-        assert_eq!(prompts(&script.body(3)), ["two", "three"], "HTTP {status}");
-        assert_eq!(prompts(&script.body(4)), ["two", "three", "four"]);
+        let mut asked: Vec<_> = {
+            let bodies = script.bodies.lock().expect("bodies");
+            bodies.iter().map(prompts).collect()
+        };
+        // Each refusal may be tried again without the token count first.
+        asked.dedup();
+        let expected = [
+            &["one"][..],
+            &["one", "two"],
+            &["one", "two", "three"],
+            &["two", "three"],
+            &["two", "three", "four"],
+        ];
+        assert_eq!(asked, expected, "HTTP {status}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

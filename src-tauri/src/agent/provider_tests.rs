@@ -117,7 +117,7 @@ async fn anthropic_openai_gemini_stream_text_tool_calls_and_redact_errors() {
     assert!(!err.to_string().contains("sk-ant-bad"));
 
     let mut deltas = Vec::new();
-    let (text, calls) = stream_turn(
+    let (text, calls, _) = stream_turn(
         &client,
         &ant_cfg,
         Some(&ant_key),
@@ -140,7 +140,7 @@ async fn anthropic_openai_gemini_stream_text_tool_calls_and_redact_errors() {
         model: "local".into(),
         base_url: Some(base.clone()),
     };
-    let (oai_text, _) = stream_turn(
+    let (oai_text, ..) = stream_turn(
         &client,
         &oai_cfg,
         None,
@@ -159,7 +159,7 @@ async fn anthropic_openai_gemini_stream_text_tool_calls_and_redact_errors() {
         model: "gemini-2.5-pro".into(),
         base_url: Some(base),
     };
-    let (gem_text, gem_calls) = stream_turn(
+    let (gem_text, gem_calls, _) = stream_turn(
         &client,
         &gem_cfg,
         Some(&SecretString::new("good-gem-key")),
@@ -262,7 +262,7 @@ async fn preserves_gemini_thought_signature_rejects_inline_sse_errors_and_malfor
         model: "gemini-2.5-pro".into(),
         base_url: Some(base.clone()),
     };
-    let (_, calls) = stream_turn(
+    let (_, calls, _) = stream_turn(
         &client,
         &gem_cfg,
         Some(&SecretString::new("gem-key")),
@@ -292,7 +292,7 @@ async fn preserves_gemini_thought_signature_rejects_inline_sse_errors_and_malfor
             is_error: false,
         },
     ];
-    let (reply, _) = stream_turn(
+    let (reply, ..) = stream_turn(
         &client,
         &gem_cfg,
         Some(&SecretString::new("gem-key")),
@@ -374,7 +374,7 @@ async fn turn(
     let client = http_client()?;
     stream_turn(&client, cfg, Some(&key), &user, tools, cancel, |_| {})
         .await
-        .map(|(text, _)| text)
+        .map(|(text, ..)| text)
 }
 
 #[tokio::test]
@@ -527,4 +527,77 @@ async fn stop_works_while_an_error_reply_stalls() {
         .await
         .expect("stop must end the turn");
     assert!(matches!(res, Err(AgentError::Cancelled)), "{res:?}");
+}
+
+/// Some servers of OpenAI's kind refuse a field they don't know.
+#[tokio::test]
+async fn a_server_that_refuses_to_count_tokens_is_asked_again_without() {
+    // An answer can repeat the whole request before it says what is wrong.
+    let late = format!("{} unknown field stream_options", "made up ".repeat(100));
+    let named = "stream_options: extra inputs are not permitted";
+    let long = "prompt is too long";
+    let (own, local) = (ProviderKind::OpenAi, ProviderKind::OpenAiCompatible);
+    for (provider, status, says, always, requests, expected) in [
+        (own, 400, named, false, 2, "Hi"),
+        (own, 422, late.as_str(), false, 2, "Hi"),
+        (own, 400, long, false, 1, "PROVIDER_ERROR"),
+        // Other servers may refuse the field without a word about it.
+        (local, 400, "bad request", false, 2, "Hi"),
+        (local, 422, "", false, 2, "Hi"),
+        (local, 400, long, true, 2, "PROVIDER_ERROR"),
+        (local, 500, named, false, 1, "PROVIDER_ERROR"),
+    ] {
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let (seen, answer) = (Arc::clone(&sent), says.to_owned());
+        let base = spawn_mock(
+            Router::new().fallback(move |Json(body): Json<Value>| async move {
+                let refuses = always || !body["stream_options"].is_null();
+                seen.lock().expect("lock").push(body);
+                if refuses {
+                    let status = StatusCode::from_u16(status).expect("status");
+                    return (status, answer).into_response();
+                }
+                let reply = json!({"choices": [{"delta": {"content": "Hi"}}]});
+                format!("data: {reply}\n\n").into_response()
+            }),
+        )
+        .await;
+        let cfg = cfg(provider, &base);
+
+        let reply = turn(&cfg, &[], &CancellationToken::new()).await;
+
+        let reply = reply.unwrap_or_else(|error| error.code().to_owned());
+        assert_eq!(reply, expected, "{provider:?} HTTP {status} {says}");
+        let sent = sent.lock().expect("lock");
+        assert_eq!(sent.len(), requests, "{provider:?} HTTP {status} {says}");
+        if let [first, second] = &sent[..] {
+            let mut same = first.clone();
+            same.as_object_mut()
+                .expect("object")
+                .remove("stream_options");
+            assert_eq!(second, &same);
+        }
+    }
+}
+
+#[tokio::test]
+async fn stop_works_during_the_try_without_the_token_count() {
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let base = spawn_mock(
+        Router::new().fallback(move |Json(body): Json<Value>| async move {
+            if !body["stream_options"].is_null() {
+                return StatusCode::BAD_REQUEST;
+            }
+            stop.cancel();
+            std::future::pending().await
+        }),
+    )
+    .await;
+    let cfg = cfg(ProviderKind::OpenAiCompatible, &base);
+    let limit = std::time::Duration::from_secs(5);
+
+    let reply = tokio::time::timeout(limit, turn(&cfg, &[], &cancel)).await;
+
+    assert_eq!(reply.expect("in time"), Err(AgentError::Cancelled));
 }

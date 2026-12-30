@@ -138,6 +138,24 @@ The host sends the same `agent.prompt`, `agent.message`, `agent.tool_call`, `age
 
 After Stop, the agent may remember the stopped message, unlike an API chat, which forgets it. The conversation carries on. **(call)**
 
+### How much is used
+The owner approved this on 2026-12-29: live numbers only, with nothing saved and no history.
+
+| | Claude Code | Codex |
+|---|---|---|
+| The plan's limits, when asked | `get_usage`, always with `skip_behaviors`. Without it, Claude Code reads the person's chats of the last seven days | `account/rateLimits/read` |
+| The limits, during a chat | `rate_limit_event` | `account/rateLimits/updated` |
+| How full the chat is | The token counts in the reply's stream, and the model's size from the `result` message | `thread/tokenUsage/updated` |
+
+- Asking starts the program for a moment, the same way as the check, and sends nothing to a model.
+- For each limit Cartridge keeps how long it runs, its model if it has one, how much is used and when it starts over. It takes nothing else from the answer, such as the account, plan name or credits.
+- A chat billed to an API key or another service has no plan limit. If the program is old, slow, signed out or answers in another way, the numbers are not available and the chat goes on.
+- The numbers travel in the answer to the message, never in an event, because a project's events can be kept on disk. They are never logged.
+- Codex can also have limits that belong to one model. Those carry the model's name, or Codex's own name for the limit if it gives none, and are never shown as the whole plan's. During a chat, one that comes without a name is left out until its name is known.
+- A reply brings only the limits that arrived during that message, so an old number can't replace a newer read. How full the chat is stays known between messages.
+- With an API key or local model, the reply says how many tokens the chat holds if the provider counts them. OpenAI's own service and servers of its kind, such as Ollama, count only when asked, so Cartridge asks. If OpenAI's own service refuses the request because of that, Cartridge sends it once more without asking. Other servers may not say why they refuse, so there Cartridge tries once more after any HTTP 400 or 422.
+- **Not tested:** Claude Code's real answers, because it was signed out on the Mac used. They were read from its own description of them.
+
 ### agy comes last
 It ships only if all of these hold; otherwise it stays usable from its own window:
 1. It reaches Cartridge in print mode with a key that changes per chat, without leaving that key in the user's settings.

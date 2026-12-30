@@ -27,6 +27,7 @@ const OP_RETURN: u8 = 0x03;
 const OP_CALL: u8 = 0x04;
 const OP_GOTO: u8 = 0x05;
 const OP_GOTO_IF: u8 = 0x06;
+const OP_CALL_IF: u8 = 0x07;
 const OP_CALLSTD: u8 = 0x09;
 const OP_LOADPOINTER: u8 = 0x0F;
 const OP_COMPARE: u8 = 0x21;
@@ -1299,32 +1300,22 @@ fn validate_raw_op_args(
     args: &[u8],
     op_path: &str,
 ) -> Result<(), Box<AuthoringDiagnostic>> {
-    let expected = if op_byte == OP_TRAINERBATTLE {
-        let Some(&kind) = args.first() else {
-            return Err(Box::new(diag(
-                "INVALID_RAW_OP_ARGS",
-                Some(format!("{op_path}/args")),
-                "trainerbattle RawOp requires at least the kind byte".to_string(),
-                BTreeMap::from([
-                    ("opcode".to_string(), format!("0x{op_byte:02X}")),
-                    ("actual_len".to_string(), "0".to_string()),
-                ]),
-                "Provide a valid Gen 3 trainerbattle kind byte and its full operand payload.",
-            )));
-        };
-        let Some(len) = trainerbattle_arg_len(kind) else {
-            return Err(Box::new(diag(
-                "UNSUPPORTED_TRAINERBATTLE_KIND",
-                Some(format!("{op_path}/args")),
-                format!("unsupported trainerbattle kind 0x{kind:02X}"),
-                BTreeMap::from([("kind".to_string(), format!("0x{kind:02X}"))]),
-                "Use a verified Gen 3 trainerbattle kind (0..=9).",
-            )));
-        };
-        len
-    } else if let Some(spec) = lookup_opcode_spec(op_byte) {
-        spec.fixed_arg_len()
-    } else {
+    let pointer_bearing = op_byte == OP_TRAINERBATTLE
+        || op_byte == OP_CALL_IF
+        || lookup_opcode_spec(op_byte)
+            .is_some_and(|spec| spec.args.contains(&OpcodeArgKind::U32Ptr));
+    if pointer_bearing {
+        return Err(Box::new(diag(
+            "UNRELOCATABLE_RAW_POINTER",
+            Some(format!("{op_path}/opcode")),
+            format!(
+                "RawOp 0x{op_byte:02X} carries an absolute ROM pointer that cannot be safely relocated"
+            ),
+            BTreeMap::from([("opcode".to_string(), format!("0x{op_byte:02X}"))]),
+            "Use the structured ScriptOp variant (Jump, Call, BranchIf, Message, MoveActor, or StartTrainerBattle) instead of a pointer-bearing RawOp.",
+        )));
+    }
+    let Some(spec) = lookup_opcode_spec(op_byte) else {
         return Err(Box::new(diag(
             "UNKNOWN_SCRIPT_OPCODE",
             Some(format!("{op_path}/opcode")),
@@ -1333,6 +1324,7 @@ fn validate_raw_op_args(
             "Use a verified opcode from GEN3_OPCODE_SPECS or add its operand-width spec.",
         )));
     };
+    let expected = spec.fixed_arg_len();
     if args.len() != expected {
         return Err(Box::new(diag(
             "INVALID_RAW_OP_ARGS",
@@ -1557,21 +1549,39 @@ pub fn compile_script(
                         "Use an actor local ID such as 'actors:1' or '1'.",
                     )),
                 },
-                ScriptOp::Warp { map_ref, x, y, .. } => match parse_map_ref(map_ref) {
-                    Some((bank, map, warp_id)) => {
-                        let [x_lo, x_hi] = x.to_le_bytes();
-                        let [y_lo, y_hi] = y.to_le_bytes();
-                        lowered.push(LoweredOp::Bytes(vec![
-                            OP_WARP, bank, map, warp_id, x_lo, x_hi, y_lo, y_hi,
-                        ]));
+                ScriptOp::Warp {
+                    map_ref,
+                    x,
+                    y,
+                    direction,
+                } => {
+                    if direction.is_some() {
+                        diagnostics.push(diag(
+                            "UNSUPPORTED_WARP_DIRECTION",
+                            Some(format!("{op_path}/direction")),
+                            "Gen 3 warp (0x39) does not encode a destination facing direction"
+                                .to_string(),
+                            BTreeMap::new(),
+                            "Omit warp direction or set it to null for Gen 3 warp opcodes.",
+                        ));
+                        continue;
                     }
-                    None => diagnostics.push(invalid_operand_diag(
-                        format!("{op_path}/map_ref"),
-                        "map_ref",
-                        map_ref,
-                        "Use 'maps:<bank>:<map>' (e.g. 'maps:0:2').",
-                    )),
-                },
+                    match parse_map_ref(map_ref) {
+                        Some((bank, map, warp_id)) => {
+                            let [x_lo, x_hi] = x.to_le_bytes();
+                            let [y_lo, y_hi] = y.to_le_bytes();
+                            lowered.push(LoweredOp::Bytes(vec![
+                                OP_WARP, bank, map, warp_id, x_lo, x_hi, y_lo, y_hi,
+                            ]));
+                        }
+                        None => diagnostics.push(invalid_operand_diag(
+                            format!("{op_path}/map_ref"),
+                            "map_ref",
+                            map_ref,
+                            "Use 'maps:<bank>:<map>' (e.g. 'maps:0:2').",
+                        )),
+                    }
+                }
                 ScriptOp::StartTrainerBattle { trainer_ref } => match parse_u16_ref(trainer_ref) {
                     Some(trainer_id) => {
                         let empty_string_idx =
@@ -2327,6 +2337,56 @@ mod tests {
         let unk_raw_errs = compile_script(&unknown_raw_program, &mut session, &cfg)
             .expect_err("reject RawOp with unknown opcode width");
         assert_eq!(unk_raw_errs[0].code, "UNKNOWN_SCRIPT_OPCODE");
+        assert!(session.allocations().is_empty());
+
+        // Pointer-bearing RawOp (goto_if 0x06) must be rejected instead of emitting raw absolute ptr
+        let ptr_raw_program = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::RawOp {
+                        opcode: 0x06,
+                        args: vec![1, 0, 0, 0, 0],
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let ptr_raw_errs = compile_script(&ptr_raw_program, &mut session, &cfg)
+            .expect_err("reject pointer-bearing RawOp");
+        assert_eq!(ptr_raw_errs[0].code, "UNRELOCATABLE_RAW_POINTER");
+        assert!(ptr_raw_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
+
+        // Warp with explicit direction must fail closed instead of silently discarding direction
+        let dir_warp_program = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::Warp {
+                        map_ref: "maps:0:2".to_string(),
+                        x: 5,
+                        y: 9,
+                        direction: Some(Direction::Down),
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let warp_errs = compile_script(&dir_warp_program, &mut session, &cfg)
+            .expect_err("reject Warp with explicit direction");
+        assert_eq!(warp_errs[0].code, "UNSUPPORTED_WARP_DIRECTION");
+        assert_eq!(
+            warp_errs[0].field_path.as_deref(),
+            Some("/blocks/0/ops/0/direction")
+        );
+        assert!(warp_errs[0].suggested_fix.is_some());
         assert!(session.allocations().is_empty());
     }
 

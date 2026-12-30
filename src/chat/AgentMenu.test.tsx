@@ -544,6 +544,7 @@ describe("AgentMenu", () => {
 
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await open();
+      expect(effort("Low").getAttribute("aria-checked")).toBe("true");
       fireEvent.click(await item("Made-up Small"));
       await waitFor(() => expect(onStatus).toHaveBeenCalledTimes(1));
     });
@@ -570,6 +571,69 @@ describe("AgentMenu", () => {
       fireEvent.click(effort("Low"));
       await waitFor(() => expect(agents.choose).toHaveBeenCalledTimes(2));
       expect(agents.choose).toHaveBeenLastCalledWith("codex", "made-small", "low");
+    });
+
+    it("ends on the model picked last, also when it is the one still saved", async () => {
+      const { agents } = show({ status: saved({ cli: "codex", effort: "low" }) });
+      await open();
+      const large = await item("Made-up Large");
+      fireEvent.click(await item("Made-up Small"));
+      fireEvent.click(large);
+      await waitFor(() => expect(agents.choose).toHaveBeenCalledTimes(2));
+      expect(agents.choose).toHaveBeenLastCalledWith("codex", "made-large", "low");
+    });
+
+    it("ends on the effort picked last, also when it is the one still saved", async () => {
+      const { agents } = show({ status: saved({ cli: "codex", effort: "low" }) });
+      await open();
+      await item("Made-up Large");
+      fireEvent.click(effort("High"));
+      fireEvent.click(effort("Low"));
+      await waitFor(() => expect(agents.choose).toHaveBeenCalledTimes(2));
+      expect(agents.choose).toHaveBeenLastCalledWith("codex", null, "low");
+      expect(effort("Low").getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("keeps the last effort when an earlier one ends while it waits", async () => {
+      const { agents } = show({ status: saved({ cli: "codex", effort: "low" }) });
+      await open();
+      await item("Made-up Large");
+      let end = () => {};
+      agents.choose.mockImplementation(
+        (cli, model, effort) =>
+          new Promise((resolve) => {
+            end = () => resolve(saved({ cli, model, effort }));
+          }),
+      );
+      fireEvent.click(effort("High"));
+      fireEvent.click(effort("Low"));
+      await waitFor(() => expect(agents.choose).toHaveBeenCalledTimes(1));
+      await act(async () => end());
+      fireEvent.click(effort("High"));
+      await act(async () => end());
+      await act(async () => end());
+      expect(agents.choose.mock.calls.map(([, , last]) => last)).toEqual(["high", "low", "high"]);
+    });
+
+    it("doesn't give another agent the effort picked for this one", async () => {
+      const { agents } = show({ status: saved({ cli: "codex" }) });
+      await open();
+      browse("Claude Code");
+      fireEvent.click(await item("Made-up Small"));
+      fireEvent.click(effort("Low"));
+      await act(async () => {});
+      expect(agents.choose.mock.calls).toEqual([["claude_code", "made-small", null]]);
+    });
+
+    it("saves a model once, and not the one in use", async () => {
+      const { agents } = show({ status: saved({ cli: "codex" }) });
+      await open();
+      fireEvent.click(await item("Made-up Large"));
+      const small = await item("Made-up Small");
+      fireEvent.click(small);
+      fireEvent.click(small);
+      await act(async () => {});
+      expect(agents.choose.mock.calls).toEqual([["codex", "made-small", null]]);
     });
 
     it("saves on top of the last save, before the app has drawn it", async () => {

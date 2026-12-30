@@ -59,10 +59,12 @@ export function AgentOnboarding({
   const [busy, setBusy] = useState<"idle" | "saving" | "testing" | "searching">("idle");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
   const [localModels, setLocalModels] = useState<readonly LocalModel[] | null>(null);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
   const providerRef = useRef(provider);
   const searchSeqRef = useRef(0);
+  const editsRef = useRef(0);
   providerRef.current = provider;
 
   useEffect(() => {
@@ -80,9 +82,15 @@ export function AgentOnboarding({
     if (apiKeyRef.current) apiKeyRef.current.value = "";
   };
 
+  const noteEdit = () => {
+    editsRef.current += 1;
+    setSaved(false);
+  };
+
   const readForm = (): AgentConfigureInput | null => {
     setError(null);
     setNotice(null);
+    setSaved(false);
 
     const trimmedModel = model.trim();
     if (!trimmedModel) {
@@ -110,7 +118,10 @@ export function AgentOnboarding({
       const input = readForm();
       if (!input) return;
       clearSecretInput();
+      const edits = editsRef.current;
       onConfigured(await agent.configure(input));
+      // An edit made meanwhile isn't saved.
+      setSaved(editsRef.current === edits);
     } catch (err) {
       setError(parseErrorPayload(err).message);
     } finally {
@@ -159,6 +170,7 @@ export function AgentOnboarding({
   const applyLocalModel = (found: LocalModel) => {
     // A key typed for another endpoint must not go to this one.
     if (found.baseUrl !== baseUrl.trim()) clearSecretInput();
+    noteEdit();
     setModel(found.model);
     setBaseUrl(found.baseUrl);
     setNotice(null);
@@ -182,7 +194,11 @@ export function AgentOnboarding({
           {notice}
         </SlimAlert>
       )}
-      <form className="crt-agent-onboarding-form" onSubmit={(e) => void handleSubmit(e)}>
+      <form
+        className="crt-agent-onboarding-form"
+        onSubmit={(e) => void handleSubmit(e)}
+        onChange={noteEdit}
+      >
         <Select
           label="Provider"
           value={provider}
@@ -190,6 +206,7 @@ export function AgentOnboarding({
           onValueChange={(next) => {
             if (!isProviderKind(next) || next === provider) return;
             setProvider(next);
+            noteEdit();
             searchSeqRef.current += 1;
             setLocalModels(null);
             setBusy((prev) => (prev === "searching" ? "idle" : prev));
@@ -281,6 +298,7 @@ export function AgentOnboarding({
           >
             Test connection
           </Button>
+          <output>{saved && "Saved"}</output>
         </div>
       </form>
     </section>

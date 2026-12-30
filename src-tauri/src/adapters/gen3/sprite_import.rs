@@ -304,6 +304,11 @@ fn import_object_sprite(
         ));
     }
 
+    // Verify frame table unconditionally so direct-repoint imports also fail closed on
+    // unverified frame tables (matching post-commit provenance verification).
+    let frame_table_len = verified_frame_table_len(rom, picture_sets, &layout)
+        .map_err(|reason| frame_table_diag(set_id, id, reason))?;
+
     // Avoid patching pointer sites inside reserved free space (already-detached entries/frames).
     let need_new_entry =
         sharing.entry_shared || offset_in_free_space(free_space, layout.entry_offset);
@@ -313,8 +318,6 @@ fn import_object_sprite(
 
     let mut patches = Vec::new();
     let tiles_offset = if need_new_entry {
-        let frame_table_len = verified_frame_table_len(rom, picture_sets, &layout)
-            .map_err(|reason| frame_table_diag(set_id, id, reason))?;
         let new_tiles_offset = session
             .allocate_default(encoded.tiles_4bpp.len())
             .map_err(|err| free_space_diag(set_id, id, &err))?;
@@ -343,8 +346,6 @@ fn import_object_sprite(
         });
         new_tiles_offset
     } else if need_new_frames {
-        let frame_table_len = verified_frame_table_len(rom, picture_sets, &layout)
-            .map_err(|reason| frame_table_diag(set_id, id, reason))?;
         let new_tiles_offset = session
             .allocate_default(encoded.tiles_4bpp.len())
             .map_err(|err| free_space_diag(set_id, id, &err))?;
@@ -2811,5 +2812,53 @@ mod tests {
             adapter.picture(&patched, "overworld_b", 0).expect("set b"),
             before_b
         );
+    }
+
+    #[test]
+    fn import_unshared_object_sprite_fails_closed_when_frame_table_exceeds_safe_bound() {
+        let (mut base_rom, mut adapter, _) = sprite_fixture(true);
+        // Point unique slot 2 to a >64-frame table: direct-repoint path must also fail closed.
+        let huge_frames_at = 0x3000usize;
+        for k in 0..65usize {
+            let at = huge_frames_at + k * 8;
+            point_to(&mut base_rom, at, OW_TILES_UNIQUE_AT);
+            put16(&mut base_rom, at + 4, 256);
+        }
+        point_to(&mut base_rom, OW_ENTRY_UNIQUE_AT + 28, huge_frames_at);
+
+        let base_sha = GbaPlatformAdapter::new()
+            .probe_header(&base_rom)
+            .expect("probe")
+            .sha256;
+        let mut profile = adapter.profile().clone();
+        profile.base_sha256 = base_sha.clone();
+        adapter = Gen3Adapter::from_profile(profile).expect("rebuild adapter");
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        let existing_pal = adapter
+            .picture_palette(&base_rom, "map_people", 2)
+            .expect("palette");
+        let spec = AssetSpec {
+            input: AssetInput::Rgba {
+                width: 16,
+                height: 32,
+                bytes: vec![0u8; 16 * 32 * 4],
+            },
+            palette_mode: PaletteMode::PreservePalette {
+                palette_bgr555: existing_pal,
+            },
+            vram_safe_lz77: true,
+        };
+        let err = adapter
+            .import_sprite(&base_rom, "map_people", 2, &spec, Some(prov))
+            .expect_err("reject unshared >64-frame sprite");
+        let SpriteImportError::Diagnostics(diags) = err else {
+            panic!("expected Diagnostics, got {err:?}");
+        };
+        assert_eq!(diags[0].code, "SPRITE_FRAME_TABLE_UNVERIFIED");
+        assert!(diags[0].suggested_fix.is_some());
     }
 }

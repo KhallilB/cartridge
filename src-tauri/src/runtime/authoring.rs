@@ -5,10 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::persistence::store::Proposal;
+use crate::runtime::authoring_merge::{was_there, Clash, Writes};
 use crate::runtime::byte_suggestions::{one_line, MAX_WORDS};
-use crate::runtime::entities::{
-    read_matched_revision, reject_overlapping_patches, validate_rev, AdapterCatalog, CatalogMatch,
-};
+use crate::runtime::entities::{read_matched_revision, validate_rev, AdapterCatalog, CatalogMatch};
 use crate::runtime::registry::{
     add, parse, require_non_empty, to_json, CommandRegistry, RiskLevel, RuntimeError,
 };
@@ -854,9 +853,13 @@ fn collect_entity_ref_targets(schema: &EntitySchema) -> Vec<EntityRefTarget> {
     targets
 }
 
+fn is_ref(given: &Value) -> bool {
+    given.get("$ref").is_some()
+}
+
 struct ReconcileState {
     working_rom: Vec<u8>,
-    all_patches: Vec<BytePatch>,
+    writes: Writes,
     resolved_refs: BTreeMap<String, String>,
     planned_operations: Vec<PlannedOperation>,
     diagnostics: Vec<AuthoringDiagnostic>,
@@ -867,7 +870,7 @@ impl ReconcileState {
     fn new(rom: Vec<u8>) -> Self {
         Self {
             working_rom: rom,
-            all_patches: Vec::new(),
+            writes: Writes::default(),
             resolved_refs: BTreeMap::new(),
             planned_operations: Vec::new(),
             diagnostics: Vec::new(),
@@ -880,6 +883,8 @@ impl ReconcileState {
         res: &AuthoringResource,
         resolved_op: &str,
         staged: StagedAuthoring,
+        adapter: &dyn GameAdapter,
+        mutation: Option<&AuthoringMutation>,
     ) {
         let resource_ref = res.resource_ref().to_string();
         let mut has_error = false;
@@ -910,30 +915,60 @@ impl ReconcileState {
             return;
         }
 
-        if patches_overlap(&self.all_patches, &staged.patches) {
-            self.diagnostics.push(diag_error(
-                "PATCH_OVERLAP",
-                Some(resource_ref.clone()),
-                None,
-                format!(
-                    "Resource '{resource_ref}' writes bytes that overlap an earlier resource in this bundle."
-                ),
-                BTreeMap::new(),
-                "Remove duplicate or conflicting writes so each resource targets disjoint ROM bytes.",
-            ));
-            self.failed_refs.insert(resource_ref);
-            return;
+        let before: Vec<BytePatch> = staged
+            .patches
+            .iter()
+            .filter_map(|patch| {
+                let end = patch.offset.checked_add(patch.bytes.len())?;
+                Some(BytePatch {
+                    offset: patch.offset,
+                    bytes: self.working_rom.get(patch.offset..end)?.to_vec(),
+                })
+            })
+            .collect();
+        // A change to what is already there writes nothing.
+        if !staged.patches.is_empty() {
+            if let Err(err) = apply_patches(&mut self.working_rom, &staged.patches) {
+                self.diagnostics.push(diag_error(
+                    "PATCH_APPLY_FAILED",
+                    Some(resource_ref.clone()),
+                    None,
+                    err.to_string(),
+                    BTreeMap::new(),
+                    "Check patch bounds and retry.",
+                ));
+                self.failed_refs.insert(resource_ref);
+                return;
+            }
         }
-
-        if let Err(err) = apply_patches(&mut self.working_rom, &staged.patches) {
-            self.diagnostics.push(diag_error(
-                "PATCH_APPLY_FAILED",
-                Some(resource_ref.clone()),
-                None,
-                err.to_string(),
-                BTreeMap::new(),
-                "Check patch bounds and retry.",
-            ));
+        let checked = self
+            .writes
+            .check(adapter, &self.working_rom, &staged.patches, mutation);
+        if let Err(clash) = checked {
+            for patch in before.iter().rev() {
+                // These bytes were just read from the same places.
+                let _ = apply_patches(&mut self.working_rom, std::slice::from_ref(patch));
+            }
+            self.diagnostics.push(match clash {
+                Clash::SameBytes => diag_error(
+                    "PATCH_OVERLAP",
+                    Some(resource_ref.clone()),
+                    None,
+                    format!(
+                        "Resource '{resource_ref}' writes bytes that overlap an earlier resource in this bundle."
+                    ),
+                    BTreeMap::new(),
+                    "Remove duplicate or conflicting writes so each resource targets disjoint ROM bytes.",
+                ),
+                Clash::Undoes(earlier) => diag_error(
+                    "CONFLICTING_CHANGE",
+                    Some(resource_ref.clone()),
+                    None,
+                    format!("Resource '{resource_ref}' would undo what '{earlier}' changes."),
+                    BTreeMap::from([("conflicts_with".into(), earlier)]),
+                    "Set each value of a record only once in a bundle, and don't change a record it also deletes.",
+                ),
+            });
             self.failed_refs.insert(resource_ref);
             return;
         }
@@ -943,7 +978,17 @@ impl ReconcileState {
             .iter()
             .fold(0usize, |acc, p| acc.saturating_add(p.bytes.len()));
         let patch_count = staged.patches.len();
-        self.all_patches.extend(staged.patches);
+        self.writes.add(
+            adapter,
+            &self.working_rom,
+            &resource_ref,
+            staged.patches,
+            mutation,
+            &staged.resolved_id,
+        );
+        if let Some(AuthoringMutation::Delete { schema_id, id }) = mutation {
+            self.follow_delete(adapter, (schema_id, id));
+        }
         self.resolved_refs
             .insert(resource_ref.clone(), staged.resolved_id.clone());
         self.planned_operations.push(PlannedOperation {
@@ -956,27 +1001,47 @@ impl ReconcileState {
             bytes_changed,
         });
     }
-}
 
-/// Checks overlap across `existing` and `incoming` without cloning patch byte payloads.
-fn patches_overlap(existing: &[BytePatch], incoming: &[BytePatch]) -> bool {
-    if reject_overlapping_patches(incoming).is_err() {
-        return true;
-    }
-    for inc in incoming {
-        let Some(inc_end) = inc.offset.checked_add(inc.bytes.len()) else {
-            return true;
-        };
-        for prev in existing {
-            let Some(prev_end) = prev.offset.checked_add(prev.bytes.len()) else {
-                return true;
-            };
-            if inc.offset < prev_end && prev.offset < inc_end {
-                return true;
+    /// Ids of records the bundle made or changed are reported as they are at the end.
+    fn follow_delete(&mut self, adapter: &dyn GameAdapter, deleted: (&str, &EntityId)) {
+        for planned in &mut self.planned_operations {
+            let id = EntityId::from(planned.resolved_id.as_str());
+            let is_record = planned.kind == "entity" && planned.resolved_op != "delete";
+            let moved = adapter.id_after_delete(deleted, (&planned.schema_id, &id));
+            if let Some(moved) = moved.filter(|_| is_record) {
+                planned.resolved_id.clone_from(&moved.0);
+                self.resolved_refs
+                    .insert(planned.resource_ref.clone(), moved.0);
             }
         }
     }
-    false
+
+    /// Where the record `id` meant before the bundle is now. A `$ref` is already up to date.
+    fn find_given(
+        &self,
+        (adapter, before): (&dyn GameAdapter, &[u8]),
+        schema_id: &str,
+        id: EntityId,
+        is_ref: bool,
+    ) -> Result<EntityId, Box<AuthoringDiagnostic>> {
+        if is_ref {
+            return Ok(id);
+        }
+        was_there(adapter, before, schema_id, &id)
+            .map_err(|err| Box::new(adapter_err_to_diagnostic(err, "")))?;
+        self.writes
+            .current_id(adapter, schema_id, &id)
+            .ok_or_else(|| {
+                Box::new(diag_error(
+                    "ENTITY_DELETED_IN_BUNDLE",
+                    None,
+                    Some("/id".into()),
+                    format!("An earlier resource in this bundle deletes '{id}' in '{schema_id}'."),
+                    BTreeMap::from([("id".into(), id.0.clone())]),
+                    "Remove one of the two. Ids mean the records as they were before the bundle.",
+                ))
+            })
+    }
 }
 
 struct ProbedRevision {
@@ -1210,6 +1275,7 @@ pub fn register_authoring_commands(
                 .await?;
                 let base = game.base();
                 let mut state = ReconcileState::new(game.rom.clone());
+                let adapter = &*game.adapter;
                 let adapter_verbs = game.adapter.script_verbs();
                 let mut resolved_order = Vec::with_capacity(order.len());
 
@@ -1245,7 +1311,7 @@ pub fn register_authoring_commands(
                                 spec,
                                 Some(base),
                             ) {
-                                Ok(staged) => state.apply_staged(res, "asset", staged),
+                                Ok(staged) => state.apply_staged(res, "asset", staged, adapter, None),
                                 Err(err) => {
                                     state
                                         .diagnostics
@@ -1299,7 +1365,7 @@ pub fn register_authoring_commands(
                                 &parsed_prog,
                                 Some(base),
                             ) {
-                                Ok(staged) => state.apply_staged(res, "script", staged),
+                                Ok(staged) => state.apply_staged(res, "script", staged, adapter, None),
                                 Err(err) => {
                                     state
                                         .diagnostics
@@ -1324,7 +1390,7 @@ pub fn register_authoring_commands(
                                 idx,
                                 &mut state.diagnostics,
                             );
-                            let parsed_match = parse_field_map(
+                            let mut parsed_match = parse_field_map(
                                 match_key,
                                 &state.resolved_refs,
                                 &res_ref,
@@ -1341,6 +1407,33 @@ pub fn register_authoring_commands(
                             if state.diagnostics.len() > before_len {
                                 state.failed_refs.insert(res_ref);
                                 continue;
+                            }
+                            // Ids given here mean the records as they were before the bundle.
+                            let parsed_id = match (op, parsed_id) {
+                                (EntityOp::Update | EntityOp::Delete, Some(given)) => {
+                                    let is_ref = id.as_ref().is_some_and(is_ref);
+                                    let game = (adapter, &game.rom[..]);
+                                    match state.find_given(game, schema_id, given, is_ref) {
+                                        Ok(id) => Some(id),
+                                        Err(mut diagnostic) => {
+                                            diagnostic.resource_ref = Some(res_ref.clone());
+                                            state.diagnostics.push(*diagnostic);
+                                            state.failed_refs.insert(res_ref);
+                                            continue;
+                                        }
+                                    }
+                                }
+                                (_, given) => given,
+                            };
+                            if let Some(FieldValue::Text(given) | FieldValue::EntityRef(given)) =
+                                parsed_match.get_mut("id")
+                            {
+                                let id = EntityId::from(given.as_str());
+                                let is_ref = match_key.get("id").is_some_and(is_ref);
+                                let now = state.writes.current_id(adapter, schema_id, &id);
+                                if let Some(now) = now.filter(|_| !is_ref) {
+                                    *given = now.0;
+                                }
                             }
 
                             let resolved_mut = match op {
@@ -1431,7 +1524,21 @@ pub fn register_authoring_commands(
                                 &mutation,
                                 Some(base),
                             ) {
-                                Ok(staged) => state.apply_staged(res, resolved_op, staged),
+                                Ok(mut staged) => {
+                                    // The caller knows a deleted record by the id it sent.
+                                    if let (EntityOp::Delete, Some(Value::String(given))) =
+                                        (op, id)
+                                    {
+                                        staged.resolved_id.clone_from(given);
+                                    }
+                                    state.apply_staged(
+                                        res,
+                                        resolved_op,
+                                        staged,
+                                        adapter,
+                                        Some(&mutation),
+                                    )
+                                }
                                 Err(err) => {
                                     state
                                         .diagnostics
@@ -1443,11 +1550,24 @@ pub fn register_authoring_commands(
                     }
                 }
 
-                let mut has_errors = state
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.severity == DiagnosticSeverity::Error);
-                if !has_errors && !state.all_patches.is_empty() {
+                let patches = state.writes.merged(&game.rom, &state.working_rom);
+                let is_error = |d: &AuthoringDiagnostic| d.severity == DiagnosticSeverity::Error;
+                if patches.is_empty() && !state.diagnostics.iter().any(is_error) {
+                    let mut nothing = diag_error(
+                        "NOTHING_TO_CHANGE",
+                        None,
+                        Some("/resources".into()),
+                        "The game already has everything in this bundle.",
+                        BTreeMap::new(),
+                        "There is nothing to suggest.",
+                    );
+                    if bundle.mode == ReconcileMode::DryRun {
+                        nothing.severity = DiagnosticSeverity::Info;
+                    }
+                    state.diagnostics.push(nothing);
+                }
+                let mut has_errors = state.diagnostics.iter().any(is_error);
+                if !has_errors && !patches.is_empty() {
                     if let Err(err) =
                         refuse_unrecognised(&*platform, &catalog, &state.working_rom, base)
                     {
@@ -1463,9 +1583,8 @@ pub fn register_authoring_commands(
                     }
                 }
 
-                let patch_count = state.all_patches.len();
-                let bytes_changed = state
-                    .all_patches
+                let patch_count = patches.len();
+                let bytes_changed = patches
                     .iter()
                     .fold(0usize, |acc, p| acc.saturating_add(p.bytes.len()));
 
@@ -1496,7 +1615,7 @@ pub fn register_authoring_commands(
                             resolved_order.join(", ")
                         );
                         let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
-                            patches: state.all_patches,
+                            patches,
                             schema_id: None,
                             entity_id: None,
                             fields: None,

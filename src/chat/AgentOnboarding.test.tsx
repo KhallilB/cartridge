@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAccess } from "../ipc/client";
 import type { AgentStatus } from "../ipc/types";
@@ -424,5 +424,133 @@ describe("AgentOnboarding model list", () => {
     expect(modelBox().value).toBe("made-up-one");
     expect(fireEvent.keyDown(modelBox(), { key: "Enter" })).toBe(true);
     expect(agent.configure).not.toHaveBeenCalled();
+  });
+
+  const local = {
+    configured: false,
+    provider: "open_ai_compatible" as const,
+    model: "made-up-saved",
+    base_url: "http://127.0.0.1:9/v1",
+    has_key: false,
+    cli: null,
+    effort: null,
+  };
+  type Found = ReturnType<typeof named>[];
+  /** A list that answers when told to. */
+  const later = () => {
+    let answer = (_: Found) => {};
+    const reply = new Promise<Found>((done) => {
+      answer = done;
+    });
+    return { reply, answer: (found: Found) => act(async () => answer(found)) };
+  };
+  const said = (words: RegExp) => screen.findByText(words);
+
+  it("a failed list leaves the box usable, says why, and is tried again", async () => {
+    const listModels = vi.fn().mockRejectedValue({
+      code: "PROVIDER_ERROR",
+      message: "This address has no model list.",
+    });
+    const agent = makeAgent({ listModels });
+    render(<AgentOnboarding agent={agent} initialStatus={local} onConfigured={vi.fn()} />);
+    fireEvent.focus(modelBox());
+    await said(/couldn't list models\. this address has no model list\. you can still type/i);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    fireEvent.change(modelBox(), { target: { value: "my-own-model" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await said(/press connect to save/i);
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() =>
+      expect(agent.configure).toHaveBeenCalledWith(
+        expect.objectContaining({ model: "my-own-model" }),
+      ),
+    );
+
+    listModels.mockResolvedValue([named("made-up-one")]);
+    fireEvent.focus(modelBox());
+    await screen.findByRole("option", { name: "made-up-one" });
+    expect(screen.queryByText(/couldn't list/i)).toBeNull();
+  });
+
+  it("takes typing while the list loads, and says when it is empty or has no match", async () => {
+    const slow = later();
+    const listModels = vi.fn(() => slow.reply);
+    const { unmount } = render(
+      <AgentOnboarding
+        agent={makeAgent({ listModels })}
+        initialStatus={local}
+        onConfigured={vi.fn()}
+      />,
+    );
+    fireEvent.focus(modelBox());
+    fireEvent.focus(modelBox());
+    await said(/listing models/i);
+    fireEvent.change(modelBox(), { target: { value: "typed-meanwhile" } });
+    await slow.answer([named("made-up-one")]);
+    expect(listModels).toHaveBeenCalledTimes(1);
+    expect(modelBox().value).toBe("typed-meanwhile");
+    await said(/no listed model matches/i);
+    unmount();
+
+    render(<AgentOnboarding agent={makeAgent()} initialStatus={local} onConfigured={vi.fn()} />);
+    fireEvent.focus(modelBox());
+    await said(/the provider lists no models/i);
+  });
+
+  it.each([
+    ["the key", () => typeKey("made-up-other")],
+    [
+      "the address",
+      () =>
+        fireEvent.change(screen.getByLabelText("Endpoint URL (optional)"), {
+          target: { value: "http://127.0.0.1:10/v1" },
+        }),
+    ],
+    [
+      "the provider",
+      async () => {
+        fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+        const option = await screen.findByRole("option", { name: "OpenAI" });
+        fireEvent.pointerDown(option, { pointerType: "mouse" });
+        fireEvent.click(option, { detail: 1 });
+      },
+    ],
+  ])("ignores a list asked for before %s changed", async (_, change) => {
+    const [before, after] = [later(), later()];
+    const listModels = vi.fn().mockReturnValueOnce(before.reply).mockReturnValue(after.reply);
+    render(
+      <AgentOnboarding
+        agent={makeAgent({ listModels })}
+        initialStatus={local}
+        onConfigured={vi.fn()}
+      />,
+    );
+    fireEvent.focus(modelBox());
+    await change();
+    await before.answer([named("made-up-stale")]);
+    expect(screen.queryByRole("option", { name: "made-up-stale" })).toBeNull();
+
+    typeKey("made-up-key");
+    fireEvent.focus(modelBox());
+    await after.answer([named("made-up-fresh")]);
+    expect(rows()).toEqual(["made-up-fresh"]);
+  });
+
+  it("says what it still needs, without asking a provider for a bad address", async () => {
+    const listModels = vi.fn().mockRejectedValue({
+      code: "INVALID_PARAMS",
+      message: "api_key is required",
+    });
+    render(<AgentOnboarding agent={makeAgent({ listModels })} onConfigured={vi.fn()} />);
+    fireEvent.focus(modelBox());
+    await said(/^enter an api key to list models/i);
+
+    const address = screen.getByLabelText("Endpoint URL (optional)");
+    fireEvent.change(address, { target: { value: "http://example.com/v1" } });
+    listModels.mockClear();
+    fireEvent.focus(modelBox());
+    await said(/must use https/i);
+    expect(listModels).not.toHaveBeenCalled();
   });
 });

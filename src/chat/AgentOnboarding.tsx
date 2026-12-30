@@ -62,6 +62,8 @@ export function AgentOnboarding({
   const [notice, setNotice] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [localModels, setLocalModels] = useState<readonly LocalModel[] | null>(null);
+  /** Counts changes of provider, key and address, to drop a model list read before one. */
+  const [source, setSource] = useState(0);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
   const providerRef = useRef(provider);
   const searchSeqRef = useRef(0);
@@ -88,12 +90,22 @@ export function AgentOnboarding({
     setSaved(false);
   };
 
-  const listModels = () =>
-    agent.listModels({
-      provider,
-      base_url: baseUrl.trim() || null,
-      api_key: apiKeyRef.current?.value.trim() || null,
-    });
+  const forgetList = () => setSource((count) => count + 1);
+
+  /** Rejects with the words to show under the model box. */
+  const listModels = async () => {
+    const urlError = validateBaseUrl(provider, baseUrl);
+    if (urlError) throw urlError;
+    const key = apiKeyRef.current?.value.trim() || null;
+    try {
+      return await agent.listModels({ provider, base_url: baseUrl.trim() || null, api_key: key });
+    } catch (err) {
+      const { code, message } = parseErrorPayload(err);
+      // Refused before anything was sent: there is no typed key, and none saved for this address.
+      const needsKey = code === "INVALID_PARAMS" && !key && provider !== "open_ai_compatible";
+      throw needsKey ? "Enter an API key to list models." : `Couldn't list models. ${message}`;
+    }
+  };
 
   const readForm = (): AgentConfigureInput | null => {
     setError(null);
@@ -177,7 +189,10 @@ export function AgentOnboarding({
 
   const applyLocalModel = (found: LocalModel) => {
     // A key typed for another endpoint must not go to this one.
-    if (found.baseUrl !== baseUrl.trim()) clearSecretInput();
+    if (found.baseUrl !== baseUrl.trim()) {
+      clearSecretInput();
+      forgetList();
+    }
     noteEdit();
     setModel(found.model);
     setBaseUrl(found.baseUrl);
@@ -222,6 +237,7 @@ export function AgentOnboarding({
             // The old endpoint would otherwise receive the new provider's key, and vice versa.
             setBaseUrl("");
             clearSecretInput();
+            forgetList();
           }}
         />
         {provider === "open_ai_compatible" && (
@@ -266,6 +282,7 @@ export function AgentOnboarding({
           onChange={(e) => {
             setBaseUrl(e.target.value);
             setNotice(null);
+            forgetList();
           }}
           placeholder={
             provider === "open_ai_compatible" ? "http://127.0.0.1:11434/v1" : "Default endpoint"
@@ -277,13 +294,17 @@ export function AgentOnboarding({
           type="password"
           size="sm"
           autoComplete="off"
-          onChange={() => setNotice(null)}
+          onChange={() => {
+            setNotice(null);
+            forgetList();
+          }}
           placeholder={
             initialStatus?.has_key ? "Saved in keychain (leave blank to keep)" : "sk-..."
           }
         />
         <ModelBox
           value={model}
+          source={source}
           load={listModels}
           placeholder={provider === "anthropic" ? "claude-sonnet-4-20250514" : "gpt-4.1"}
           onChange={(next) => {

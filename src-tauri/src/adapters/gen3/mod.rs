@@ -6,6 +6,8 @@ pub(crate) mod event_lists;
 #[cfg(test)]
 mod event_lists_test;
 pub(crate) mod event_records;
+#[cfg(test)]
+mod event_rules_test;
 pub mod events;
 #[cfg(test)]
 mod facility_test;

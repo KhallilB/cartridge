@@ -14,17 +14,19 @@ use crate::practice_fixture::{build_practice_game_for_authoring, PRACTICE_FREE_S
 use crate::runtime::authoring::{register_authoring_commands, AuthoringReconcileResponse};
 use crate::runtime::entities::{register_entity_commands, AdapterCatalog};
 use crate::runtime::events::EventBus;
-use crate::runtime::registry::{CallerKind, CommandContext, CommandRegistry};
+use crate::runtime::registry::{
+    register_core_commands_with_adapters, CallerKind, CommandContext, CommandRegistry,
+};
 use crate::runtime::writer::ProjectWriter;
 use crate::sdk::*;
 
 /// A saved project of the practice game, driven the way an agent drives one.
-struct Project {
-    dir: PathBuf,
-    reg: CommandRegistry,
-    ctx: CommandContext,
-    adapter: Arc<Gen3Adapter>,
-    rev: i64,
+pub(super) struct Project {
+    pub(super) dir: PathBuf,
+    pub(super) reg: CommandRegistry,
+    pub(super) ctx: CommandContext,
+    pub(super) adapter: Arc<Gen3Adapter>,
+    pub(super) rev: i64,
 }
 
 impl Drop for Project {
@@ -34,11 +36,11 @@ impl Drop for Project {
 }
 
 impl Project {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         Self::of(build_practice_game_for_authoring()).await
     }
 
-    async fn of((rom, adapter): (Vec<u8>, Gen3Adapter)) -> Self {
+    pub(super) async fn of((rom, adapter): (Vec<u8>, Gen3Adapter)) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let nth = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("cartridge-map-crud-{}-{nth}", std::process::id());
@@ -56,6 +58,8 @@ impl Project {
         let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
         let catalog = AdapterCatalog::new(vec![Arc::clone(&adapter) as Arc<dyn GameAdapter>]);
         let mut reg = CommandRegistry::new();
+        register_core_commands_with_adapters(&mut reg, Arc::clone(&platform), catalog.clone())
+            .expect("register");
         register_authoring_commands(&mut reg, Arc::clone(&platform), catalog.clone())
             .expect("register");
         register_entity_commands(&mut reg, platform, catalog).expect("register");
@@ -74,7 +78,11 @@ impl Project {
         }
     }
 
-    async fn call(&self, command: &str, params: Value) -> Result<Value, Vec<AuthoringDiagnostic>> {
+    pub(super) async fn call(
+        &self,
+        command: &str,
+        params: Value,
+    ) -> Result<Value, Vec<AuthoringDiagnostic>> {
         let called = self.reg.dispatch(command, params, &self.ctx).await;
         called.map_err(|error| {
             let payload = error.to_payload();
@@ -83,20 +91,20 @@ impl Project {
         })
     }
 
-    fn bundle(&self, mode: &str, resources: &Value) -> Value {
+    pub(super) fn bundle(&self, mode: &str, resources: &Value) -> Value {
         json!({
             "project_id": "p", "request_id": format!("r{}", self.rev),
             "expected_revision": self.rev, "mode": mode, "resources": resources
         })
     }
 
-    async fn dry_run(&self, resources: &Value) -> AuthoringReconcileResponse {
+    pub(super) async fn dry_run(&self, resources: &Value) -> AuthoringReconcileResponse {
         let ran = self.call("authoring_reconcile", self.bundle("dry_run", resources));
         serde_json::from_value(ran.await.expect("dry run")).expect("response")
     }
 
     /// Checks, suggests, approves and reads back, as a person approving an agent's bundle would.
-    async fn save(&mut self, resources: Value) -> AuthoringReconcileResponse {
+    pub(super) async fn save(&mut self, resources: Value) -> AuthoringReconcileResponse {
         let checked = self.dry_run(&resources).await;
         assert!(checked.ok, "{:?}", checked.diagnostics);
         let asked = self.call("authoring_reconcile", self.bundle("propose", &resources));
@@ -110,12 +118,12 @@ impl Project {
         out
     }
 
-    async fn rom(&self) -> Vec<u8> {
+    pub(super) async fn rom(&self) -> Vec<u8> {
         let read = self.ctx.writer.read_project_revision("p", Some(self.rev));
         read.await.expect("read").2
     }
 
-    async fn is_known(&self) -> bool {
+    pub(super) async fn is_known(&self) -> bool {
         let (project, _, rom, base) = self
             .ctx
             .writer
@@ -136,7 +144,7 @@ impl Project {
         found.is_matched()
     }
 
-    async fn codes(&self, resources: Value) -> Vec<(String, Option<String>)> {
+    pub(super) async fn codes(&self, resources: Value) -> Vec<(String, Option<String>)> {
         let out = self.dry_run(&resources).await;
         assert!(!out.ok, "should be refused");
         let problems = out.diagnostics.into_iter();
@@ -149,14 +157,14 @@ impl Project {
             .collect()
     }
 
-    async fn read(&self, schema: &str, id: &str) -> BTreeMap<String, FieldValue> {
+    pub(super) async fn read(&self, schema: &str, id: &str) -> BTreeMap<String, FieldValue> {
         let read = self
             .adapter
             .read_entity(&self.rom().await, schema, &id.into());
         read.expect("read").fields
     }
 
-    async fn ids(&self, schema: &str, map: &str) -> Vec<String> {
+    pub(super) async fn ids(&self, schema: &str, map: &str) -> Vec<String> {
         let all = self
             .adapter
             .list_entities(&self.rom().await, schema)
@@ -172,36 +180,36 @@ fn write(rom: &mut [u8], patches: &[BytePatch]) {
         rom[patch.offset..][..patch.bytes.len()].copy_from_slice(&patch.bytes);
     }
 }
-fn u8_(v: u8) -> Value {
+pub(super) fn u8_(v: u8) -> Value {
     json!({"kind": "u8", "value": v})
 }
-fn u16_(v: u16) -> Value {
+pub(super) fn u16_(v: u16) -> Value {
     json!({"kind": "u16", "value": v})
 }
-fn text(v: &str) -> Value {
+pub(super) fn text(v: &str) -> Value {
     json!({"kind": "text", "value": v})
 }
-fn link(v: &str) -> Value {
+pub(super) fn link(v: &str) -> Value {
     json!({"kind": "entity_ref", "value": v})
 }
 
-fn create(name: &str, schema: &str, fields: Value) -> Value {
+pub(super) fn create(name: &str, schema: &str, fields: Value) -> Value {
     json!({"ref": name, "kind": "entity", "op": "create", "schema_id": schema, "fields": fields})
 }
-fn update(name: &str, schema: &str, id: Value, fields: Value) -> Value {
+pub(super) fn update(name: &str, schema: &str, id: Value, fields: Value) -> Value {
     json!({"ref": name, "kind": "entity", "op": "update", "schema_id": schema, "id": id, "fields": fields})
 }
-fn delete(name: &str, schema: &str, id: Value) -> Value {
+pub(super) fn delete(name: &str, schema: &str, id: Value) -> Value {
     json!({"ref": name, "kind": "entity", "op": "delete", "schema_id": schema, "id": id})
 }
-fn person(name: &str, map: &str, (x, y): (u16, u16)) -> Value {
+pub(super) fn person(name: &str, map: &str, (x, y): (u16, u16)) -> Value {
     create(
         name,
         "map_events",
         json!({"map_id": text(map), "x": u16_(x), "y": u16_(y)}),
     )
 }
-fn script(name: &str, words: &str) -> Value {
+pub(super) fn script(name: &str, words: &str) -> Value {
     json!({"ref": name, "kind": "script", "schema_id": "map_scripts", "program": {
         "entry": "main",
         "blocks": [{"label": "main", "ops": [
@@ -211,7 +219,7 @@ fn script(name: &str, words: &str) -> Value {
     }})
 }
 /// A 16 by 32 sprite of one colour, in the colours that slot already has.
-fn sprite(name: &str, slot: &str) -> Value {
+pub(super) fn sprite(name: &str, slot: &str) -> Value {
     let mut palette = vec![json!(0)];
     palette.extend((1..16).map(|colour| json!(colour)));
     let red = [24u8, 0, 0, 255];

@@ -778,8 +778,9 @@ fn only_this_systems_kind_of_program_can_be_started() {
 #[tokio::test]
 async fn a_slow_or_failing_program_only_means_the_plan_is_not_available() {
     let limit = Duration::from_millis(100);
-    let slow = read_plan(limit, std::future::pending()).await;
-    assert_eq!(slow, PlanUsage::NotAvailable);
+    let slow = read_plan(limit, std::future::pending());
+    let slow = tokio::time::timeout(limit * 50, slow).await;
+    assert_eq!(slow, Ok(PlanUsage::NotAvailable));
     let failing = async { Err(AgentError::SignedOut) };
     assert_eq!(read_plan(limit, failing).await, PlanUsage::NotAvailable);
 }

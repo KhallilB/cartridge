@@ -302,6 +302,8 @@ describe("a reset time that passes", () => {
       ["5-hour limit", "Has reset"],
       ["Weekly limit", "18% used · Resets Friday"],
     ]);
+    const [first] = within(picker()).getAllByRole("progressbar");
+    expect(first?.getAttribute("aria-valuenow")).toBe("0");
     await reads.answer(limits(next, WEEKLY));
     expect(bars()[0]).toEqual(["5-hour limit", "0% used · Resets at 8:40 PM"]);
   });
@@ -664,6 +666,18 @@ describe("the plan in the picker", () => {
     expect(isRoomHeld()).toBe(true);
     // Kept once the answer is in, so that nothing moves.
     await reads.answer(limits(FIVE_HOUR));
+    expect(isRoomHeld()).toBe(true);
+  });
+
+  it("names no plan once an API key is put in use while open, and moves nothing", async () => {
+    const reads = held();
+    const { change } = show({ planUsage: reads.planUsage });
+    await open();
+    await reads.answer(limits(FIVE_HOUR));
+    change({
+      agentStatus: saved(null, { provider: "anthropic", model: "made-up", has_key: true }),
+    });
+    expect(usage()).toBe("");
     expect(isRoomHeld()).toBe(true);
   });
 

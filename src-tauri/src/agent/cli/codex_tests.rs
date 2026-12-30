@@ -954,11 +954,15 @@ fn limit(minutes: Option<u64>, used_percent: u32, resets_at: Option<u64>) -> Pla
 }
 
 async fn plan(account: Value, answer: Value) -> Result<PlanUsage, AgentError> {
-    let steps = [
+    let mut steps = [
         answers(1, "initialize", json!({})),
         answers(2, "account/read", account),
         answers(3, "account/rateLimits/read", answer),
     ];
+    // Without this, the answer also holds what the person bought.
+    let params = json!({ "excludeResetCreditDetails": true });
+    let asked = format!("\"method\":\"account/rateLimits/read\",\"params\":{params}");
+    steps[2][0] = json!({ "expect": asked });
     let codex = Codex::new(steps.concat());
     let launch = |args| codex.launch(args);
     timeout(DEADLINE, plan_usage_with(&launch))

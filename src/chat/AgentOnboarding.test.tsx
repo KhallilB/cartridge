@@ -611,6 +611,24 @@ describe("AgentOnboarding model list", () => {
     await listed();
   });
 
+  it("waits for List models when a local server without an address is chosen instead", async () => {
+    const listModels = vi.fn(async () => found(named("made-up-one")));
+    render(
+      <AgentOnboarding
+        agent={makeAgent({ listModels })}
+        initialStatus={{ ...proxy, provider: "anthropic", base_url: null, has_key: true }}
+        onConfigured={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "List models" })).toBeNull();
+    fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+    pick(await screen.findByRole("option", { name: /local/i }));
+    await waitFor(() => expect(listButton()).toBeTruthy());
+    fireEvent.focus(modelBox());
+    expect(screen.queryByText(/couldn't list|required/i)).toBeNull();
+    expect(listModels).not.toHaveBeenCalled();
+  });
+
   it("reads once a running save has finished", async () => {
     let finish = () => {};
     const configure = vi.fn(

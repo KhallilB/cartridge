@@ -804,9 +804,10 @@ async fn a_model_list_stops_at_its_page_and_time_limits() {
 
     let slow = cfg(ProviderKind::OpenAiCompatible, &format!("{base}/slow"));
     let limit = Duration::from_millis(50);
-    let err = list_models(limit, &client, &slow, None)
-        .await
-        .expect_err("slow");
+    let read = list_models(limit, &client, &slow, None);
+    // One request alone may take much longer than this.
+    let read = tokio::time::timeout(limit * 50, read).await;
+    let err = read.expect("stopped in time").expect_err("slow");
     assert!(err.to_string().contains("too long"), "{err}");
 }
 

@@ -807,50 +807,72 @@ fn map_indexed_exact(
                 trns.as_ref()
                     .is_some_and(|t| t.get(i).copied().unwrap_or(255) < ALPHA_OPAQUE_THRESHOLD)
             };
+            let invalid_index = || {
+                vec![asset_diag(
+                    "INVALID_ASSET_INPUT",
+                    "/input/data",
+                    "indexed PNG pixel references a missing palette entry",
+                    BTreeMap::new(),
+                    "Re-export the PNG with a valid PLTE chunk covering all pixel indices.",
+                )]
+            };
             if is_transparent(0) && palette_rgb.len() <= COLORS_PER_PALETTE {
                 let mut pal = [0u16; COLORS_PER_PALETTE];
-                for (i, rgb) in palette_rgb.iter().enumerate() {
-                    pal[i] = rgb8_to_bgr555(rgb[0], rgb[1], rgb[2]);
+                for (slot, rgb) in pal.iter_mut().zip(palette_rgb.iter()) {
+                    *slot = rgb8_to_bgr555(rgb[0], rgb[1], rgb[2]);
                 }
                 let mapped = indices
                     .into_iter()
                     .map(|idx| {
-                        if is_transparent(usize::from(idx)) {
-                            0
+                        if usize::from(idx) >= palette_rgb.len() {
+                            Err(invalid_index())
+                        } else if is_transparent(usize::from(idx)) {
+                            Ok(0)
                         } else {
-                            idx
+                            Ok(idx)
                         }
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>, _>>()?;
                 return Ok((pal, mapped));
             }
 
             // Reserve slot 0 as transparent and map only referenced opaque entries in PLTE order.
             let mut referenced = vec![false; palette_rgb.len()];
             for &idx in &indices {
-                referenced[usize::from(idx)] = true;
+                let slot = referenced
+                    .get_mut(usize::from(idx))
+                    .ok_or_else(invalid_index)?;
+                *slot = true;
             }
             let mut pal = [0u16; COLORS_PER_PALETTE];
             let mut remap = vec![0u8; palette_rgb.len()];
             let mut opaque_slots = 0usize;
-            for (i, rgb) in palette_rgb.iter().enumerate() {
+            for (i, ((rgb, &is_ref), remap_slot)) in palette_rgb
+                .iter()
+                .zip(referenced.iter())
+                .zip(remap.iter_mut())
+                .enumerate()
+            {
                 if is_transparent(i) {
                     if i == 0 {
                         pal[0] = rgb8_to_bgr555(rgb[0], rgb[1], rgb[2]);
                     }
-                    remap[i] = 0;
-                } else if referenced[i] {
+                    *remap_slot = 0;
+                } else if is_ref {
                     opaque_slots += 1;
-                    if opaque_slots <= MAX_OPAQUE_COLORS {
-                        pal[opaque_slots] = rgb8_to_bgr555(rgb[0], rgb[1], rgb[2]);
-                        remap[i] = opaque_slots as u8;
+                    if let Some(pal_slot) = pal.get_mut(opaque_slots) {
+                        *pal_slot = rgb8_to_bgr555(rgb[0], rgb[1], rgb[2]);
+                        *remap_slot = opaque_slots as u8;
                     }
                 }
             }
             if opaque_slots > MAX_OPAQUE_COLORS {
                 return Err(vec![palette_limit_diag(opaque_slots)]);
             }
-            let mapped = indices.into_iter().map(|i| remap[usize::from(i)]).collect();
+            let mapped = indices
+                .into_iter()
+                .map(|i| remap.get(usize::from(i)).copied().ok_or_else(invalid_index))
+                .collect::<Result<Vec<_>, _>>()?;
             Ok((pal, mapped))
         }
         DecodedImage::Rgba { bytes, .. } => {

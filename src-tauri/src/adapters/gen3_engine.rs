@@ -45,15 +45,20 @@ use crate::adapters::gen3::reverse_usage::{
 use crate::adapters::gen3::shape_check::{
     check_table_shape, validate_shape_check, TableShapeCheck,
 };
+use crate::adapters::gen3::sprite_import::{
+    live_picture_free_space_spans, plan_sprite_import, verify_picture_free_space_integrity,
+};
+pub use crate::adapters::gen3::sprite_import::{SpriteImportError, SpriteImportPlan};
 use crate::adapters::gen3::upgrades::{
     build_member_buffer, finalize_member_buffer, parse_order_request, parse_upgrade_request,
 };
 use crate::adapters::gen3_script::gen3_script_verbs;
 use crate::sdk::{
-    AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
-    EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
-    FieldLocation, FieldValue, GameAdapter, MapLook, NameEntry, OutcomeNote, Picture, ProfileMatch,
-    RecordView, RomHeader, ScriptVerbDescriptor, StagedEdit, UNKNOWN_GAME,
+    AdapterError, AssetSpec, AuthoringDiagnostic, BaseProvenance, BytePatch, CapabilityDescriptor,
+    CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema, EntitySummary,
+    FieldConstraints, FieldDescriptor, FieldDisplay, FieldLocation, FieldValue, GameAdapter,
+    MapLook, NameEntry, OutcomeNote, Picture, ProfileMatch, RecordView, RomHeader,
+    ScriptVerbDescriptor, StagedAuthoring, StagedEdit, UNKNOWN_GAME,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -360,6 +365,61 @@ impl Gen3Adapter {
         self.stage_edit_with_base(rom, edit, base)
     }
 
+    /// Reads the 16-color BGR555 palette for an existing sprite so callers can use `PreservePalette`.
+    pub fn picture_palette(
+        &self,
+        rom: &[u8],
+        set: &str,
+        id: u32,
+    ) -> Result<Vec<u16>, AdapterError> {
+        let (set_name, config) = self
+            .profile
+            .picture_sets
+            .get_key_value(set)
+            .ok_or_else(|| AdapterError::UnknownPicture {
+                set: set.to_owned(),
+                id,
+            })?;
+        PictureReader::open(rom, set_name, config)?.palette_bgr555(id)
+    }
+
+    /// Stages a sprite/palette import with repointing and exact hardware-quantized RGBA preview.
+    pub fn import_sprite(
+        &self,
+        rom: &[u8],
+        set: &str,
+        id: u32,
+        spec: &AssetSpec,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<SpriteImportPlan, SpriteImportError> {
+        self.verify_rom_bytes(rom, base).map_err(|reason| {
+            SpriteImportError::Adapter(AdapterError::DowngradedToLayer1(reason))
+        })?;
+        let Some((set_name, config)) = self.profile.picture_sets.get_key_value(set) else {
+            return Err(SpriteImportError::Adapter(AdapterError::UnknownPicture {
+                set: set.to_owned(),
+                id,
+            }));
+        };
+        let base_rom = base.map_or(rom, |prov| prov.rom);
+        let mut session = self.seeded_session(base_rom, rom);
+        let plan = plan_sprite_import(
+            rom,
+            base_rom,
+            set_name,
+            config,
+            &self.profile.picture_sets,
+            id,
+            spec,
+            &self.profile.free_space,
+            &mut session,
+        )?;
+        for patch in &plan.patches {
+            reject_signature_overlap(&self.checks, set_name, patch.offset, &patch.bytes)?;
+        }
+        Ok(plan)
+    }
+
     fn other_version(&self) -> String {
         let title = &self.profile.title;
         format!("Cartridge knows a different version of {title}. Start a project from that version to see its records")
@@ -474,6 +534,14 @@ impl Gen3Adapter {
                 )
                 .map_err(|_| self.unreadable())?;
             }
+            verify_picture_free_space_integrity(
+                rom,
+                base,
+                &self.profile.picture_sets,
+                &self.profile.free_space,
+                &mut free_space_ledger,
+            )
+            .map_err(|_| self.unreadable())?;
         }
         if let Some(ref maps) = self.profile.tables.maps {
             verify_map_groups(rom, base_rom, maps).map_err(|_| self.unreadable())?;
@@ -510,6 +578,9 @@ impl Gen3Adapter {
         ];
         if self.profile.tables.maps.is_some() {
             capabilities.push(cap(CapabilityKind::MapView));
+        }
+        if !self.profile.picture_sets.is_empty() && !self.profile.free_space.is_empty() {
+            capabilities.push(cap(CapabilityKind::AssetImport));
         }
         ProfileMatch::Matched {
             profile_id: self.profile.id.clone(),
@@ -849,6 +920,71 @@ impl GameAdapter for Gen3Adapter {
     fn script_verbs(&self) -> Vec<ScriptVerbDescriptor> {
         gen3_script_verbs()
     }
+
+    fn stage_asset(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: Option<&EntityId>,
+        spec: &AssetSpec,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<StagedAuthoring, AdapterError> {
+        if self.profile.picture_sets.is_empty() || self.profile.free_space.is_empty() {
+            let capability = CapabilityKind::AssetImport;
+            return Err(AdapterError::UnsupportedCapability {
+                capability,
+                diagnostic: Box::new(AuthoringDiagnostic::unsupported_capability(
+                    capability, schema_id,
+                )),
+            });
+        }
+        let invalid_id = |message: String, suggested_fix: String| {
+            Ok(StagedAuthoring {
+                resolved_id: String::new(),
+                patches: Vec::new(),
+                diagnostics: vec![AuthoringDiagnostic {
+                    code: "INVALID_ASSET_ID".to_string(),
+                    severity: DiagnosticSeverity::Error,
+                    resource_ref: None,
+                    field_path: Some("/id".to_string()),
+                    message,
+                    constraints: BTreeMap::new(),
+                    suggested_fix: Some(suggested_fix),
+                }],
+            })
+        };
+        let Some(raw_id) = id.map(EntityId::as_str) else {
+            return invalid_id(
+                format!("asset import into '{schema_id}' requires a numeric sprite slot id"),
+                "Specify the target numeric sprite slot id (e.g., \"0\" or \"1\").".to_string(),
+            );
+        };
+        let Ok(slot_id) = raw_id.parse::<u32>() else {
+            return invalid_id(
+                format!("sprite slot id '{raw_id}' is not a valid non-negative integer"),
+                "Provide a canonical base-10 non-negative integer slot id.".to_string(),
+            );
+        };
+        if slot_id.to_string() != raw_id {
+            return invalid_id(
+                format!("sprite slot id '{raw_id}' must not have leading zeros or signs"),
+                format!("Use canonical slot id \"{slot_id}\"."),
+            );
+        }
+        match self.import_sprite(rom, schema_id, slot_id, spec, base) {
+            Ok(plan) => Ok(StagedAuthoring {
+                resolved_id: slot_id.to_string(),
+                patches: plan.patches,
+                diagnostics: Vec::new(),
+            }),
+            Err(SpriteImportError::Diagnostics(diagnostics)) => Ok(StagedAuthoring {
+                resolved_id: slot_id.to_string(),
+                patches: Vec::new(),
+                diagnostics,
+            }),
+            Err(SpriteImportError::Adapter(err)) => Err(err),
+        }
+    }
 }
 
 /// What the views of one schema's records share.
@@ -901,6 +1037,11 @@ impl Gen3Adapter {
     fn seeded_session<'a>(&'a self, base_rom: &'a [u8], rom: &'a [u8]) -> AllocationSession<'a> {
         let mut session = AllocationSession::new(base_rom, rom, &self.profile.free_space);
         for span in self.live_member_spans(rom) {
+            session.reserve_span(span);
+        }
+        for span in
+            live_picture_free_space_spans(rom, &self.profile.picture_sets, &self.profile.free_space)
+        {
             session.reserve_span(span);
         }
         session

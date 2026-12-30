@@ -16,4 +16,5 @@ pub mod pictures;
 mod records_test;
 pub mod reverse_usage;
 pub mod shape_check;
+pub mod sprite_import;
 pub(crate) mod upgrades;

@@ -12,14 +12,14 @@ use crate::adapters::gen3_engine::{gba_ptr_to_offset, ProfileLoadError};
 use crate::sdk::{AdapterError, Picture};
 
 /// A pointer, then two 2-byte numbers, one of which is the entry's own.
-const ENTRY_SIZE: usize = 8;
+pub(crate) const ENTRY_SIZE: usize = 8;
 /// The screen is 240 by 160, so a larger picture is a mistake.
 const MAX_SIDE: u16 = 256;
 
-const ADDRESS_SIZE: usize = 4;
+pub(crate) const ADDRESS_SIZE: usize = 4;
 /// Every sprite's entry starts with this, so a list without it is the wrong list.
 const SPRITE_MARKER: u16 = 0xFFFF;
-const SPRITE_SIZE: usize = 36;
+pub(crate) const SPRITE_SIZE: usize = 36;
 /// A sprite gives its own size, so a larger one is damage.
 const MAX_SPRITE_SIDE: u16 = 128;
 
@@ -73,13 +73,43 @@ pub struct CompressedTiles {
 }
 
 impl CompressedTiles {
+    pub(crate) fn tiles_ptr_site(&self, index: usize) -> Result<usize, AdapterError> {
+        let delta = index
+            .checked_mul(ENTRY_SIZE)
+            .ok_or_else(|| codec("picture table index overflow"))?;
+        add_off(self.pictures, delta)
+    }
+
+    pub(crate) fn palettes_ptr_site(&self, index: usize) -> Result<usize, AdapterError> {
+        let delta = index
+            .checked_mul(ENTRY_SIZE)
+            .ok_or_else(|| codec("palette table index overflow"))?;
+        add_off(self.palettes, delta)
+    }
+
     /// Where picture `index` is stored. The size its entry gives is often wrong, so it isn't used.
-    fn tiles_at(&self, rom: &[u8], index: usize) -> Result<usize, AdapterError> {
+    pub(crate) fn tiles_at(&self, rom: &[u8], index: usize) -> Result<usize, AdapterError> {
         entry_data(rom, self.pictures, index, 6)
     }
 
-    fn colours_at(&self, rom: &[u8], index: usize) -> Result<usize, AdapterError> {
+    pub(crate) fn colours_at(&self, rom: &[u8], index: usize) -> Result<usize, AdapterError> {
         entry_data(rom, self.palettes, index, 4)
+    }
+
+    pub(crate) fn palette_bytes(&self, rom: &[u8], index: usize) -> Result<Vec<u8>, AdapterError> {
+        let colours = decompress_lz77(rom, self.colours_at(rom, index)?)?;
+        colours
+            .get(..BYTES_PER_PALETTE)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| codec("picture has too few colours"))
+    }
+
+    pub(crate) fn palette_bgr555(
+        &self,
+        rom: &[u8],
+        index: usize,
+    ) -> Result<Vec<u16>, AdapterError> {
+        bytes_to_bgr555(&self.palette_bytes(rom, index)?)
     }
 
     fn check(&self, rom: &[u8]) -> Result<(), AdapterError> {
@@ -128,6 +158,22 @@ struct Sprite<'a> {
     colours: &'a [u8],
 }
 
+/// Verified pointer sites and target offsets for one `ObjectSprites` slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ObjectSpriteLayout {
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+    pub(crate) sprite_ptr_site: usize,
+    pub(crate) entry_offset: usize,
+    pub(crate) frames_ptr_site: usize,
+    pub(crate) frames_offset: usize,
+    pub(crate) tiles_offset: usize,
+    pub(crate) tiles_len: usize,
+    pub(crate) palette_tag: u16,
+    pub(crate) palette_entry_offset: usize,
+    pub(crate) palette_offset: usize,
+}
+
 impl ObjectSprites {
     fn check(&self, rom: &[u8]) -> Result<(), AdapterError> {
         self.palette_table(rom)?;
@@ -137,51 +183,119 @@ impl ObjectSprites {
         Ok(())
     }
 
-    fn entry<'a>(&self, rom: &'a [u8], index: usize) -> Result<&'a [u8], AdapterError> {
-        let address_at = add_off(self.sprites, index.saturating_mul(ADDRESS_SIZE))?;
-        let entry = pointed_at(rom, read_u32(rom, address_at)?, SPRITE_SIZE)?;
+    pub(crate) fn entry_offset(&self, rom: &[u8], index: usize) -> Result<usize, AdapterError> {
+        let delta = index
+            .checked_mul(ADDRESS_SIZE)
+            .ok_or_else(|| codec("sprite table index overflow"))?;
+        let address_at = add_off(self.sprites, delta)?;
+        let offset = gba_ptr_to_offset(read_u32(rom, address_at)?, rom.len())?;
+        let entry = rom_slice(rom, offset, SPRITE_SIZE)?;
         if u16_at(entry, 0)? != SPRITE_MARKER {
             return Err(codec(format!("sprite {index} has no marker")));
         }
-        Ok(entry)
+        Ok(offset)
     }
 
-    /// Checks everything a drawing needs without decoding a pixel.
-    fn sprite<'a>(&self, rom: &'a [u8], index: usize) -> Result<Sprite<'a>, AdapterError> {
-        let entry = self.entry(rom, index)?;
+    fn entry<'a>(&self, rom: &'a [u8], index: usize) -> Result<&'a [u8], AdapterError> {
+        let offset = self.entry_offset(rom, index)?;
+        rom_slice(rom, offset, SPRITE_SIZE)
+    }
+
+    pub(crate) fn palette_entry_and_offset(
+        &self,
+        rom: &[u8],
+        tag: u16,
+    ) -> Result<(usize, usize), AdapterError> {
+        let table = self.palette_table(rom)?;
+        let (pal_idx, palette) = table
+            .iter()
+            .enumerate()
+            .find(|&(_, &[.., low, high, _, _])| u16::from_le_bytes([low, high]) == tag)
+            .ok_or_else(|| codec(format!("no colours have the tag {tag}")))?;
+        let delta = pal_idx
+            .checked_mul(ENTRY_SIZE)
+            .ok_or_else(|| codec("palette table index overflow"))?;
+        let entry_offset = add_off(self.palettes, delta)?;
+        let data_offset = gba_ptr_to_offset(u32_at(palette, 0)?, rom.len())?;
+        rom_slice(rom, data_offset, BYTES_PER_PALETTE)?;
+        Ok((entry_offset, data_offset))
+    }
+
+    pub(crate) fn resolve_sprite(
+        &self,
+        rom: &[u8],
+        index: usize,
+    ) -> Result<ObjectSpriteLayout, AdapterError> {
+        let delta = index
+            .checked_mul(ADDRESS_SIZE)
+            .ok_or_else(|| codec("sprite table index overflow"))?;
+        let sprite_ptr_site = add_off(self.sprites, delta)?;
+        let entry_offset = self.entry_offset(rom, index)?;
+        let entry = rom_slice(rom, entry_offset, SPRITE_SIZE)?;
         let (width, height) = (u16_at(entry, 8)?, u16_at(entry, 10)?);
         if !whole_tiles(width, MAX_SPRITE_SIDE) || !whole_tiles(height, MAX_SPRITE_SIDE) {
             return Err(codec(format!(
                 "sprite {index} can't be {width} by {height}"
             )));
         }
-        let len = usize::from(width) * usize::from(height) / 2;
-        let frame = pointed_at(rom, u32_at(entry, 28)?, ENTRY_SIZE)?;
-        if usize::from(u16_at(frame, 4)?) < len {
+        let tiles_len = usize::from(width)
+            .checked_mul(usize::from(height))
+            .map(|px| px / 2)
+            .ok_or_else(|| codec("sprite dimensions overflow"))?;
+        let frames_ptr_site = add_off(entry_offset, 28)?;
+        let frames_offset = gba_ptr_to_offset(u32_at(entry, 28)?, rom.len())?;
+        let frame = rom_slice(rom, frames_offset, ENTRY_SIZE)?;
+        if usize::from(u16_at(frame, 4)?) < tiles_len {
             return Err(codec(format!(
                 "sprite {index}'s first frame is shorter than its size needs"
             )));
         }
-        Ok(Sprite {
+        let tiles_offset = gba_ptr_to_offset(u32_at(frame, 0)?, rom.len())?;
+        rom_slice(rom, tiles_offset, tiles_len)?;
+        let palette_tag = u16_at(entry, 2)?;
+        let (palette_entry_offset, palette_offset) =
+            self.palette_entry_and_offset(rom, palette_tag)?;
+        Ok(ObjectSpriteLayout {
             width,
             height,
-            tiles: pointed_at(rom, u32_at(frame, 0)?, len)?,
-            colours: self.colours(rom, u16_at(entry, 2)?)?,
+            sprite_ptr_site,
+            entry_offset,
+            frames_ptr_site,
+            frames_offset,
+            tiles_offset,
+            tiles_len,
+            palette_tag,
+            palette_entry_offset,
+            palette_offset,
+        })
+    }
+
+    pub(crate) fn palette_bgr555(
+        &self,
+        rom: &[u8],
+        index: usize,
+    ) -> Result<Vec<u16>, AdapterError> {
+        let sprite = self.sprite(rom, index)?;
+        bytes_to_bgr555(sprite.colours)
+    }
+
+    /// Checks everything a drawing needs without decoding a pixel.
+    fn sprite<'a>(&self, rom: &'a [u8], index: usize) -> Result<Sprite<'a>, AdapterError> {
+        let layout = self.resolve_sprite(rom, index)?;
+        Ok(Sprite {
+            width: layout.width,
+            height: layout.height,
+            tiles: rom_slice(rom, layout.tiles_offset, layout.tiles_len)?,
+            colours: rom_slice(rom, layout.palette_offset, BYTES_PER_PALETTE)?,
         })
     }
 
     fn palette_table<'a>(&self, rom: &'a [u8]) -> Result<&'a [[u8; ENTRY_SIZE]], AdapterError> {
-        let len = self.palette_count.saturating_mul(ENTRY_SIZE);
+        let len = self
+            .palette_count
+            .checked_mul(ENTRY_SIZE)
+            .ok_or_else(|| codec("palette table size overflow"))?;
         Ok(rom_slice(rom, self.palettes, len)?.as_chunks().0)
-    }
-
-    /// The first match, as in the game.
-    fn colours<'a>(&self, rom: &'a [u8], tag: u16) -> Result<&'a [u8], AdapterError> {
-        let mut palettes = self.palette_table(rom)?.iter();
-        let tagged =
-            palettes.find(|&&[.., low, high, _, _]| u16::from_le_bytes([low, high]) == tag);
-        let palette = tagged.ok_or_else(|| codec(format!("no colours have the tag {tag}")))?;
-        pointed_at(rom, u32_at(palette, 0)?, BYTES_PER_PALETTE)
     }
 
     fn draw(&self, rom: &[u8], index: usize) -> Result<Picture, AdapterError> {
@@ -196,8 +310,19 @@ impl ObjectSprites {
     }
 }
 
-fn pointed_at(rom: &[u8], address: u32, len: usize) -> Result<&[u8], AdapterError> {
-    rom_slice(rom, gba_ptr_to_offset(address, rom.len())?, len)
+fn bytes_to_bgr555(raw: &[u8]) -> Result<Vec<u16>, AdapterError> {
+    if raw.len() != BYTES_PER_PALETTE {
+        return Err(codec(format!(
+            "expected {BYTES_PER_PALETTE}-byte BGR555 palette, got {}",
+            raw.len()
+        )));
+    }
+    Ok(raw
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair))
+        .collect())
 }
 
 /// Where entry `index`'s data starts, once the entry holds its own number and its data is compressed.
@@ -313,6 +438,19 @@ impl<'a> PictureReader<'a> {
         match self.set {
             PictureSetConfig::CompressedTiles(set) => set.draw(self.rom, index),
             PictureSetConfig::ObjectSprites(set) => set.draw(self.rom, index),
+        }
+    }
+
+    pub(crate) fn palette_bgr555(&self, picture: u32) -> Result<Vec<u16>, AdapterError> {
+        let index = self
+            .index(picture)
+            .ok_or_else(|| AdapterError::UnknownPicture {
+                set: self.id.to_owned(),
+                id: picture,
+            })?;
+        match self.set {
+            PictureSetConfig::CompressedTiles(set) => set.palette_bgr555(self.rom, index),
+            PictureSetConfig::ObjectSprites(set) => set.palette_bgr555(self.rom, index),
         }
     }
 

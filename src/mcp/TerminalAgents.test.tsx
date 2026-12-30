@@ -152,9 +152,40 @@ describe("Set up by hand", () => {
     expect(screen.getByRole("button", { name: "Copy address" })).toBeTruthy();
   });
 
-  it("says how to build the helper when it is missing", async () => {
+  it("falls back to the PATH and says how to build the helper when it is missing", async () => {
     const connection = vi.fn(async () => ({ ...CONNECTION, shimPath: null }));
     render(<ByHand access={makeAccess([], { connection })} />);
     expect(await screen.findByText("cargo build -p mcp-stdio-shim")).toBeTruthy();
+    expect(page()).toContain("codex mcp add cartridge -- mcp-stdio-shim --manifest");
+  });
+
+  it.each([
+    ["C:\\Program Files\\Cartridge", "C:\\Program Files\\Cartridge"],
+    ["\\\\server\\share", "\\\\server\\share"],
+    ["C:\\Users\\$dev`s", "C:\\Users\\`$dev``s"],
+    ["C:\\Users\\“dev”", "C:\\Users\\`“dev`”"],
+  ])("quotes %s for Windows shells", async (dir, quoted) => {
+    const connection = vi.fn(async () => ({
+      ...CONNECTION,
+      manifestPath: `${dir}\\mcp-session.json`,
+      shimPath: `${dir}\\mcp-stdio-shim.exe`,
+    }));
+    render(<ByHand access={makeAccess([], { connection })} />);
+    await screen.findByText(CONNECTION.url);
+    const command = `codex mcp add cartridge "--" "${quoted}\\mcp-stdio-shim.exe" --manifest "${quoted}\\mcp-session.json"`;
+    expect(page()).toContain(command);
+  });
+
+  it("escapes a quote in a path for other shells", async () => {
+    const connection = vi.fn(async () => ({ ...CONNECTION, manifestPath: "/o'neil/s.json" }));
+    render(<ByHand access={makeAccess([], { connection })} />);
+    await screen.findByText(CONNECTION.url);
+    expect(page()).toContain("--manifest '/o'\\''neil/s.json'");
+  });
+
+  it("says when the server can't be reached", async () => {
+    const connection = vi.fn(async () => Promise.reject({ code: "INTERNAL", message: "no" }));
+    render(<ByHand access={makeAccess([], { connection })} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("can't be reached");
   });
 });

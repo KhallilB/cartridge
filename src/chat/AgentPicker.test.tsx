@@ -150,6 +150,29 @@ describe("AgentPicker", () => {
     expect(screen.queryByText("cargo build -p mcp-stdio-shim")).toBeNull();
   });
 
+  it("warns once when the helper is missing for the chat and the terminal", async () => {
+    const mcp = {
+      connection: vi.fn(async () => ({ url: "u", manifestPath: "/m", shimPath: null })),
+      outsideAgents: vi.fn(async () => []),
+    } as unknown as McpAccess;
+    const missing = { state: { status: "helper_missing" } } as const;
+    render(
+      <AgentPicker
+        agents={makeAgents({ claude_code: missing, codex: missing })}
+        agent={{} as AgentAccess}
+        mcp={mcp}
+        status={null}
+        onStatus={vi.fn()}
+      />,
+    );
+    await row("Codex").findByText("Cartridge's helper is missing");
+    fireEvent.click(screen.getByRole("button", { name: "Set up by hand" }));
+    await screen.findByRole("button", { name: "Copy address" });
+    const warnings = () => document.querySelectorAll(".crt-slim-alert[data-tone='warning']");
+    await waitFor(() => expect(warnings()).toHaveLength(1));
+    expect(screen.getAllByText("cargo build -p mcp-stdio-shim")).toHaveLength(1);
+  });
+
   it.each([
     [0, "Ready · sign-in ends Jan 27", true],
     [1, "Ready", false],

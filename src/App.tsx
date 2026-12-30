@@ -18,6 +18,7 @@ import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
 import { createDraftStore, mapPoints } from "./chat/draft";
+import { buildChatTimeline } from "./chat/model";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { LookInside } from "./emulator/LookInside";
 import { recordsRead } from "./emulator/controller/agentWork";
@@ -784,9 +785,13 @@ export function App({
           open={overlay === "agents"}
           onClose={closeOverlay}
           agent={agent}
+          agents={client.cliAgents}
           mcp={client.mcp}
           status={agentStatus}
           onStatus={setAgentStatus}
+          losesChat={buildChatTimeline(overlay === "agents" ? state.activity : [], []).some(
+            ({ kind }) => kind === "prompt" || kind === "assistant",
+          )}
         />
       )}
       {ready && project && (

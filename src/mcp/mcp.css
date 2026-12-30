@@ -1,12 +1,11 @@
-/* MCP connection popover: flat matte stone, spacing from the Cartridge scale. */
+/* Agent settings: flat matte stone, spacing from the Cartridge scale. */
 
 .mcp-popover {
   background: var(--crt-stone-graphite);
   width: min(560px, calc(100vw - 2 * var(--crt-space-4)));
 }
 
-.mcp-panel,
-.mcp-client {
+.mcp-panel {
   display: flex;
   flex-direction: column;
   gap: var(--crt-space-3);

@@ -9,7 +9,7 @@ use crate::adapters::gba_platform::{
 };
 use crate::adapters::gen3::event_lists::*;
 use crate::adapters::gen3::event_records::*;
-use crate::adapters::gen3::events::{parse_map_event_id, MapEventsConfig};
+use crate::adapters::gen3::events::{parse_map_event_id, resolve_event_list, MapEventsConfig};
 use crate::adapters::gen3::map::*;
 use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3::script_spans::script_spans;
@@ -172,7 +172,7 @@ impl EventEditor<'_> {
         };
         let block = events_block(self.rom, self.maps, place)?;
         let closed = match block {
-            Some(block) => self.shared_block(place, block)?,
+            Some(_) => self.shared_block(place)?,
             None => {
                 let name = self.names.map_name(place.0, place.1);
                 Some(problem(
@@ -325,26 +325,14 @@ impl EventEditor<'_> {
         (id == format!("{}:{}", place.0, place.1)).then_some(place)
     }
 
-    fn shared_block(
-        &self,
-        place: Place,
-        block: usize,
-    ) -> Result<Option<AuthoringDiagnostic>, AdapterError> {
-        let mut others = Vec::new();
-        for other in self.maps.places().filter(|other| *other != place) {
-            if events_block(self.rom, self.maps, other)? == Some(block) {
-                others.push(self.names.map_name(other.0, other.1));
-            }
-        }
-        let name = self.names.map_name(place.0, place.1);
-        Ok((!others.is_empty()).then(|| {
+    fn shared_block(&self, place: Place) -> Result<Option<AuthoringDiagnostic>, AdapterError> {
+        let others = sharing_block(self.rom, self.maps, place)?;
+        let why = shared_words(&self.names, place, &others);
+        Ok(why.map(|why| {
             problem(
                 "SHARED_MAP_EVENTS",
                 "",
-                format!(
-                    "{name} shares everything on it with {}, so this would change them too",
-                    others.join(", ")
-                ),
+                why,
                 "Pick a map that doesn't share its people, doors and triggers.",
             )
         }))
@@ -859,6 +847,59 @@ impl EventEditor<'_> {
         }
         Ok(false)
     }
+}
+
+/// Why nothing on a map can change alone, or `None` when no other map shares it.
+pub(crate) fn shared_words(names: &MapNames, place: Place, others: &[Place]) -> Option<String> {
+    let name = |&(bank, index): &Place| names.map_name(bank, index);
+    let others: Vec<_> = others.iter().map(name).collect();
+    (!others.is_empty()).then(|| {
+        let (map, others) = (name(&place), others.join(", "));
+        format!("{map} shares everything on it with {others}, so this would change them too")
+    })
+}
+
+/// Which of these edits can't be made together, by their place in `edits`: one gives a map its own
+/// copy of a list it shares, and another still means the shared one.
+pub(crate) fn split_lists(
+    rom: &[u8],
+    maps: &MapTableConfig,
+    edits: &[StagedEdit],
+) -> Result<BTreeSet<usize>, AdapterError> {
+    let mut by_list: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
+    for (nth, edit) in edits.iter().enumerate() {
+        let place = parse_map_event_id(&edit.id, maps);
+        let (Some(kind), Ok((bank, index, _))) = (EventKind::of(&edit.schema_id), place) else {
+            continue;
+        };
+        if let Ok((start, _)) = resolve_event_list(rom, maps, bank, index, kind.list()) {
+            let copies = !(kind == EventKind::Person && is_in_place(&edit.changes));
+            by_list.entry(start).or_default().push((nth, copies));
+        }
+    }
+    let mixed =
+        |edits: &[(usize, bool)]| edits.len() > 1 && edits.iter().any(|(_, copies)| *copies);
+    by_list.retain(|_, edits| mixed(edits));
+    if by_list.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut readers: BTreeMap<usize, usize> = BTreeMap::new();
+    for &block in events_blocks(rom, maps)?.keys() {
+        let events = rom_slice(rom, block, MAP_EVENTS_SIZE)?;
+        for list in [&PEOPLE, &DOORS, &TRIGGERS] {
+            if let Some(span) = list.span(list.read(events)?, rom.len()) {
+                let readers = readers.entry(span.start).or_default();
+                *readers = readers.saturating_add(1);
+            }
+        }
+    }
+    let is_shared = |start: &usize| readers.get(start).is_some_and(|&n| n > 1);
+    by_list.retain(|start, _| is_shared(start));
+    Ok(by_list
+        .into_values()
+        .flatten()
+        .map(|(nth, _)| nth)
+        .collect())
 }
 
 /// Only what differs, so changes to neighbours in one list don't collide.

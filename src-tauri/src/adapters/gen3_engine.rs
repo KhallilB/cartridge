@@ -14,14 +14,14 @@ use crate::adapters::gen3::derived::{
     declared_name_count, derive_bitset_divisions, validate_bitset_divisions, validate_derived,
     BitsetDivisionConfig, DerivedReader, LearnsetsReader, TableDerivedConfig,
 };
-use crate::adapters::gen3::event_edit::{EventChange, EventEditor};
+use crate::adapters::gen3::event_edit::{split_lists, EventChange, EventEditor};
 use crate::adapters::gen3::event_lists::{
     live_event_space, problem, script_id, verify_event_lists, why_not_as_bytes, EventSpace,
     MAP_SCRIPTS,
 };
 use crate::adapters::gen3::event_records::{
-    added_schemas, list_events, list_scripts, list_sprites, open_people, parse_sprite, read_event,
-    read_script, script_ref, EventKind,
+    added_schemas, is_in_place, list_events, list_scripts, list_sprites, open_people, parse_sprite,
+    read_event, read_script, script_ref, EventKind,
 };
 use crate::adapters::gen3::events::{
     list_map_events, parse_map_event_id, read_map_event, validate_map_configs, verify_map_groups,
@@ -1124,8 +1124,19 @@ impl GameAdapter for Gen3Adapter {
             .map_err(AdapterError::DowngradedToLayer1)?;
         let mut session = base.map(|prov| self.seeded_session(prov.rom, rom));
         let ptr_counts = self.member_ptr_counts(rom);
+        let split = match self.map_events_ctx() {
+            Ok((maps, ..)) if self.can_author_maps() => split_lists(rom, maps, edits)?,
+            _ => BTreeSet::new(),
+        };
         let mut results = Vec::with_capacity(edits.len());
-        for edit in edits {
+        for (nth, edit) in edits.iter().enumerate() {
+            if split.contains(&nth) {
+                results.push(Err(AdapterError::ConstraintViolation {
+                    field: "*".into(),
+                    message: "Another map shares this list, so changes to it have to be made one at a time".into(),
+                }));
+                continue;
+            }
             results.push(self.stage_on_verified_rom(rom, edit, session.as_mut(), &ptr_counts));
         }
         Ok(results)
@@ -1694,10 +1705,7 @@ impl Gen3Adapter {
         ptr_counts: &BTreeMap<u32, usize>,
     ) -> Result<Vec<BytePatch>, AdapterError> {
         if let Some(kind) = EventKind::of(&edit.schema_id) {
-            // These are written where they are, for every map that shares the person.
-            const IN_PLACE: [&str; 4] = ["graphics_id", "x", "y", "trainer_range"];
-            let mut names = edit.changes.keys();
-            let in_place = names.all(|name| IN_PLACE.contains(&name.as_str()));
+            let in_place = is_in_place(&edit.changes);
             if kind == EventKind::Person && (in_place || !self.can_author_maps()) {
                 return self.stage_person(rom, edit);
             }

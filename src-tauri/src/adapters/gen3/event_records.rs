@@ -15,6 +15,13 @@ pub(super) const LOOKS_AROUND: u8 = 1;
 pub(super) const GROUND: u8 = 3;
 pub(super) const LAST_ELEVATION: u8 = 15;
 
+/// These are written where they are, for every map that shares the person.
+const IN_PLACE: [&str; 4] = ["graphics_id", "x", "y", "trainer_range"];
+
+pub(crate) fn is_in_place(changes: &BTreeMap<String, FieldValue>) -> bool {
+    changes.keys().all(|name| IN_PLACE.contains(&name.as_str()))
+}
+
 /// The kinds of thing on a map that can be added, changed and removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EventKind {

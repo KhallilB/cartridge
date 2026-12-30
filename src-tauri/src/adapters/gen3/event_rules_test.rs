@@ -3,6 +3,8 @@
 use serde_json::{json, Value};
 
 use crate::adapters::gen3::event_bundle_test::*;
+use crate::adapters::gen3_engine::Gen3Adapter;
+use crate::practice_fixture::build_practice_game_for_authoring_with;
 use crate::sdk::*;
 
 #[tokio::test]
@@ -152,4 +154,55 @@ async fn a_key_finds_a_link_that_was_sent_as_text() {
     assert_eq!(again.planned_operations[0].resolved_op, "update");
     assert_eq!((again.ok, again.patch_count), (true, 0));
     assert_eq!(project.ids("map_events", "0:0").await.len(), 3);
+}
+
+fn edit(schema: &str, id: &str, fields: Value) -> Value {
+    json!({"schema_id": schema, "entity_id": id, "fields": fields})
+}
+
+/// `1:0` and `1:1` share a list of two people here.
+fn two_on_a_shared_list() -> (Vec<u8>, Gen3Adapter) {
+    build_practice_game_for_authoring_with(|rom, _| {
+        rom.copy_within(0x2290..0x22A8, 0x22A8);
+        rom[0x22A8] = 2;
+        rom[0x2250] = 2;
+        rom[0x2270] = 2;
+    })
+}
+
+#[tokio::test]
+async fn a_batch_never_splits_a_list_that_two_maps_share() {
+    let project = Project::of(two_on_a_shared_list()).await;
+    let across = |id| edit("map_events", id, json!({"x": u16_(0)}));
+    let height = |id| edit("map_events", id, json!({"elevation": u8_(4)}));
+    for (edits, can) in [
+        (json!([across("1:0:0"), height("1:0:1")]), false),
+        (json!([height("1:0:0"), height("1:0:1")]), false),
+        (json!([across("1:0:0"), height("1:1:1")]), false),
+        (json!([across("1:0:0"), across("1:0:1")]), true),
+        (json!([height("1:0:0")]), true),
+    ] {
+        let preview = json!({"project_id": "p", "edits": edits});
+        let preview = project
+            .reg
+            .dispatch("change_preview", preview, &project.ctx)
+            .await;
+        for record in preview.expect("preview")["records"]
+            .as_array()
+            .expect("records")
+        {
+            let why = record["error"].as_str();
+            assert_eq!(why.is_none(), can, "{edits}: {why:?}");
+            assert!(
+                why.is_none_or(|why| why.contains("one at a time")),
+                "{why:?}"
+            );
+        }
+        let batch = json!({"project_id": "p", "request_id": edits.to_string(), "expected_revision": 0, "edits": edits});
+        let asked = project
+            .reg
+            .dispatch("entity_batch_propose", batch, &project.ctx)
+            .await;
+        assert_eq!(asked.is_ok(), can, "{edits}");
+    }
 }

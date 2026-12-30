@@ -139,6 +139,22 @@ pub(super) fn events_blocks(
     Ok(blocks)
 }
 
+/// The other maps that use this one's block, and so share everything on it.
+pub(crate) fn sharing_block(
+    rom: &[u8],
+    maps: &MapTableConfig,
+    place: (usize, usize),
+) -> Result<Vec<(usize, usize)>, AdapterError> {
+    let own = events_block(rom, maps, place)?;
+    let mut others = Vec::new();
+    for other in maps.places().filter(|other| *other != place) {
+        if own.is_some() && events_block(rom, maps, other)? == own {
+            others.push(other);
+        }
+    }
+    Ok(others)
+}
+
 pub(super) fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }

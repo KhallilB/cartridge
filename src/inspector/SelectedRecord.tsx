@@ -59,6 +59,7 @@ export function SelectedRecord({
   resetToken,
   onNotify,
   onSuggested,
+  onSending,
   changes = NO_CHANGES,
   onGone,
   onUnsavedChange,
@@ -82,6 +83,7 @@ export function SelectedRecord({
   readonly resetToken?: number;
   readonly onNotify: (notice: InspectorNotice) => void;
   readonly onSuggested?: SchemaInspectorProps["onSuggested"];
+  readonly onSending?: SchemaInspectorProps["onSending"];
   /** What the suggestions made in Records do. */
   readonly changes?: Changes;
   /** The record is no longer in the game. */
@@ -411,6 +413,7 @@ export function SelectedRecord({
         onReload={onReload}
         onNotify={onNotify}
         onSuggested={onSuggested}
+        onSending={onSending}
         onUnsavedChange={handleChildUnsaved}
       />
     </>

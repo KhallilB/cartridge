@@ -4,7 +4,8 @@ import { type Change, canBeAnother } from "./movedRecords";
 
 const saved = (id: string, at: number, payload: object, status = "committed") =>
   ({
-    id,
+    id: `prop-${id}`,
+    request_id: id,
     status,
     expected_revision: at,
     patch_json: JSON.stringify(payload),

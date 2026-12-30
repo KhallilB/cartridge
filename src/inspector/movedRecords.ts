@@ -3,7 +3,7 @@ import type { EntityResource, ProposalSummary, RecordRef } from "../ipc/types";
 
 /** What a suggestion made in Records does. Once stored, only its words say that. */
 export type Change = Pick<EntityResource, "op" | "schema_id" | "id">;
-/** By suggestion id. */
+/** By request id, which is known before there is an answer. */
 export type Changes = ReadonlyMap<string, Change>;
 
 /** Whether a record read in version `rev` was deleted by a suggestion made in Records. */
@@ -15,7 +15,7 @@ export const wasDeleted = (
 ): boolean =>
   proposals.some((p) => {
     if (p.status !== "committed" || p.expected_revision < rev) return false;
-    const change = changes.get(p.id);
+    const change = changes.get(p.request_id);
     return change?.op === "delete" && change.schema_id === schema_id && change.id === id;
   });
 
@@ -35,7 +35,7 @@ export function canBeAnother(
     const before = version - 1;
     for (const p of proposals) {
       if (p.status !== "committed" || p.expected_revision !== before) continue;
-      const change = changes.get(p.id);
+      const change = changes.get(p.request_id);
       if (change) return change.op === "update" || change.schema_id !== schemaId ? before : null;
       const payload = parseProposalPayload(p.patch_json);
       if (!payload.ok) return null;

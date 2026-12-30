@@ -471,7 +471,7 @@ describe("Cross-record jump with return stack", () => {
         onBeforeCommit={(run) => run()}
         onNotify={() => {}}
         onUnsavedChange={() => {}}
-        changes={new Map([[SAVED.id, { op: "delete", schema_id: "squads", id: "0" }]])}
+        changes={new Map([[SAVED.request_id, { op: "delete", schema_id: "squads", id: "0" }]])}
         onGone={onGone}
         agentFocus={null}
         followAgent={false}

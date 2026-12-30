@@ -19,6 +19,9 @@ export interface MadeSuggestion {
   readonly change: Change;
 }
 
+/** Told before it is sent, as the answer can be lost or come too late. */
+export type OnSending = (requestId: string, change: Change) => void;
+
 interface Held {
   readonly scope: string;
   readonly op: EntityResource["op"] | null;
@@ -36,6 +39,7 @@ export function useSuggest(
   target: SuggestTarget | null,
   scope: string,
   onSuggested: (made: MadeSuggestion) => void,
+  onSending?: OnSending,
 ) {
   const none: Held = { scope, op: null, busy: false, result: null, cleared: new Set() };
   const [held, setHeld] = useState(none);
@@ -62,6 +66,7 @@ export function useSuggest(
     const isWanted = () => sending.current === sent;
     setHeld({ ...none, op, busy: true });
     const attempt = attempts.start(target, resource);
+    onSending?.(attempt.id, resource);
     const result = await suggestRecord(target, attempt.resource, attempt.id, isWanted);
     if (result.kind === "suggested" || (result.kind === "failed" && result.spent))
       attempts.end(attempt);

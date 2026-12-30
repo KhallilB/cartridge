@@ -12,7 +12,7 @@ import { EntityExplorer, type ExplorerView } from "../inspector/EntityExplorer";
 import { NewRecord } from "../inspector/NewRecord";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import { diagnosticText } from "../inspector/reconcile";
-import type { MadeSuggestion } from "../inspector/useSuggest";
+import type { MadeSuggestion, OnSending } from "../inspector/useSuggest";
 import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import type {
@@ -82,6 +82,7 @@ export interface ToolPanelsProps {
   /** The last suggestion made in Records, which takes the focus once it is listed. */
   readonly suggested: MadeSuggestion | null;
   readonly onSuggested: (made: MadeSuggestion) => void;
+  readonly onSending?: OnSending;
   /** Guards what is typed in Records. */
   readonly recordEdits: EditGuard;
   /** Asks before what is typed in Records is lost. */
@@ -250,6 +251,7 @@ export function ToolPanels(props: ToolPanelsProps) {
                   onOpenTool("entities");
                 })
               }
+              onSending={props.onSending}
               onSuggested={(made) => {
                 setCreating(null);
                 props.onSuggested(made);

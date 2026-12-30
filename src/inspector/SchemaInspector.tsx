@@ -33,7 +33,7 @@ import { RefSourceContext, isLinkField, refsIn, useRefSource } from "./RefSource
 import { SaveFooter } from "./SaveFooter";
 import { deleteWords, recordAction, updateWords } from "./reconcile";
 import { type RestoredDraft, type ReturnFrame, rebaseRestoredDraft } from "./returnStack";
-import { type MadeSuggestion, ProblemNotice, useSuggest } from "./useSuggest";
+import { type MadeSuggestion, type OnSending, ProblemNotice, useSuggest } from "./useSuggest";
 import type { EditGuard } from "./useUnsavedEdits";
 import "./inspector.css";
 import {
@@ -114,6 +114,7 @@ export interface SchemaInspectorProps {
   readonly onNotify?: (notice: InspectorNotice) => void;
   /** A change to a link, or a delete, waits for approval as a suggestion. */
   readonly onSuggested?: (made: MadeSuggestion) => void;
+  readonly onSending?: OnSending;
   /** Reports whether leaving this record would lose its own edits, or half-typed text on a suggestion. */
   readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
 }
@@ -263,10 +264,15 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     setSaveState({ kind: "idle" });
   };
   const suggestTo = p.client ? { client: p.client, projectId: p.projectId, rev: p.rev } : null;
-  const suggestion = useSuggest(suggestTo, idKey, (made) => {
-    if (made.change.op !== "delete") reset();
-    p.onSuggested?.(made);
-  });
+  const suggestion = useSuggest(
+    suggestTo,
+    idKey,
+    (made) => {
+      if (made.change.op !== "delete") reset();
+      p.onSuggested?.(made);
+    },
+    p.onSending,
+  );
   const problems = suggestion.problems(
     new Set(shownFields.filter((f) => hasRow(f, liveAvailability[f.name])).map((f) => f.name)),
   );

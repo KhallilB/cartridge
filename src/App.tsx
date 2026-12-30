@@ -27,7 +27,7 @@ import { rowStart } from "./hex/hexModel";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
 import { SelectedRecord } from "./inspector/SelectedRecord";
 import type { Changes } from "./inspector/movedRecords";
-import type { MadeSuggestion } from "./inspector/useSuggest";
+import type { MadeSuggestion, OnSending } from "./inspector/useSuggest";
 import { useUnsavedEdits } from "./inspector/useUnsavedEdits";
 import {
   PREVIEW_PROJECT_ID,
@@ -381,12 +381,15 @@ export function App({
   }, []);
 
   const [suggested, setSuggested] = useState<MadeSuggestion | null>(null);
-  /** Every one of them, as an older one can be approved after a newer one. */
+  /** Every one that was sent, as any of them can be approved. */
   const [changes, setChanges] = useState<Changes>(new Map());
+  const onSending = useCallback<OnSending>(
+    (requestId, change) => setChanges((prev) => new Map([...prev, [requestId, change]])),
+    [],
+  );
   const onSuggested = useCallback(
     (made: MadeSuggestion) => {
       setSuggested(made);
-      setChanges((prev) => new Map([...prev, [made.proposal.id, made.change]]));
       void store.refresh();
     },
     [store],
@@ -635,6 +638,7 @@ export function App({
         adjustments={adjustments}
         onNotify={notify}
         onSuggested={onSuggested}
+        onSending={onSending}
         changes={changes}
         onGone={() => store.selectEntity(null)}
         agentFocus={state.agentFocus}
@@ -752,6 +756,7 @@ export function App({
               adjustments={adjustments}
               suggested={suggested}
               onSuggested={onSuggested}
+              onSending={onSending}
               recordEdits={edits.record}
               onLeaveRecord={edits.leaveRecord}
               map={

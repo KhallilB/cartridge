@@ -12,7 +12,7 @@ import { formatVersionLabel } from "../ui/versionLabel";
 import { RefSourceContext, refsIn, useRefSource } from "./RefSource";
 import { fieldValuesEqual, validateDraft } from "./model";
 import { createWords } from "./reconcile";
-import { type MadeSuggestion, ProblemNotice, useSuggest } from "./useSuggest";
+import { type MadeSuggestion, type OnSending, ProblemNotice, useSuggest } from "./useSuggest";
 import { type EditGuard, NEW_RECORD } from "./useUnsavedEdits";
 import "./inspector.css";
 
@@ -24,6 +24,7 @@ export interface NewRecordProps {
   readonly rev: number;
   readonly schema: EntitySchema;
   readonly onSuggested: (made: MadeSuggestion) => void;
+  readonly onSending?: OnSending;
   readonly onCancel: () => void;
   readonly onReload: () => void;
   readonly onUnsavedChange: EditGuard["onUnsavedChange"];
@@ -81,6 +82,7 @@ export function NewRecord(p: NewRecordProps) {
       onUnsavedChange(NEW_RECORD, false);
       p.onSuggested(made);
     },
+    p.onSending,
   );
   const busy = suggestion.busy !== null;
 

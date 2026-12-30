@@ -823,6 +823,45 @@ describe("what was set aside when your own changes are saved", () => {
   });
 });
 
+describe("a delete that was sent, but not answered in time", () => {
+  const isGone = () =>
+    waitFor(() => expect(screen.queryByRole("form", { name: "Villagers record" })).toBeNull());
+
+  it("closes the record once approved, though its reply was lost", async () => {
+    await openTable(undefined, {
+      authoring_reconcile: async (params, real) => {
+        const answer = await real();
+        if (params.mode === "propose") throw new Error("Cut off");
+        return answer;
+      },
+    });
+    await openRecord(/^Pell/);
+    await suggestDelete();
+    await approveDelete();
+    await isGone();
+  });
+
+  it("closes it, though the record was left and opened again meanwhile", async () => {
+    let settle = () => {};
+    await openTable(undefined, {
+      authoring_reconcile: async (params, real) => {
+        const answer = await real();
+        if (params.mode !== "propose") return answer;
+        return new Promise((resolve) => {
+          settle = () => resolve(answer);
+        });
+      },
+    });
+    await openRecord(/^Pell/);
+    await suggestDelete();
+    press("‹ All records");
+    await openRecord(/^Pell/);
+    await act(async () => settle());
+    await approveDelete();
+    await isGone();
+  });
+});
+
 describe("two suggestions that wait", () => {
   it("closes the record when the older one deletes it", async () => {
     await openTable();

@@ -14,6 +14,7 @@ use crate::practice_fixture::{build_practice_game_for_authoring, PRACTICE_FREE_S
 use crate::runtime::authoring::{register_authoring_commands, AuthoringReconcileResponse};
 use crate::runtime::entities::{register_entity_commands, AdapterCatalog};
 use crate::runtime::events::EventBus;
+use crate::runtime::project::register_project_commands_with_adapters;
 use crate::runtime::registry::{
     register_core_commands_with_adapters, CallerKind, CommandContext, CommandRegistry,
 };
@@ -47,20 +48,25 @@ impl Project {
         let dir = std::env::temp_dir().join(name);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
+        let project = Self::opened(dir, Arc::new(adapter));
+        let made = project.ctx.writer.create_project("p", "Maps", &rom).await;
+        made.expect("project");
+        project
+    }
+
+    /// The projects kept in `dir`, as when the app starts.
+    pub(super) fn opened(dir: PathBuf, adapter: Arc<Gen3Adapter>) -> Self {
         let events = EventBus::default();
         let store = ProjectStore::open_unchecked(&dir).expect("store");
         let writer = ProjectWriter::spawn(store, events.clone()).expect("writer");
-        writer
-            .create_project("p", "Maps", &rom)
-            .await
-            .expect("project");
-        let adapter = Arc::new(adapter);
         let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
         let catalog = AdapterCatalog::new(vec![Arc::clone(&adapter) as Arc<dyn GameAdapter>]);
         let mut reg = CommandRegistry::new();
         register_core_commands_with_adapters(&mut reg, Arc::clone(&platform), catalog.clone())
             .expect("register");
         register_authoring_commands(&mut reg, Arc::clone(&platform), catalog.clone())
+            .expect("register");
+        register_project_commands_with_adapters(&mut reg, Arc::clone(&platform), catalog.clone())
             .expect("register");
         register_entity_commands(&mut reg, platform, catalog).expect("register");
         let ctx = CommandContext {

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import runtimeMade from "../../fixtures/shared/bundle-suggestion.json";
 import { ChatProposalCard } from "../chat/ChatProposalCard";
 import type { StudioClient } from "../ipc/client";
+import { parseProposalList } from "../ipc/contracts";
 import type { ProposalSummary } from "../ipc/types";
 import { ProposalReviewBar } from "./ProposalReviewBar";
 import { VersionLine } from "./VersionLine";
@@ -47,6 +49,18 @@ describe("suggestions from authoring_reconcile", () => {
     expect(whatChangesIn(parseProposalPayload(bundle().patch_json))).toBe(LAMP);
     const three = stored("Authoring bundle (3 resource(s): lamp, script, room)");
     expect(whatChangesIn(parseProposalPayload(three))).toBe("3 linked changes: lamp, script, room");
+  });
+
+  it("reads one as the runtime lists it, and can approve it", () => {
+    const listed = parseProposalList([runtimeMade]);
+    const [made] = listed.ok ? listed.value : [];
+    if (!made) throw new Error("the app can't read it");
+    const payload = parseProposalPayload(made.patch_json);
+    expect(payload.ok && payload.value.kind).toBe("bundle");
+    expect(whatChangesIn(payload)).toBe(
+      "3 linked changes: Take Person 1 away, Move Person 2, Add a guard",
+    );
+    expect(evaluateProposal(made, made.expected_revision).eligible).toBe(true);
   });
 
   it("reads one that the runtime cut short", () => {

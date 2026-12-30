@@ -1,0 +1,11 @@
+{
+  "created_at": 0,
+  "expected_revision": 0,
+  "expires_at": 0,
+  "id": "prop-1-p-r0",
+  "patch_json": "{\"kind\":\"byte_patches\",\"patches\":[{\"offset\":4608,\"bytes\":[2,2]},{\"offset\":4612,\"bytes\":[5]},{\"offset\":4624,\"bytes\":[144]},{\"offset\":4632,\"bytes\":[1,0]},{\"offset\":4636,\"bytes\":[0]},{\"offset\":4638,\"bytes\":[0]},{\"offset\":4640,\"bytes\":[3,1]},{\"offset\":4644,\"bytes\":[0]},{\"offset\":4646,\"bytes\":[0]},{\"offset\":4648,\"bytes\":[0,0]},{\"offset\":4651,\"bytes\":[0]}],\"what_changes\":\"Authoring bundle (3 resource(s): Take Person 1 away, Move Person 2, Add a guard)\"}",
+  "project_id": "p",
+  "reject_reason": null,
+  "request_id": "r0",
+  "status": "pending"
+}

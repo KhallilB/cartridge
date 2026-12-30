@@ -1,7 +1,11 @@
 pub mod derived;
+#[cfg(test)]
+mod event_bundle_test;
+pub(crate) mod event_edit;
 pub(crate) mod event_lists;
 #[cfg(test)]
 mod event_lists_test;
+pub(crate) mod event_records;
 pub mod events;
 #[cfg(test)]
 mod facility_test;

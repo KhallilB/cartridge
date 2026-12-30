@@ -18,11 +18,14 @@ use crate::adapters::gen3_engine::{check_int_bounds, require_changes, Gen3Profil
 use crate::sdk::*;
 
 /// The highest sprite number someone can be given, or `None` when the profile doesn't say.
-fn last_look(cfg: &MapEventsConfig, sets: &BTreeMap<String, PictureSetConfig>) -> Option<i64> {
+pub(crate) fn last_look(
+    cfg: &MapEventsConfig,
+    sets: &BTreeMap<String, PictureSetConfig>,
+) -> Option<u8> {
     let count = sets.get(cfg.sprite_picture.as_ref()?)?.count();
     let first_taken = cfg.runtime_sprites_from.map_or(256, usize::from);
     let last = count.min(first_taken).min(256).checked_sub(1)?;
-    i64::try_from(last).ok()
+    u8::try_from(last).ok()
 }
 
 pub(crate) fn map_events_schema(
@@ -40,7 +43,7 @@ pub(crate) fn map_events_schema(
         field.display.group = Some("On the map".into());
         field
     };
-    let last_look = last_look(cfg, sets);
+    let last_look = last_look(cfg, sets).map(i64::from);
     let mut look = open("graphics_id", "Look", U8, last_look);
     look.constraints.readonly = last_look.is_none();
     look.display.names = cfg.sprite_names.clone();

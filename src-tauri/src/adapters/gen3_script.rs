@@ -1259,11 +1259,11 @@ pub fn disassemble_script(
 
 // --- Compiler operand parsing & lowering ---
 
-const fn is_valid_gen3_var_id(id: u16) -> bool {
+pub(crate) const fn is_valid_gen3_var_id(id: u16) -> bool {
     matches!(id, 0x4000..=0x40FF | 0x8000..=0x8015)
 }
 
-const fn is_valid_gen3_flag_id(id: u16) -> bool {
+pub(crate) const fn is_valid_gen3_flag_id(id: u16) -> bool {
     matches!(id, 0x0001..=0x095F | 0x4000..=0x407F)
 }
 

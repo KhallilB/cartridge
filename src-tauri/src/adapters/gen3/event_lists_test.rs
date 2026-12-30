@@ -289,7 +289,7 @@ fn a_script_on_a_moved_table_is_refused() {
 }
 
 #[test]
-fn scripts_are_not_offered_while_nobody_can_run_one() {
+fn scripts_are_offered_with_how_to_get_one_run() {
     let game = Game::new();
     let header = GbaPlatformAdapter::new()
         .probe_header(&game.rom)
@@ -309,10 +309,8 @@ fn scripts_are_not_offered_while_nobody_can_run_one() {
         original,
     );
     let fix = &refused.expect("diagnostics").diagnostics[0].suggested_fix;
-    assert_eq!(
-        (capabilities.iter().any(is_offered), fix.as_deref()),
-        (false, Some("Leave id out."))
-    );
+    assert!(capabilities.iter().any(is_offered));
+    assert!(fix.as_ref().is_some_and(|fix| fix.contains("script value")));
 }
 
 #[test]

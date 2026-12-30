@@ -219,7 +219,6 @@ impl<'a> ScriptWalk<'a> {
 }
 
 /// Every span one script keeps in free space, or `None` when any can't be read.
-#[cfg(test)]
 pub(crate) fn script_spans(
     rom: &[u8],
     base: &[u8],

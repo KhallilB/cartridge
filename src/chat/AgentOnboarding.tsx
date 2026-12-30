@@ -4,6 +4,7 @@ import type { AgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentConfigureInput, AgentStatus, LocalModel, ProviderKind } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
+import { ModelBox } from "./ModelBox";
 import "./chat.css";
 
 const PROVIDER_OPTIONS: readonly { value: ProviderKind; label: string }[] = [
@@ -86,6 +87,13 @@ export function AgentOnboarding({
     editsRef.current += 1;
     setSaved(false);
   };
+
+  const listModels = () =>
+    agent.listModels({
+      provider,
+      base_url: baseUrl.trim() || null,
+      api_key: apiKeyRef.current?.value.trim() || null,
+    });
 
   const readForm = (): AgentConfigureInput | null => {
     setError(null);
@@ -252,16 +260,6 @@ export function AgentOnboarding({
           </div>
         )}
         <Input
-          label="Model"
-          size="sm"
-          value={model}
-          onChange={(e) => {
-            setModel(e.target.value);
-            setNotice(null);
-          }}
-          placeholder={provider === "anthropic" ? "claude-sonnet-4-20250514" : "gpt-4.1"}
-        />
-        <Input
           label="Endpoint URL (optional)"
           size="sm"
           value={baseUrl}
@@ -283,6 +281,17 @@ export function AgentOnboarding({
           placeholder={
             initialStatus?.has_key ? "Saved in keychain (leave blank to keep)" : "sk-..."
           }
+        />
+        <ModelBox
+          value={model}
+          load={listModels}
+          placeholder={provider === "anthropic" ? "claude-sonnet-4-20250514" : "gpt-4.1"}
+          onChange={(next) => {
+            setModel(next);
+            setNotice(null);
+            // A pick from the list raises no change event on the form.
+            noteEdit();
+          }}
         />
         <div className="crt-agent-actions">
           <Button type="submit" variant="primary" size="sm" loading={busy === "saving"}>

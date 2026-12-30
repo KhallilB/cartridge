@@ -389,6 +389,13 @@ export interface CheckpointListResponse {
 
 export type ProviderKind = "anthropic" | "open_ai" | "gemini" | "open_ai_compatible";
 
+/** What it takes to list a provider's models. */
+export interface AgentModelListInput {
+  readonly provider: ProviderKind;
+  readonly base_url?: string | null;
+  readonly api_key?: string | null;
+}
+
 export interface AgentConfigureInput {
   readonly provider: ProviderKind;
   readonly model: string;

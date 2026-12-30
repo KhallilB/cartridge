@@ -1095,6 +1095,11 @@ export function parseCliAgent(raw: unknown): ParseResult<CliAgent> {
   return models.ok ? ok({ kind: raw.kind, state: state.value, models: models.value }) : models;
 }
 
+/** An API provider's models. They have no effort levels. */
+export function parseModelList(raw: unknown): ParseResult<readonly CliModel[]> {
+  return parseArray(raw, "models", parseCliModel);
+}
+
 /** Null means the file picker was cancelled. */
 export function parsePickedAgent(raw: unknown): ParseResult<CliAgent | null> {
   return raw === null ? ok(null) : parseCliAgent(raw);

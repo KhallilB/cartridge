@@ -45,6 +45,7 @@ function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
     cancelTurn: vi.fn(async () => false),
     newChat: vi.fn(async () => {}),
     findLocalModels: vi.fn(async () => []),
+    listModels: vi.fn(async () => []),
     ...overrides,
   };
 }
@@ -348,5 +349,80 @@ describe("AgentOnboarding", () => {
     expect(screen.queryByRole("list", { name: "Local models" })).toBeNull();
     expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Endpoint URL (optional)") as HTMLInputElement).value).toBe("");
+  });
+});
+
+const named = (id: string, name = id) => ({
+  id,
+  name,
+  isDefault: false,
+  efforts: [],
+  defaultEffort: null,
+});
+
+const modelBox = () => screen.getByRole("combobox", { name: "Model" }) as HTMLInputElement;
+const typeKey = (value: string) =>
+  fireEvent.change(screen.getByLabelText("API key"), { target: { value } });
+const rows = () => screen.queryAllByRole("option").map((row) => row.textContent);
+
+describe("AgentOnboarding model list", () => {
+  it("reads the list when the model box is entered, not on each key, and picks from it", async () => {
+    const listModels = vi.fn(async () => [
+      named("made-up-one", "Made Up One"),
+      named("made-up-two"),
+    ]);
+    const agent = makeAgent({ listModels });
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} />);
+    typeKey("made-up");
+    typeKey("made-up-key");
+    expect(listModels).not.toHaveBeenCalled();
+
+    fireEvent.focus(modelBox());
+    await screen.findByRole("option", { name: /Made Up One/ });
+    fireEvent.blur(modelBox());
+    fireEvent.focus(modelBox());
+    expect(listModels.mock.calls).toEqual([
+      [{ provider: "anthropic", base_url: null, api_key: "made-up-key" }],
+    ]);
+
+    fireEvent.click(screen.getByRole("option", { name: /Made Up One/ }));
+    expect(modelBox().value).toBe("made-up-one");
+    expect(screen.getByRole("option", { name: /Made Up One/ }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() =>
+      expect(agent.configure).toHaveBeenCalledWith(
+        expect.objectContaining({ model: "made-up-one", api_key: "made-up-key" }),
+      ),
+    );
+  });
+
+  it("still takes a typed name, and works by keyboard without sending the form", async () => {
+    const agent = makeAgent({
+      listModels: vi.fn(async () => [named("made-up-one"), named("made-up-two")]),
+    });
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} />);
+    typeKey("made-up-key");
+    fireEvent.change(modelBox(), { target: { value: "made-up-gone" } });
+    fireEvent.focus(modelBox());
+    // A saved name the provider doesn't list hides nothing.
+    await waitFor(() => expect(rows()).toEqual(["made-up-one", "made-up-two"]));
+
+    fireEvent.change(modelBox(), { target: { value: "TWO" } });
+    expect(rows()).toEqual(["made-up-two"]);
+    fireEvent.change(modelBox(), { target: { value: "my-own-model" } });
+    expect(rows()).toEqual([]);
+
+    fireEvent.change(modelBox(), { target: { value: "made" } });
+    fireEvent.keyDown(modelBox(), { key: "ArrowUp" });
+    const active = modelBox().getAttribute("aria-activedescendant") ?? "";
+    expect(document.getElementById(active)?.textContent).toBe("made-up-two");
+    fireEvent.keyDown(modelBox(), { key: "ArrowDown" });
+    // Not prevented means the browser would send the form.
+    expect(fireEvent.keyDown(modelBox(), { key: "Enter" })).toBe(false);
+    expect(modelBox().value).toBe("made-up-one");
+    expect(fireEvent.keyDown(modelBox(), { key: "Enter" })).toBe(true);
+    expect(agent.configure).not.toHaveBeenCalled();
   });
 });

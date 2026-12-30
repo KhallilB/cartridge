@@ -111,6 +111,7 @@ function show({ invoke, planUsage, send, agentStatus = saved("codex"), ...props 
       cancelTurn: async () => true,
       newChat: async () => {},
       findLocalModels: async () => [],
+      listModels: async () => [],
     },
   };
   let now: Partial<AgentChatPaneProps> = props;

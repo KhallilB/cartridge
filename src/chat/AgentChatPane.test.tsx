@@ -41,6 +41,7 @@ function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
     cancelTurn: vi.fn(async () => true),
     newChat: vi.fn(async () => {}),
     findLocalModels: vi.fn(async () => []),
+    listModels: vi.fn(async () => []),
     ...overrides,
   };
 }

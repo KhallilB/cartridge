@@ -2,12 +2,14 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import {
   type AgentConfigureInput,
+  type AgentModelListInput,
   type AgentSendInput,
   type AgentStatus,
   type AgentTestResult,
   type AgentTurnReply,
   type CliAgent,
   type CliKind,
+  type CliModel,
   type CommandMeta,
   type ConnectableAgentId,
   type Effort,
@@ -31,6 +33,7 @@ import {
   parseErrorPayload,
   parseLocalModels,
   parseMcpConnection,
+  parseModelList,
   parseOutsideAgent,
   parseOutsideAgents,
   parsePickedAgent,
@@ -62,6 +65,8 @@ export interface AgentAccess {
   testConnection(input: AgentConfigureInput): Promise<AgentTestResult>;
   /** Models served by Ollama or LM Studio on this computer. */
   findLocalModels(): Promise<readonly LocalModel[]>;
+  /** The provider's models that can chat. Saves nothing. */
+  listModels(input: AgentModelListInput): Promise<readonly CliModel[]>;
   sendMessage(input: AgentSendInput): Promise<AgentTurnReply>;
   cancelTurn(): Promise<boolean>;
   /** Forgets this project's chat and stops its running turn. */
@@ -251,6 +256,17 @@ export function createTauriStudioClient(
       async findLocalModels() {
         try {
           const parsed = parseLocalModels(await transport.invoke("agent_find_local_models"));
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async listModels(input) {
+        try {
+          const parsed = parseModelList(await transport.invoke("agent_list_models", { input }));
           if (!parsed.ok) {
             throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
           }

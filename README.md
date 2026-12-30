@@ -25,7 +25,7 @@ New screens should fit this shape before adding another pane or window. The reas
    - **Layer 1 (`PlatformAdapter`):** Any `.gba` ROM opens immediately with header/SHA-256 identity, embedded playback, hex/diff views, and `.bps` patching.
    - **Layer 2 (`Gen3Adapter` + `.toml` profiles):** One shared Pokémon Gen 3 binary engine driven by declarative `.toml` profile manifests (starting with English Emerald). Modified/repointed hacks that fail structural signatures fail closed to Layer 1.
    - **Layer 3 (`GameAdapter` + schemas):** The React UI and MCP gateway render forms and validate tools from adapter-emitted schemas, so non-Pokémon GBA games plug in without touching the core shell or database.
-3. **Bring your own agent:** Add an Anthropic, OpenAI or Gemini key, or use a local OpenAI-compatible server. Keys stay in the OS keychain. You can also connect an agent you already run (`agy` over HTTP, `Claude Code` and `Codex CLI` through `mcp-stdio-shim`). Turn on **Follow agent** to see what it opens, watch it play in the emulator, or press any game key to take the controls back.
+3. **Bring your own agent:** Add an Anthropic, OpenAI or Gemini key, or use a local OpenAI-compatible server. Keys stay in the OS keychain. You can also connect an agent you already run (`Claude Code`, `Codex CLI` and `agy` all connect through `mcp-stdio-shim`). Turn on **Follow agent** to see what it opens, watch it play in the emulator, or press any game key to take the controls back.
 
 ## Documentation
 

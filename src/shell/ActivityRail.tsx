@@ -1,5 +1,6 @@
 import { Button } from "@kb.ui/react";
 import type { CSSProperties } from "react";
+import { agentLabel } from "../chat/agents";
 import type { AgentStatus } from "../ipc/types";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { Icon } from "./icons";
@@ -34,7 +35,7 @@ const describeAgent = (status: AgentStatus | null) =>
   status === null
     ? "Checking the agent"
     : status.configured
-      ? `${status.model ?? "Agent"} is set up`
+      ? `${agentLabel(status) ?? "Agent"} is set up`
       : "No agent set up";
 
 export function ActivityRail({

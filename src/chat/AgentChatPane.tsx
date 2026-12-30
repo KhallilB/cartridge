@@ -17,7 +17,14 @@ import { restoreCheckpoint, restoreRevision, whyNotSaved } from "../approvals/ve
 import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
+import type {
+  AgentStatus,
+  CliAgent,
+  CliKind,
+  EntitySchema,
+  ProposalSummary,
+  StudioEvent,
+} from "../ipc/types";
 import { LookedAt } from "../map/LookedAt";
 import { type MapLook, markKey } from "../map/look";
 import type { MapStore } from "../map/mapStore";
@@ -26,6 +33,7 @@ import type { ShownRecords } from "../outcome/shownRecords";
 import { isComposing, isPopupOpen } from "../shell/useShortcuts";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { AgentMenu } from "./AgentMenu";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
 import { Composer, type ComposerProps } from "./Composer";
@@ -33,6 +41,7 @@ import { MapChip, inTime, readLatest, useMapPick } from "./MapChip";
 import { Milestone } from "./Milestone";
 import { PickStarters, Starters } from "./Starters";
 import { ToolStrip } from "./ToolStrip";
+import { SIGN_IN, type SharedChecks } from "./agents";
 import { type Attachment, type Changes, attachmentKey, splitPrompt, withContext } from "./context";
 import { type DraftStore, createDraftStore, joinDrafts, removePoints, tearOff } from "./draft";
 import {
@@ -83,6 +92,9 @@ export interface AgentChatPaneProps {
   /** Whether anything in this game can be changed. */
   readonly canEdit?: boolean;
   readonly onSetUpAgent?: () => void;
+  /** With these, agent and model are changed beside the message box. */
+  readonly cliAgents?: SharedChecks;
+  readonly onAgentStatus?: (status: AgentStatus) => void;
   /** First use is still asking the agents. */
   readonly isChecking?: boolean;
   /** Escape has a panel to close first, so it shouldn't stop the reply yet. */
@@ -117,6 +129,17 @@ function groupTools(items: readonly ChatItem[]): readonly Row[] {
     else rows.push({ kind: "tools", id: item.id, tools: [item] });
   }
   return rows;
+}
+
+const STARTS_OVER = "Your next message starts a new conversation.";
+
+/** What to run, since Cartridge never signs in for you. */
+function SignInFix({ kind, after = "" }: { readonly kind: CliKind; readonly after?: string }) {
+  return (
+    <>
+      Run <code>{SIGN_IN[kind]}</code> in a terminal{after}.
+    </>
+  );
 }
 
 /** Keeps the newest text in view until the reader scrolls away from it. */
@@ -209,7 +232,24 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const [streaming, setStreaming] = useState(false);
   const [busy, setBusy] = useState(false);
   /** With the pick it is `about`, if any. It goes once you pick anything else. */
-  const [error, setError] = useState<{ text: string; about: string | null } | null>(null);
+  const [error, setError] = useState<{
+    title?: string;
+    text: ReactNode;
+    about: string | null;
+    /** The agent this asks you to sign in to. */
+    signIn?: CliKind;
+  } | null>(null);
+  /** Each agent's newest answer, whether the menu or Agent settings asked. */
+  const [heard, setHeard] = useState<Partial<Record<CliKind, CliAgent>>>({});
+  useEffect(
+    () =>
+      props.cliAgents?.onAnswer((found) => {
+        setHeard((prev) => ({ ...prev, [found.kind]: found }));
+        if (found.state.status !== "ready") return;
+        setError((prev) => (prev?.signIn === found.kind ? null : prev));
+      }),
+    [props.cliAgents],
+  );
   const [pointWarnings, setPointWarnings] = useState<readonly string[]>([]);
   // Off for the first paint, so an earlier conversation is simply there and only news moves.
   const [live, setLive] = useState(false);
@@ -308,6 +348,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     const onSent = props.onSending?.(isChecked ? [] : changed);
     let failed = true;
     setError(null);
+    setHeard({});
     setPointWarnings([]);
     litPoint.clearAll();
     setDraft(left);
@@ -364,14 +405,20 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       await agent.sendMessage({ project_id: projectId, prompt: withContext(text, attachments) });
       failed = false;
     } catch (err) {
+      const { code, message } = parseErrorPayload(err);
+      // It comes back to be sent again once signed in.
+      const signedOut = code === "AGENT_SIGNED_OUT" ? agentStatus?.cli : null;
       setDraft((now) => {
         const isBlank = now.text.trim() === "" && now.attachments.length === 0;
         // Nothing else shows a message that was never recorded.
-        return !isBlank && lastPrompt.current > before ? now : joinDrafts(sent, now);
+        const isKept = !signedOut && !isBlank && lastPrompt.current > before;
+        return isKept ? now : joinDrafts(sent, now);
       });
-      const { code, message } = parseErrorPayload(err);
       if (code === TURN_CANCELLED) return;
-      setError({ text: message, about: isChecked ? null : subject.current });
+      const about = isChecked ? null : subject.current;
+      if (!signedOut) return setError({ text: message, about });
+      const fix = <SignInFix kind={signedOut} after=", then send it again" />;
+      setError({ title: "Sign in again.", text: fix, about, signIn: signedOut });
     } finally {
       onSent?.(failed);
       setStreaming(false);
@@ -463,13 +510,19 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           </>
         );
       case "stopped":
-        return <p className="crt-chat-aside">Stopped</p>;
-      case "error":
+        return (
+          <p className="crt-chat-aside">{row.chatEnded ? `Stopped. ${STARTS_OVER}` : "Stopped"}</p>
+        );
+      case "error": {
+        const said = row.message.replace(/\.?$/, ".");
         return (
           <SlimAlert tone="danger" title="The agent couldn't finish.">
-            {row.message}
+            {row.chatEnded && !/next message|new chat/i.test(said)
+              ? `${said} ${STARTS_OVER}`
+              : row.message}
           </SlimAlert>
         );
+      }
       case "proposal":
         return row.proposal ? (
           <ChatProposalCard
@@ -538,6 +591,25 @@ export function AgentChatPane(props: AgentChatPaneProps) {
 
   const offered = isChecking ? undefined : props.onSetUpAgent;
   const setUp = agent && agentStatus?.configured === false ? offered : undefined;
+  const agentMenu = agent && !isChecking && props.cliAgents && (
+    <AgentMenu
+      agents={props.cliAgents}
+      status={agentStatus}
+      onStatus={(next) => {
+        setError(null);
+        props.onAgentStatus?.(next);
+      }}
+      onSettings={() => props.onSetUpAgent?.()}
+      onError={(text) => setError({ text, about: null })}
+      losesChat={talked}
+      busy={streaming}
+    />
+  );
+  // Said before anything is sent, as a send would only come back.
+  const used = agentStatus?.cli;
+  const signedOut = used && heard[used]?.state.status === "signed_out" && used;
+  const notice =
+    error ?? (signedOut ? { title: "Sign in again.", text: <SignInFix kind={signedOut} /> } : null);
   // Hidden once anything is typed, so a starter never replaces the user's words.
   const isHidden = streaming || draft.text !== "";
   const isEmpty = rows.length === 0;
@@ -633,16 +705,17 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             {pointWarnings.join(" ")}
           </SlimAlert>
         )}
-        {error && (
+        {notice && (
           <SlimAlert
             tone="danger"
-            title="That didn't work."
+            title={notice.title ?? "That didn't work."}
             actions={
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => {
                   setError(null);
+                  setHeard({});
                   inputRef.current?.focus();
                 }}
               >
@@ -650,7 +723,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
               </Button>
             }
           >
-            {error.text}
+            {notice.text}
           </SlimAlert>
         )}
         {!isEmpty && starters}
@@ -685,8 +758,9 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           onSend={() => void send()}
           onStop={stop}
           agentStatus={agentStatus}
+          agentMenu={agentMenu}
           isChecking={isChecking}
-          onSetUpAgent={agent && offered}
+          onSetUpAgent={agent && !agentMenu ? offered : undefined}
           onNewChat={
             agent && talked
               ? () =>

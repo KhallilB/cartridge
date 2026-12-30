@@ -14,20 +14,20 @@ import type { AgentStatus, CliAgent, CliKind, CliModel } from "../ipc/types";
 import { ByHand, TerminalAgents } from "../mcp/TerminalAgents";
 import { SlimAlert } from "../ui/SlimAlert";
 import { AgentOnboarding } from "./AgentOnboarding";
-import { BILLED, CLI_NAMES } from "./agents";
+import { BILLED, CLI_NAMES, SIGN_IN } from "./agents";
 import "./chat.css";
 
 const CHOICES = [
   {
     kind: "claude_code",
     name: CLI_NAMES.claude_code,
-    signIn: "claude auth login",
+    signIn: SIGN_IN.claude_code,
     install: "https://code.claude.com/docs/en/setup",
   },
   {
     kind: "codex",
     name: CLI_NAMES.codex,
-    signIn: "codex login",
+    signIn: SIGN_IN.codex,
     install: "https://developers.openai.com/codex/cli",
   },
 ] as const;
@@ -45,7 +45,7 @@ const UNASKED: Row = { look: null, waiting: null };
 
 const WARN_BEFORE_MS = 7 * 86_400_000;
 /** The Select shows a placeholder for an empty value. */
-const OWN_DEFAULT = "cartridge:default";
+export const OWN_DEFAULT = "cartridge:default";
 
 export interface AgentPickerProps {
   readonly agents: CliAgentAccess;
@@ -379,7 +379,7 @@ function AgentControls({ choice, row, savedModel, onModel, onCheck, onLocate }: 
 }
 
 /** An agent's own models. With no default among them, "Default model" stands for its own. */
-function modelChoices(models: readonly CliModel[], saved: string | null) {
+export function modelChoices(models: readonly CliModel[], saved: string | null) {
   const own = models.find((model) => model.isDefault);
   const options = models.map(({ id, name }) => ({ value: id, label: name }));
   if (!own) options.unshift({ value: OWN_DEFAULT, label: "Default model" });

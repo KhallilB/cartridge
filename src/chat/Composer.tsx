@@ -52,6 +52,8 @@ export interface ComposerProps {
   readonly onStop: () => void;
   readonly agentStatus: AgentStatus | null;
   readonly onSetUpAgent?: () => void;
+  /** Takes the place of the setup button. */
+  readonly agentMenu?: ReactNode;
   /** Holds Send while first use is asking the agents. */
   readonly isChecking?: boolean;
   /** Pointing on the map, where there is one. */
@@ -311,6 +313,7 @@ export function Composer(props: ComposerProps) {
         onKeyDown={onKeyDown}
       />
       <div className="crt-composer-bar" data-points={points.length > 0}>
+        {props.agentMenu}
         {props.isChecking && <output className="wb-palette-meta">Checking your agents…</output>}
         {props.onSetUpAgent && (
           <Button

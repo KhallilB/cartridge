@@ -362,6 +362,7 @@ impl AgentHost {
         );
         let prompt = format!("Active Cartridge project_id: {project_id}\n\n{prompt}");
         messages.push(ChatMessage::User(prompt.clone()));
+        let mut chat_ended = false;
         let res = match &agent {
             SavedAgent::Api(cfg) => {
                 self.run_loop(
@@ -382,7 +383,8 @@ impl AgentHost {
                 };
                 let start = self.start_program(*cli, model.clone(), &project_id, &turn.program);
                 let on_text = |text: &str| self.emit_text(&project_id, &turn_id, text);
-                let answer = turn.program.ask(start, question, on_text).await;
+                let (answer, ended) = turn.program.ask(start, question, on_text).await;
+                chat_ended = ended;
                 answer.map(|(content, tool_calls)| AgentTurnReply {
                     turn_id: turn_id.clone(),
                     content,
@@ -403,7 +405,12 @@ impl AgentHost {
             Err(e) => self.emit(
                 &project_id,
                 StudioEventKind::AgentError,
-                json!({ "turn_id": turn_id, "code": e.code(), "message": e.to_string() }),
+                json!({
+                    "turn_id": turn_id,
+                    "code": e.code(),
+                    "message": e.to_string(),
+                    "chat_ended": chat_ended,
+                }),
             ),
         }
         res

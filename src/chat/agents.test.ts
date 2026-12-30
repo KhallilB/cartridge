@@ -69,4 +69,13 @@ describe("shareChecks", () => {
     void shared.check("codex");
     expect(agents.check).toHaveBeenCalledTimes(2);
   });
+
+  it("drops an answer it was keeping when a program is picked", async () => {
+    const agents = makeAgents();
+    const shared = shareChecks(agents);
+    shared.answerNext(found);
+    await shared.pickProgram("codex");
+    await shared.check("codex");
+    expect(agents.check).toHaveBeenCalledTimes(1);
+  });
 });

@@ -36,3 +36,10 @@ it("caps points and textarea by chat height and keeps the composer unclipped in 
     /max-block-size: min\(40vh, \d+cqh\);/,
   );
 });
+
+it("keeps a long agent menu inside the window", () => {
+  const rule = (selector: string) => css.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
+  const menu = rule(".crt-agent-menu");
+  expect(menu).toMatch(/max-height: var\(--available-height\);/);
+  expect(menu).toMatch(/overflow-y: auto;/);
+});

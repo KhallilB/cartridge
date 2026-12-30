@@ -699,6 +699,8 @@ export function App({
                   onMap={shownOnMap}
                   canEdit={can("entity_edit")}
                   onSetUpAgent={openAgents}
+                  cliAgents={cliAgents}
+                  onAgentStatus={setAgentStatus}
                   escapeCloses={escapeCloses}
                   links={links}
                   adjustments={adjustments}

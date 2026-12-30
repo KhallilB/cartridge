@@ -38,7 +38,7 @@ import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { AgentNote, AgentStatus, SuggestedStatus } from "./AgentNote";
 import { MapContextMenu, type MapMenuTarget } from "./MapContextMenu";
-import { HeldNotice, MapEditor, countFields } from "./MapEditor";
+import { HeldNotice, MapEditor, SetAsideNotice, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
 import { MapReview, WaitingFor } from "./MapReview";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
@@ -58,6 +58,7 @@ import {
 import { mapLayout } from "./mapLayout";
 import { METATILE_PX } from "./mapModel";
 import { type MapStore, type Pick, escapeStep, useMapState } from "./mapStore";
+import { canIdsMove } from "./movedIds";
 import { isDrawnAlike, sidesOf } from "./place";
 import { type LastPoint, type MapPoint, type MapPoints, pointArea, pointAt } from "./points";
 import { useMapView } from "./useMapLook";
@@ -227,6 +228,7 @@ export function MapViewer({
   const view = useMapState(store, (state) => state.camera);
   const least = useMapState(store, (state) => state.least);
   const draft = useMapState(store, (state) => state.draft);
+  const setAside = useMapState(store, (state) => state.setAside);
   const discards = useMapState(store, (state) => state.discards);
   const saved = useMapState(store, (state) => state.saved);
   const place = useMapState(store, (state) => state.place);
@@ -309,6 +311,16 @@ export function MapViewer({
       active = false;
     };
   }, [client, headRev, projectId, store]);
+
+  // Before the editor can show or save your changes on whoever has that id in this version.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another pick or draft is read again.
+  useLayoutEffect(() => {
+    if (look.status !== "ready") return;
+    const { madeFor } = store.getSnapshot();
+    const canMove = madeFor !== null && canIdsMove(proposals, madeFor.rev, rev);
+    const isChanged = draft.length > 0 || edits.hasOwn();
+    store.dispatch({ type: "read", look: look.value, rev, isChanged, canMove });
+  }, [look, rev, proposals, pick, draft, edits, store]);
 
   const { onUnsavedChange } = edits;
   const unsaved = draft.length > 0;
@@ -932,6 +944,13 @@ export function MapViewer({
                 <SlimAlert tone="info" title="The review closed.">
                   {ended.why}
                 </SlimAlert>
+              )}
+              {setAside.length > 0 && (
+                <SetAsideNotice
+                  setAside={setAside}
+                  schemas={schemas}
+                  onSeen={() => store.dispatch({ type: "seenSetAside" })}
+                />
               )}
               {/* Always there, so that a pick made on the map is read out. */}
               <div className="crt-map-picked" aria-live="polite">

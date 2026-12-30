@@ -6,7 +6,7 @@ import type { EntitySchema } from "../ipc/types";
 import type { PreviewRecord, RecordRef } from "../outcome/model";
 import { type Camera, ZOOM_MIN, sameCamera } from "./camera";
 import { dropFields, mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
-import type { Square } from "./look";
+import { type MapLook, type MapMark, type Square, markKey } from "./look";
 import { type Lit, type Place, moveTo, nearest, sameSquare, standsAt } from "./place";
 
 /** Someone or something on a map. `key` is its `markKey`. */
@@ -42,6 +42,20 @@ export interface Review {
   readonly away?: Pick | undefined;
 }
 
+/** Whoever your changes are to, as version `rev` of a map had them. */
+interface MadeFor {
+  readonly mapId: string;
+  readonly rev: number;
+  readonly mark: MapMark;
+}
+
+/** Changes that lost their record, as someone else can have its id now. */
+export interface SetAside {
+  readonly name: string;
+  /** None when it was only half-typed text. */
+  readonly edits: readonly RecordEdit[];
+}
+
 /** What the agent points to: someone, a square, or with neither the whole map. */
 export interface AgentLook {
   readonly mapId: string;
@@ -65,6 +79,9 @@ export interface MapState {
   readonly least: number;
   /** Your unsaved changes. They outlast a new version and the map itself. */
   readonly draft: readonly RecordEdit[];
+  readonly madeFor: MadeFor | null;
+  /** Kept until you have seen them. */
+  readonly setAside: readonly SetAside[];
   /** How often they were discarded, which half-typed text goes by. */
   readonly discards: number;
   /** Whoever was saved last, and as which version. */
@@ -139,6 +156,17 @@ export type MapAction =
       readonly now: readonly PreviewRecord[];
       readonly schemas?: readonly EntitySchema[];
     }
+  /** The open map was read. */
+  | {
+      readonly type: "read";
+      readonly look: MapLook;
+      readonly rev: number;
+      /** Whether anything of yours is unsaved, half-typed text too. */
+      readonly isChanged: boolean;
+      /** Whether ids can be someone else's since the changes were made. */
+      readonly canMove: boolean;
+    }
+  | { readonly type: "seenSetAside" }
   | { readonly type: "place"; readonly key: string; readonly place: MapState["place"] }
   | { readonly type: "dragStart"; readonly key: string; readonly from: Square }
   | { readonly type: "dragTo"; readonly to: Square }
@@ -198,6 +226,8 @@ const CLOSED: MapState = {
   camera: null,
   least: ZOOM_MIN,
   draft: [],
+  madeFor: null,
+  setAside: [],
   discards: 0,
   saved: null,
   place: undefined,
@@ -249,6 +279,25 @@ function finish(state: MapState): MapState {
   return place ? withChange(left, moveTo(draft, place, drag.to)) : left;
 }
 
+/** Goes on with your changes only while they are sure to be to the same one. */
+function readAgain(state: MapState, read: Extract<MapAction, { type: "read" }>): MapState {
+  const { look, rev, isChanged, canMove } = read;
+  const { draft, madeFor, pick } = state;
+  const mapId = look.map.id;
+  const isLeft = pick !== null && madeFor !== null && pick.key !== markKey(madeFor.mark);
+  const held = isChanged && !isLeft ? madeFor : null;
+  if (held && held.mapId !== mapId) return state;
+  const key = held ? markKey(held.mark) : pick?.key;
+  const mark = look.marks.find((each) => markKey(each) === key);
+  if (!mark) return held ? state : { ...state, madeFor: null };
+  const next = { ...state, madeFor: { mapId, rev, mark } };
+  if (!held || !canMove || JSON.stringify(held.mark) === JSON.stringify(mark)) return next;
+  const setAside = [...state.setAside, { name: held.mark.name, edits: draft }];
+  // Whoever has the id now was never picked.
+  const left = mapReducer(mapReducer(next, { type: "discard" }), { type: "clearPick" });
+  return { ...left, setAside, madeFor: null };
+}
+
 /** With nobody picked there is nothing to follow. Only the whole map rests below half a step. */
 const unfollowed = ({ follow, camera }: MapState): MapState["follow"] => {
   if (follow !== "change") return follow;
@@ -264,6 +313,8 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         pick: null,
         follow: action.mapId === state.mapId ? unfollowed(state) : "whole",
         draft: state.draft,
+        madeFor: state.madeFor,
+        setAside: state.setAside,
         discards: state.discards,
         saved: state.saved,
         place: undefined,
@@ -312,6 +363,10 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       };
     case "rebase":
       return withDraft(state, rebaseEdits(state.draft, action.now, action.schemas));
+    case "read":
+      return readAgain(state, action);
+    case "seenSetAside":
+      return { ...state, setAside: [] };
     case "place": {
       // Whoever was picked before can still report.
       if (action.key !== state.pick?.key) return state;

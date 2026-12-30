@@ -1250,6 +1250,75 @@ describe("A new version", () => {
     expect(questions()).toEqual([]);
   });
 
+  type Person = Mark & { name: string; record?: { schema_id: string; id: string } };
+  /** Version 1 is a saved suggestion for linked records, which isn't a change to values. */
+  const saveLinked = (change: (people: Person[]) => Person[]) =>
+    openMap(async (name, params, usual) => {
+      const reply = await usual();
+      if (name === "map_look" && params.rev !== 0) {
+        const { look, ...rest } = reply as { look: { marks: Person[] } };
+        return { ...rest, look: { ...look, marks: change(look.marks) } };
+      }
+      if (name !== "proposal_list") return reply;
+      const patches = [{ offset: 4, bytes: [1] }];
+      return (reply as { expected_revision: number }[]).map((each) =>
+        each.expected_revision === 0
+          ? { ...each, patch_json: JSON.stringify({ kind: "byte_patches", patches }) }
+          : each,
+      );
+    });
+  /** The first one is deleted, so the next one gets their id. */
+  const deleteFirst = ([first, next, ...rest]: Person[]) => [
+    { ...next, record: first?.record } as Person,
+    ...rest,
+  ];
+  const MOVED = "Not carried over.";
+
+  it("never puts your changes on whoever has their id now, and says whose they were", async () => {
+    const { saveElsewhere, names } = await saveLinked(deleteFirst);
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    await waitFor(() => expect(pickedName()).not.toBe("MOSS WARDEN"));
+    await pick(/Keeper/);
+    await waitFor(async () => expect((await box("On the map", "Sight")).readOnly).toBe(false));
+    expect((await box("On the map", "Sight")).value).not.toBe("6");
+    await says("No changes");
+    const said = (await screen.findByText(MOVED)).closest("[role=status]")?.textContent;
+    expect(said).toContain("Your 1 change to MOSS WARDEN (Sight)");
+    expect(names()).toEqual([]);
+    // It stays until you have seen it, also when you go on.
+    fireEvent.click(button("‹ On this map"));
+    expect(questions()).toEqual([]);
+    fireEvent.click(button("Got it"));
+    expect(screen.queryByText(MOVED)).toBeNull();
+    expect(document.querySelector(".crt-map-viewer")?.contains(document.activeElement)).toBe(true);
+  });
+
+  it("never leaves half-typed text for whoever has their id now", async () => {
+    const { saveElsewhere } = await saveLinked(deleteFirst);
+    await pick();
+    await type("On the map", "Badge", "0");
+    await says("1 change, not saved");
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    const said = (await screen.findByText(MOVED)).closest("[role=status]")?.textContent;
+    expect(said).toContain("What you were typing for MOSS WARDEN");
+    expect(pickedName()).toBeUndefined();
+  });
+
+  it("keeps your changes when linked records are saved and nobody moved", async () => {
+    const { saveElsewhere } = await saveLinked((people) => people);
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await waitFor(async () => expect((await box("On the map", "Sight")).value).toBe("6"));
+    await says("1 change, not saved");
+    expect(screen.queryByText(MOVED)).toBeNull();
+  });
+
   it("keeps the focus on the map when whoever is picked is gone from it", async () => {
     const { saveElsewhere } = await openMap(async (name, params, usual) => {
       const reply = await usual();

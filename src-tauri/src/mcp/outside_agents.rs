@@ -66,10 +66,7 @@ impl AgentPlaces {
         };
         let home = folder("HOME")
             .or_else(|| folder("USERPROFILE"))
-            .ok_or_else(|| ErrorPayload {
-                code: "IO_ERROR".into(),
-                message: "The home folder is not set.".into(),
-            })?;
+            .ok_or_else(|| ErrorPayload::new("IO_ERROR", "The home folder is not set."))?;
         let path = env::var_os("PATH").unwrap_or_default();
         let mut bin_dirs: Vec<PathBuf> = env::split_paths(&path).collect();
         // An app opened from Finder gets a short PATH without these.

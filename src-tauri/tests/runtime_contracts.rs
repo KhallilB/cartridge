@@ -9,6 +9,7 @@ use cartridge_lib::adapters::gen3_engine::Gen3Adapter;
 use cartridge_lib::emulator::service::EmulatorService;
 use cartridge_lib::persistence::battery_saves::BatterySaveStore;
 use cartridge_lib::persistence::store::ProjectStore;
+use cartridge_lib::runtime::authoring::register_authoring_commands;
 use cartridge_lib::runtime::emulator::register_emulator_commands;
 use cartridge_lib::runtime::entities::{register_entity_commands, AdapterCatalog};
 use cartridge_lib::runtime::events::EventBus;
@@ -55,6 +56,8 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
         .expect("register project commands");
     register_entity_commands(&mut reg, Arc::clone(&platform), catalog.clone())
         .expect("register entity commands");
+    register_authoring_commands(&mut reg, Arc::clone(&platform), catalog.clone())
+        .expect("register authoring commands");
     register_patch_commands(&mut reg, platform, catalog, dir.0.join("patches"))
         .expect("register patch commands");
     let saves = BatterySaveStore::open(&dir.0).expect("open battery saves");

@@ -75,7 +75,9 @@ impl JsonRpcError {
     pub fn from_runtime(err: &RuntimeError) -> Self {
         let code = match err {
             RuntimeError::UnknownCommand(_) => ERR_METHOD_NOT_FOUND,
-            RuntimeError::InvalidParams(_) | RuntimeError::EditRefused(_) => ERR_INVALID_PARAMS,
+            RuntimeError::InvalidParams(_)
+            | RuntimeError::AuthoringValidation { .. }
+            | RuntimeError::EditRefused(_) => ERR_INVALID_PARAMS,
             RuntimeError::LocalApprovalRequired { .. } => ERR_LOCAL_APPROVAL_REQUIRED,
             RuntimeError::CapabilityDenied { .. }
             | RuntimeError::GameLacks(_)
@@ -93,10 +95,7 @@ impl JsonRpcError {
 
     pub fn to_payload(&self) -> ErrorPayload {
         let code = self.data.as_ref().and_then(|data| data["code"].as_str());
-        ErrorPayload {
-            code: code.unwrap_or("INTERNAL").into(),
-            message: self.message.clone(),
-        }
+        ErrorPayload::new(code.unwrap_or("INTERNAL"), self.message.clone())
     }
 
     pub fn cancelled() -> Self {

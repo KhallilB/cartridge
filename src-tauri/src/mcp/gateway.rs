@@ -191,10 +191,7 @@ impl McpGateway {
             ctx.publish(project_id, kind, payload)
         };
         let Some(call) = message.next_call() else {
-            let refused = |message: &str| ErrorPayload {
-                code: "OUT_OF_CALLS".into(),
-                message: message.into(),
-            };
+            let refused = |message: &str| ErrorPayload::new("OUT_OF_CALLS", message);
             // Shown as a step, so the screen keeps the words written before it.
             // The window folds a run of these by the `-call-refused` ending.
             let id = format!("{turn_id}-call-refused");
@@ -295,6 +292,7 @@ fn tool_answer(outcome: Result<Value, RuntimeError>) -> Result<Value, JsonRpcErr
             | RuntimeError::ReadOnlyRecords(_)
             | RuntimeError::RecordsLost(_)
             | RuntimeError::InvalidParams(_)
+            | RuntimeError::AuthoringValidation { .. }
             | RuntimeError::Persistence(_)
             | RuntimeError::Emulator(_)),
         ) => CallToolResult::err(&err.to_agent_payload())?,

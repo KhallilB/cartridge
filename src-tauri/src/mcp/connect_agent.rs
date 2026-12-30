@@ -14,10 +14,7 @@ use crate::mcp::McpServerHandle;
 use crate::runtime::registry::ErrorPayload;
 
 fn refuse(code: &str, message: impl Into<String>) -> ErrorPayload {
-    ErrorPayload {
-        code: code.into(),
-        message: message.into(),
-    }
+    ErrorPayload::new(code, message)
 }
 
 /// Adds or replaces the `cartridge` entry in one agent's settings, and nothing else (ADR-0014).

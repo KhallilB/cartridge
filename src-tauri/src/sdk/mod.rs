@@ -11,7 +11,7 @@ pub use asset::{AssetInput, AssetSpec, EncodedGbaAsset, PaletteMode};
 pub use game::{
     AdapterError, AuthoringDiagnostic, AuthoringMutation, BaseProvenance, BytePatch,
     DiagnosticSeverity, EntityId, EntityRecord, EntitySummary, FieldLocation, GameAdapter,
-    ProfileMatch, StagedEdit, UNKNOWN_GAME,
+    ProfileMatch, StagedAuthoring, StagedEdit, UNKNOWN_GAME,
 };
 pub use map_look::{Direction, MapLook, MapMark, MarkKind, Reach, RecordRef};
 pub use platform::{BoundedDiff, ByteDiffHunk, PlatformAdapter, PlatformError, RomHeader};

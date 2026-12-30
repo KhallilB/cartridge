@@ -293,6 +293,8 @@ impl FreeSpaceRange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FreeSpaceError {
     Unconfigured,
+    /// Something live there has an unknown size, so nothing can be placed safely.
+    Blocked(String),
     Exhausted {
         requested: usize,
         align: usize,
@@ -342,6 +344,7 @@ impl FreeSpaceError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Unconfigured => "FREE_SPACE_UNCONFIGURED",
+            Self::Blocked(_) => "FREE_SPACE_BLOCKED",
             Self::Exhausted { .. } => "FREE_SPACE_EXHAUSTED",
             Self::InvalidRange { .. }
             | Self::OverlappingRanges { .. }
@@ -363,6 +366,7 @@ impl fmt::Display for FreeSpaceError {
             Self::Unconfigured => {
                 f.write_str("FREE_SPACE_UNCONFIGURED: no free-space ranges declared in profile")
             }
+            Self::Blocked(why) => f.write_str(why),
             Self::Exhausted { requested, align } => write!(
                 f,
                 "FREE_SPACE_EXHAUSTED: no free-space range can fit {requested} bytes (align {align})"
@@ -522,6 +526,7 @@ pub struct AllocationSession<'a> {
     allocations: Vec<Range<usize>>,
     guarded_allocations: Vec<Range<usize>>,
     patched_sites: Vec<Range<usize>>,
+    blocked: Option<String>,
 }
 
 impl<'a> AllocationSession<'a> {
@@ -533,7 +538,17 @@ impl<'a> AllocationSession<'a> {
             allocations: Vec::new(),
             guarded_allocations: Vec::new(),
             patched_sites: Vec::new(),
+            blocked: None,
         }
+    }
+
+    /// Refuses every allocation from now on, for this reason.
+    pub fn block(&mut self, why: String) {
+        self.blocked = Some(why);
+    }
+
+    pub fn blocked(&self) -> Option<&str> {
+        self.blocked.as_deref()
     }
 
     pub fn base_rom(&self) -> &'a [u8] {
@@ -613,6 +628,9 @@ impl<'a> AllocationSession<'a> {
     fn find_slot(&self, len: usize, align: usize) -> Result<Slot, FreeSpaceError> {
         if self.ranges.is_empty() {
             return Err(FreeSpaceError::Unconfigured);
+        }
+        if let Some(why) = &self.blocked {
+            return Err(FreeSpaceError::Blocked(why.clone()));
         }
         if len == 0 {
             return Err(FreeSpaceError::InvalidAllocation {

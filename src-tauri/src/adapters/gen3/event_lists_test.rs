@@ -414,3 +414,21 @@ fn ordinary_commands_are_measured_with_all_they_lead_to() {
         try_growing_a_party(&game).unwrap_or_else(|e| panic!("{what}: {e}"));
     }
 }
+
+#[test]
+fn a_party_that_cant_grow_beside_an_unread_script_says_why() {
+    let game = person_runs(&[0xE0, 0x02]);
+    let refused = try_growing_a_party(&game).expect_err("refused").to_string();
+    assert!(refused.contains("can't read to its end"), "{refused}");
+    let view = game
+        .adapter
+        .view_entity_with_base(&game.rom, "trainers", &"1".into(), Some(game.original()))
+        .expect("view");
+    let reasons: Vec<_> = view
+        .limits
+        .values()
+        .filter_map(|l| l.reason.as_deref())
+        .collect();
+    let is_true = |why: &&str| why.contains("can't read to its end");
+    assert!(reasons.iter().any(is_true), "{reasons:?}");
+}

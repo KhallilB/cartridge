@@ -187,7 +187,7 @@ pub(super) fn script_uses(
 pub(crate) struct EventSpace {
     pub(crate) lists: Vec<Range<usize>>,
     pub(crate) scripts: Vec<Range<usize>>,
-    /// Who runs a script there whose size can't be read. Nothing can be added safely until then.
+    /// Why the size of something there isn't known. Nothing can be added safely until it is.
     pub(crate) unreadable: Option<String>,
 }
 
@@ -216,8 +216,10 @@ pub(crate) fn live_event_space(
             Some(spans) => space.scripts.extend(spans),
             None => {
                 let ((bank, index), nth) = (user.place, user.nth.saturating_add(1));
-                let who = format!("{} {nth} on map {bank}:{index}", user.list.one);
-                space.unreadable.get_or_insert(who);
+                let one = user.list.one;
+                space.unreadable.get_or_insert(format!(
+                    "{one} {nth} on map {bank}:{index} runs a script Cartridge can't read to its end"
+                ));
             }
         }
     }

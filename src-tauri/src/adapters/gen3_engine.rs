@@ -1120,10 +1120,8 @@ impl Gen3Adapter {
         for span in events.lists.into_iter().chain(events.scripts) {
             session.reserve_span(span);
         }
-        if events.unreadable.is_some() {
-            for range in &self.profile.free_space {
-                session.reserve_span(range.span());
-            }
+        if let Some(why) = events.unreadable {
+            session.block(format!("{why}, so adding anything could overwrite it"));
         }
         session
     }
@@ -1134,18 +1132,18 @@ impl Gen3Adapter {
             return EventSpace::default();
         };
         live_event_space(rom, maps, &self.profile.free_space).unwrap_or_else(|_| EventSpace {
-            unreadable: Some("Something".into()),
+            unreadable: Some("Cartridge can't read this game's maps".into()),
             ..EventSpace::default()
         })
     }
 
     /// Why nothing can be added to free space, if a script there has an unknown size.
     fn blocked_free_space(&self, rom: &[u8]) -> Option<AuthoringDiagnostic> {
-        let who = self.event_space(rom).unreadable?;
+        let why = self.event_space(rom).unreadable?;
         Some(problem(
             "LIVE_SCRIPT_UNREADABLE",
             "",
-            format!("{who} runs a script Cartridge can't read to its end, so adding anything could overwrite it"),
+            format!("{why}, so adding anything could overwrite it"),
             "Go back to a version before that script changed, or point them at another script.",
         ))
     }

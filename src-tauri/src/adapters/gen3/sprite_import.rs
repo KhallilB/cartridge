@@ -888,6 +888,52 @@ fn verify_retained_entry_bytes(
             "sprite entry at 0x{cur_entry_offset:X} modified retained bytes outside frame pointer"
         ));
     }
+    let anims_ptr = u32_at(orig, 24).map_err(|e| format!("cannot read base anims pointer: {e}"))?;
+    if anims_ptr == 0 {
+        return Ok(());
+    }
+    let anims_off = gba_ptr_to_offset(anims_ptr, base.len())
+        .map_err(|e| format!("invalid base anims table pointer: {e}"))?;
+    let orig_anim0_slot = rom_slice(base, anims_off, 4)
+        .map_err(|e| format!("cannot read base anims[0] at 0x{anims_off:X}: {e}"))?;
+    let cur_anim0_slot = rom_slice(rom, anims_off, 4)
+        .map_err(|e| format!("cannot read anims[0] at 0x{anims_off:X}: {e}"))?;
+    if cur_anim0_slot != orig_anim0_slot {
+        return Err(format!(
+            "animation table entry at 0x{anims_off:X} diverged from base ROM"
+        ));
+    }
+    let anim0_ptr =
+        read_u32(base, anims_off).map_err(|e| format!("cannot decode base anims[0]: {e}"))?;
+    let anim0_off = gba_ptr_to_offset(anim0_ptr, base.len())
+        .map_err(|e| format!("invalid base default animation pointer: {e}"))?;
+    let mut stream_len = 0usize;
+    for step in 0..MAX_ANIM_CMDS {
+        let cmd_off = step
+            .checked_mul(ANIM_CMD_SIZE)
+            .and_then(|d| anim0_off.checked_add(d))
+            .ok_or_else(|| "animation command offset overflow".to_string())?;
+        let Ok(orig_cmd) = rom_slice(base, cmd_off, ANIM_CMD_SIZE) else {
+            break;
+        };
+        stream_len = stream_len
+            .checked_add(ANIM_CMD_SIZE)
+            .ok_or_else(|| "animation stream length overflow".to_string())?;
+        if u16_at(orig_cmd, 0).is_ok_and(|v| v >= ANIM_CMD_CONTROL_MIN) {
+            break;
+        }
+    }
+    if stream_len > 0 {
+        let orig_stream = rom_slice(base, anim0_off, stream_len)
+            .map_err(|e| format!("cannot read base animation stream at 0x{anim0_off:X}: {e}"))?;
+        let cur_stream = rom_slice(rom, anim0_off, stream_len)
+            .map_err(|e| format!("cannot read animation stream at 0x{anim0_off:X}: {e}"))?;
+        if cur_stream != orig_stream {
+            return Err(format!(
+                "animation stream at 0x{anim0_off:X} diverged from base ROM"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -2141,6 +2187,65 @@ mod tests {
         let err = adapter
             .import_sprite(&grown, "trainers", 1, &spec, Some(prov))
             .expect_err("reject in-place compressed tile growth");
+        assert!(matches!(
+            err,
+            SpriteImportError::Adapter(AdapterError::DowngradedToLayer1(_))
+        ));
+    }
+
+    #[test]
+    fn verify_rom_fails_closed_when_object_sprite_anim_table_entry_is_tampered() {
+        let (mut base_rom, mut adapter, _) = sprite_fixture(true);
+        let anims_table_at = 0x2C00usize;
+        let anim0_at = 0x2C10usize;
+        let rogue_anim_at = 0x2C40usize;
+        point_to(&mut base_rom, anims_table_at, anim0_at);
+        put16(&mut base_rom, anim0_at, 0);
+        put16(&mut base_rom, anim0_at + 4, 0xFFFF);
+        point_to(&mut base_rom, OW_ENTRY_UNIQUE_AT + 24, anims_table_at);
+
+        let base_sha = GbaPlatformAdapter::new()
+            .probe_header(&base_rom)
+            .expect("probe")
+            .sha256;
+        let mut profile = adapter.profile().clone();
+        profile.base_sha256 = base_sha.clone();
+        adapter = Gen3Adapter::from_profile(profile).expect("rebuild adapter");
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        // Tamper the first pointer inside the animation table to another in-bounds stream.
+        let mut tampered = base_rom.clone();
+        put16(&mut tampered, rogue_anim_at, 0);
+        put16(&mut tampered, rogue_anim_at + 4, 0xFFFF);
+        point_to(&mut tampered, anims_table_at, rogue_anim_at);
+
+        let header = GbaPlatformAdapter::new()
+            .probe_header(&tampered)
+            .expect("probe tampered");
+        assert!(!adapter
+            .match_rom_with_base(&header, &tampered, Some(prov))
+            .is_matched());
+
+        let existing_pal = adapter
+            .picture_palette(&base_rom, "map_people", 2)
+            .expect("palette");
+        let spec = AssetSpec {
+            input: AssetInput::Rgba {
+                width: 16,
+                height: 32,
+                bytes: vec![0u8; 16 * 32 * 4],
+            },
+            palette_mode: PaletteMode::PreservePalette {
+                palette_bgr555: existing_pal,
+            },
+            vram_safe_lz77: true,
+        };
+        let err = adapter
+            .import_sprite(&tampered, "map_people", 2, &spec, Some(prov))
+            .expect_err("reject tampered animation-table pointer");
         assert!(matches!(
             err,
             SpriteImportError::Adapter(AdapterError::DowngradedToLayer1(_))

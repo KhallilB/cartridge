@@ -210,6 +210,8 @@ fn import_object_sprite(
 
     if rom != base_rom {
         let base_layout = set.resolve_sprite(base_rom, index)?;
+        verify_retained_entry_bytes(rom, base_rom, layout.entry_offset, base_layout.entry_offset)
+            .map_err(AdapterError::CodecError)?;
         if layout.entry_offset != base_layout.entry_offset {
             verify_descendant_span(base_rom, free_space, layout.entry_offset, SPRITE_SIZE)?;
         }
@@ -870,6 +872,25 @@ pub(crate) fn live_picture_free_space_spans(
     spans
 }
 
+fn verify_retained_entry_bytes(
+    rom: &[u8],
+    base: &[u8],
+    cur_entry_offset: usize,
+    orig_entry_offset: usize,
+) -> Result<(), String> {
+    let cur = rom_slice(rom, cur_entry_offset, SPRITE_SIZE)
+        .map_err(|e| format!("cannot read sprite entry at 0x{cur_entry_offset:X}: {e}"))?;
+    let orig = rom_slice(base, orig_entry_offset, SPRITE_SIZE)
+        .map_err(|e| format!("cannot read base sprite entry at 0x{orig_entry_offset:X}: {e}"))?;
+    // Only bytes 28..32 (frame-table pointer) may change when detaching an entry.
+    if cur.get(0..28) != orig.get(0..28) || cur.get(32..36) != orig.get(32..36) {
+        return Err(format!(
+            "sprite entry at 0x{cur_entry_offset:X} modified retained bytes outside frame pointer"
+        ));
+    }
+    Ok(())
+}
+
 /// Verifies that any repointed picture payloads in a descendant ROM sit aligned inside declared
 /// rev-0 empty `[[free_space]]` without overlapping other repointed spans in `free_space_ledger`.
 pub(crate) fn verify_picture_free_space_integrity(
@@ -926,6 +947,16 @@ pub(crate) fn verify_picture_free_space_integrity(
                         let (_, comp_len) = decompress_lz77_with_len(rom, cur_tiles)
                             .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
                         check_span(set_id, cur_tiles, comp_len)?;
+                    } else {
+                        let (_, cur_len) = decompress_lz77_with_len(rom, cur_tiles)
+                            .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                        let (_, base_len) = decompress_lz77_with_len(base, base_tiles)
+                            .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
+                        if cur_len > base_len {
+                            return Err(format!(
+                                "picture set '{set_id}' {index}: in-place compressed tiles grew past base span ({cur_len} > {base_len})"
+                            ));
+                        }
                     }
                     let cur_pal = set
                         .colours_at(rom, index)
@@ -937,6 +968,16 @@ pub(crate) fn verify_picture_free_space_integrity(
                         let (_, comp_len) = decompress_lz77_with_len(rom, cur_pal)
                             .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
                         check_span(set_id, cur_pal, comp_len)?;
+                    } else {
+                        let (_, cur_len) = decompress_lz77_with_len(rom, cur_pal)
+                            .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                        let (_, base_len) = decompress_lz77_with_len(base, base_pal)
+                            .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
+                        if cur_len > base_len {
+                            return Err(format!(
+                                "picture set '{set_id}' {index}: in-place compressed palette grew past base span ({cur_len} > {base_len})"
+                            ));
+                        }
                     }
                 }
             }
@@ -948,6 +989,8 @@ pub(crate) fn verify_picture_free_space_integrity(
                     ) else {
                         continue;
                     };
+                    verify_retained_entry_bytes(rom, base, cur.entry_offset, orig.entry_offset)
+                        .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
                     if cur.entry_offset != orig.entry_offset {
                         check_span(set_id, cur.entry_offset, SPRITE_SIZE)?;
                     }
@@ -2003,5 +2046,104 @@ mod tests {
         assert_eq!(diags[0].code, "SPRITE_FRAME_SIZE_MISMATCH");
         assert_eq!(diags[0].severity, DiagnosticSeverity::Error);
         assert!(diags[0].suggested_fix.is_some());
+    }
+
+    #[test]
+    fn verify_rom_fails_closed_when_object_sprite_entry_anims_pointer_is_tampered() {
+        let (base_rom, adapter, base_sha) = sprite_fixture(true);
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        // Tamper entry offset 24..28 (anims pointer) to another in-bounds table.
+        let mut tampered = base_rom.clone();
+        let rogue_anims_table = 0x2C00usize;
+        let rogue_anim0 = 0x2C10usize;
+        point_to(&mut tampered, rogue_anims_table, rogue_anim0);
+        put16(&mut tampered, rogue_anim0, 0);
+        put16(&mut tampered, rogue_anim0 + 4, 0xFFFF);
+        point_to(&mut tampered, OW_ENTRY_UNIQUE_AT + 24, rogue_anims_table);
+
+        let header = GbaPlatformAdapter::new()
+            .probe_header(&tampered)
+            .expect("probe tampered");
+        assert!(!adapter
+            .match_rom_with_base(&header, &tampered, Some(prov))
+            .is_matched());
+
+        let existing_pal = adapter
+            .picture_palette(&base_rom, "map_people", 2)
+            .expect("palette");
+        let spec = AssetSpec {
+            input: AssetInput::Rgba {
+                width: 16,
+                height: 32,
+                bytes: vec![0u8; 16 * 32 * 4],
+            },
+            palette_mode: PaletteMode::PreservePalette {
+                palette_bgr555: existing_pal,
+            },
+            vram_safe_lz77: true,
+        };
+        let err = adapter
+            .import_sprite(&tampered, "map_people", 2, &spec, Some(prov))
+            .expect_err("reject tampered anims pointer");
+        assert!(matches!(
+            err,
+            SpriteImportError::Adapter(AdapterError::DowngradedToLayer1(_))
+        ));
+    }
+
+    #[test]
+    fn verify_rom_fails_closed_when_inplace_compressed_tiles_grow_past_base_span() {
+        let (base_rom, adapter, base_sha) = sprite_fixture(true);
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        // Overwrite trainer slot 1's in-place LZ77 stream (the last blob in TRAINER_DATA_AT, so
+        // PictureReader::open still succeeds) at the exact same rev-0 pointer with a longer stream.
+        let PictureSetConfig::CompressedTiles(cfg) = &adapter.profile().picture_sets["trainers"]
+        else {
+            panic!("expected CompressedTiles");
+        };
+        let orig_tiles_off = cfg.tiles_at(&base_rom, 1).expect("orig tiles off");
+        let (_, orig_len) = decompress_lz77_with_len(&base_rom, orig_tiles_off).expect("orig len");
+        let noisy_indices: Vec<u8> = (0..64 * 64)
+            .map(|i| (((i * 7) ^ (i >> 3)) & 0x0F) as u8)
+            .collect();
+        let noisy_tiles = encode_4bpp(&noisy_indices, 64, 64).expect("noisy 4bpp");
+        let longer_lz = compress_lz77(&noisy_tiles, true).expect("longer lz77");
+        assert!(longer_lz.len() > orig_len);
+
+        let mut grown = base_rom.clone();
+        grown[orig_tiles_off..orig_tiles_off + longer_lz.len()].copy_from_slice(&longer_lz);
+        assert!(adapter.picture(&grown, "trainers", 1).is_ok());
+
+        let header = GbaPlatformAdapter::new()
+            .probe_header(&grown)
+            .expect("probe grown");
+        assert!(!adapter
+            .match_rom_with_base(&header, &grown, Some(prov))
+            .is_matched());
+
+        let spec = AssetSpec {
+            input: AssetInput::Rgba {
+                width: 64,
+                height: 64,
+                bytes: vec![0u8; 64 * 64 * 4],
+            },
+            palette_mode: PaletteMode::IndexedExact,
+            vram_safe_lz77: true,
+        };
+        let err = adapter
+            .import_sprite(&grown, "trainers", 1, &spec, Some(prov))
+            .expect_err("reject in-place compressed tile growth");
+        assert!(matches!(
+            err,
+            SpriteImportError::Adapter(AdapterError::DowngradedToLayer1(_))
+        ));
     }
 }

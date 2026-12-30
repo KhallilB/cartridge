@@ -77,7 +77,7 @@ fn talk(text: &str) -> ScriptProgram {
 }
 
 /// Each list's count and address on `0:1`, and an entry's size.
-const SECOND_LISTS: [((usize, usize), usize); 4] = [
+pub(super) const SECOND_LISTS: [((usize, usize), usize); 4] = [
     ((SECOND_EVENTS, SECOND_EVENTS + 4), 24),
     ((SECOND_EVENTS + 1, SECOND_EVENTS + 8), 8),
     ((SECOND_EVENTS + 2, SECOND_EVENTS + 12), 16),

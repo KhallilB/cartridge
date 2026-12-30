@@ -939,46 +939,45 @@ pub(crate) fn shifted_door(
 }
 
 /// Which of these edits can't be made together, by their place in `edits`: one gives a map its own
-/// copy of a list it shares, and another still means the shared one.
+/// copy of a list it shares, and another still means bytes of the shared one.
 pub(crate) fn split_lists(
     rom: &[u8],
     maps: &MapTableConfig,
     edits: &[StagedEdit],
 ) -> Result<BTreeSet<usize>, AdapterError> {
-    let mut by_list: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
+    let mut asked: Vec<(usize, Range<usize>, bool)> = Vec::new();
     for (nth, edit) in edits.iter().enumerate() {
         let place = parse_map_event_id(&edit.id, maps);
         let (Some(kind), Ok((bank, index, _))) = (EventKind::of(&edit.schema_id), place) else {
             continue;
         };
-        if let Ok((start, _)) = resolve_event_list(rom, maps, bank, index, kind.list()) {
+        if let Ok((start, list)) = resolve_event_list(rom, maps, bank, index, kind.list()) {
             let copies = !(kind == EventKind::Person && is_in_place(&edit.changes));
-            by_list.entry(start).or_default().push((nth, copies));
+            asked.push((nth, start..start.saturating_add(list.len()), copies));
         }
     }
-    let mixed =
-        |edits: &[(usize, bool)]| edits.len() > 1 && edits.iter().any(|(_, copies)| *copies);
-    by_list.retain(|_, edits| mixed(edits));
-    if by_list.is_empty() {
+    if asked.len() < 2 || !asked.iter().any(|(_, _, copies)| *copies) {
         return Ok(BTreeSet::new());
     }
-    let mut readers: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut lists = Vec::new();
     for &block in events_blocks(rom, maps)?.keys() {
         let events = rom_slice(rom, block, MAP_EVENTS_SIZE)?;
-        for list in [&PEOPLE, &DOORS, &TRIGGERS] {
-            if let Some(span) = list.span(list.read(events)?, rom.len()) {
-                let readers = readers.entry(span.start).or_default();
-                *readers = readers.saturating_add(1);
-            }
+        for list in LISTS {
+            lists.extend(list.span(list.read(events)?, rom.len()));
         }
     }
-    let is_shared = |start: &usize| readers.get(start).is_some_and(|&n| n > 1);
-    by_list.retain(|start, _| is_shared(start));
-    Ok(by_list
-        .into_values()
-        .flatten()
-        .map(|(nth, _)| nth)
-        .collect())
+    let is_shared = |span: &Range<usize>| {
+        let readers = lists.iter().filter(|list| overlaps(list, span));
+        readers.take(2).count() > 1
+    };
+    asked.retain(|(_, span, _)| is_shared(span));
+    let clashes = |(nth, span, copies): &(usize, Range<usize>, bool)| {
+        asked.iter().any(|(other, others, also)| {
+            nth != other && (*copies || *also) && overlaps(span, others)
+        })
+    };
+    let split = asked.iter().filter(|edit| clashes(edit));
+    Ok(split.map(|(nth, ..)| *nth).collect())
 }
 
 /// Only what differs, so changes to neighbours in one list don't collide.

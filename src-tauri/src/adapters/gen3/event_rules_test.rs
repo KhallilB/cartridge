@@ -761,3 +761,37 @@ async fn links_on_a_map_come_with_names() {
     assert_eq!(names(2, "before")["dest_map"], "Courtyard (0:0)");
     assert_eq!(names(2, "after")["dest_map"], "A place the game picks");
 }
+
+#[tokio::test]
+async fn a_batch_never_splits_lists_that_overlap() {
+    let game = build_practice_game_for_authoring_with(|rom, _| {
+        // `1:0` lists two people, and `1:1` only the second of them.
+        rom.copy_within(0x2290..0x22A8, 0x22A8);
+        rom[0x22A8] = 2;
+        rom[0x2250] = 2;
+        rom[0x2274..0x2278].copy_from_slice(&[0xA8, 0x22, 0, 0x08]);
+    });
+    let project = Project::of(game).await;
+    let height = |id| edit("map_events", id, json!({"elevation": u8_(4)}));
+    let across = |id| edit("map_events", id, json!({"x": u16_(0)}));
+    for (edits, can) in [
+        (json!([height("1:0:0"), height("1:0:1")]), false),
+        (json!([height("1:0:1"), across("1:1:0")]), false),
+        (json!([height("1:0:0"), height("0:0:0")]), true),
+        (json!([across("1:0:0"), across("1:0:1")]), true),
+    ] {
+        let batch = json!({"project_id": "p", "request_id": edits.to_string(), "expected_revision": 0, "edits": edits});
+        let asked = project
+            .reg
+            .dispatch("entity_batch_propose", batch, &project.ctx)
+            .await;
+        assert_eq!(asked.is_ok(), can, "{edits}: {asked:?}");
+        if let Err(why) = asked {
+            let why = why.to_string();
+            assert!(
+                why.contains("one at a time") && !why.contains("0x"),
+                "{why}"
+            );
+        }
+    }
+}

@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentAccess, CliAgentAccess, McpAccess } from "../ipc/client";
-import type { AgentStatus, CliAgent, CliKind, CliModel, CliState } from "../ipc/types";
+import type { AgentStatus, CliAgent, CliKind, CliModel, CliState, Effort } from "../ipc/types";
 import { AgentPicker } from "./AgentPicker";
 
 afterEach(() => {
@@ -213,12 +213,15 @@ describe("AgentPicker", () => {
     expect(row("Claude Code").getByRole("combobox").textContent).toContain("Made A");
   });
 
-  it("keeps the saved effort when only the model changes", async () => {
-    const models = [model("made-c", "Made C", true), model("made-d", "Made D")];
-    const agents = makeAgents({ codex: { models } });
-    show(agents, { ...NOTHING_SAVED, configured: true, cli: "codex", effort: "high" });
+  it.each<[Effort, Effort | null]>([
+    ["high", "high"],
+    ["max", null],
+  ])("keeps a saved effort only for a model that lists it: %s", async (effort, kept) => {
+    const other = { ...model("made-d", "Made D"), efforts: ["high"] as const };
+    const agents = makeAgents({ codex: { models: [model("made-c", "Made C", true), other] } });
+    show(agents, { ...NOTHING_SAVED, configured: true, cli: "codex", effort });
     await pickModel("Codex", "Made D");
-    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", "made-d", "high"));
+    await waitFor(() => expect(agents.choose).toHaveBeenCalledWith("codex", "made-d", kept));
   });
 
   it("still offers the default model when the list can't be read", async () => {

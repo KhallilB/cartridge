@@ -309,7 +309,7 @@ describe("A replaced suggestion that you changed", () => {
     await end({ code: "TURN_CANCELLED", message: "Stopped" });
     await waitFor(() => expect([cards(), lines()]).toEqual([2, []]));
     const own = within(chat().getAllByRole("article")[0] as HTMLElement);
-    expect(box("Across", own).value).toBe("6");
+    await waitFor(() => expect(box("Across", own).value).toBe("6"));
     await press("Approve with edits", own);
     await waitFor(() => expect(headRev()).toBe(1));
     expect(await stored(newer)).toBe("rejected");

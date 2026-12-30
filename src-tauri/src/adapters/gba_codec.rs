@@ -27,14 +27,25 @@ const ALPHA_OPAQUE_THRESHOLD: u8 = 128;
 
 /// Decompresses a GBA BIOS LZ77 (0x10) stream, failing closed on malformed input.
 pub fn decompress_lz77(rom: &[u8], offset: usize) -> Result<Vec<u8>, AdapterError> {
+    decompress_lz77_with_len(rom, offset).map(|(out, _)| out)
+}
+
+/// Decompresses a GBA BIOS LZ77 (0x10) stream and returns `(decompressed, compressed_len)`.
+pub(crate) fn decompress_lz77_with_len(
+    rom: &[u8],
+    offset: usize,
+) -> Result<(Vec<u8>, usize), AdapterError> {
     let hdr = rom_slice(rom, offset, 4)?;
-    if hdr[0] != LZ77_MAGIC {
+    let magic = *hdr.first().ok_or_else(|| codec("truncated LZ77 header"))?;
+    if magic != LZ77_MAGIC {
         return Err(codec(format!(
-            "invalid LZ77 magic 0x{:02X} at 0x{offset:X}",
-            hdr[0]
+            "invalid LZ77 magic 0x{magic:02X} at 0x{offset:X}"
         )));
     }
-    let out_len = usize::from(hdr[1]) | (usize::from(hdr[2]) << 8) | (usize::from(hdr[3]) << 16);
+    let b1 = *hdr.get(1).ok_or_else(|| codec("truncated LZ77 header"))?;
+    let b2 = *hdr.get(2).ok_or_else(|| codec("truncated LZ77 header"))?;
+    let b3 = *hdr.get(3).ok_or_else(|| codec("truncated LZ77 header"))?;
+    let out_len = usize::from(b1) | (usize::from(b2) << 8) | (usize::from(b3) << 16);
     if out_len == 0 || out_len > MAX_LZ77_OUTPUT {
         return Err(codec(format!("invalid LZ77 output length {out_len}")));
     }
@@ -61,8 +72,10 @@ pub fn decompress_lz77(rom: &[u8], offset: usize) -> Result<Vec<u8>, AdapterErro
                     .get(pos..end)
                     .ok_or_else(|| codec("truncated LZ77 back-ref"))?;
                 pos = end;
-                let len = usize::from(pair[0] >> 4) + 3;
-                let disp = ((usize::from(pair[0] & 0x0F) << 8) | usize::from(pair[1])) + 1;
+                let p0 = *pair.first().ok_or_else(|| codec("truncated LZ77 pair"))?;
+                let p1 = *pair.get(1).ok_or_else(|| codec("truncated LZ77 pair"))?;
+                let len = usize::from(p0 >> 4) + 3;
+                let disp = ((usize::from(p0 & 0x0F) << 8) | usize::from(p1)) + 1;
                 if disp > out.len() {
                     return Err(codec(format!("LZ77 back-ref disp {disp} exceeds output")));
                 }
@@ -70,13 +83,20 @@ pub fn decompress_lz77(rom: &[u8], offset: usize) -> Result<Vec<u8>, AdapterErro
                     return Err(codec("LZ77 back-ref overflows declared output length"));
                 }
                 for _ in 0..len {
-                    let b = *out.get(out.len() - disp).ok_or_else(|| codec("LZ77 OOB"))?;
+                    let src_idx = out
+                        .len()
+                        .checked_sub(disp)
+                        .ok_or_else(|| codec("LZ77 OOB"))?;
+                    let b = *out.get(src_idx).ok_or_else(|| codec("LZ77 OOB"))?;
                     out.push(b);
                 }
             }
         }
     }
-    Ok(out)
+    let consumed = pos
+        .checked_sub(offset)
+        .ok_or_else(|| codec("LZ77 length underflow"))?;
+    Ok((out, consumed))
 }
 
 /// Converts packed 16-bit LE GBA BGR555 palettes to RGBA8888 (index 0 transparent).

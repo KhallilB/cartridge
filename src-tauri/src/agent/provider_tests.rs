@@ -898,3 +898,26 @@ async fn an_answer_of_the_wrong_shape_is_not_an_empty_list() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_row_that_cannot_be_read_is_skipped_and_the_list_says_so() {
+    let reply = |body: serde_json::Value| get(move || async move { Json(body) });
+    let app = Router::new()
+        .route(
+            "/models",
+            reply(json!({"data": [{"id": "a"}, {"id": null}, {"id": "c"}]})),
+        )
+        .route(
+            "/v1beta/models",
+            reply(json!({"models": [{"name": "models/a"}, "b", {"name": "models/c"}]})),
+        );
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    for provider in [ProviderKind::OpenAiCompatible, ProviderKind::Gemini] {
+        let list = list_models(LIST_TIMEOUT, &client, &cfg(provider, &base), None)
+            .await
+            .expect("listed");
+        let ids: Vec<_> = list.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!((ids, list.partial), (vec!["a", "c"], true), "{provider}");
+    }
+}

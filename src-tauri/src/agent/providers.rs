@@ -151,6 +151,7 @@ async fn read_model_pages(
     let mut models = Vec::new();
     let mut next: Option<String> = None;
     let mut partial = false;
+    let (mut readable, mut skipped) = (false, false);
     for _ in 0..MAX_LIST_PAGES {
         let mut query: Vec<_> = size.into_iter().collect();
         query.extend(next.as_deref().map(|token| (after, token)));
@@ -166,7 +167,13 @@ async fn read_model_pages(
         match rows.ok_or_else(|| no_list(NOT_A_LIST))? {
             Some(Value::Array(rows)) => {
                 for row in rows {
-                    models.extend(chat_model(cfg.provider, row)?);
+                    match chat_model(cfg.provider, row) {
+                        Some(model) => {
+                            readable = true;
+                            models.extend(model);
+                        }
+                        None => skipped = true,
+                    }
                 }
             }
             // Older Ollama says `null`, not `[]`, when nothing is installed.
@@ -186,6 +193,10 @@ async fn read_model_pages(
             break;
         }
     }
+    if skipped && !readable {
+        return Err(no_list(NOT_A_LIST));
+    }
+    partial |= skipped;
     let mut seen = BTreeSet::new();
     models.retain(|model| seen.insert(model.id.clone()));
     Ok(ModelList { models, partial })
@@ -225,24 +236,24 @@ fn no_list(why: &str) -> AgentError {
     AgentError::NoModelList(why.into())
 }
 
-/// Left out only if the provider's own answer says it can't chat. A row with no id is no model.
-fn chat_model(provider: ProviderKind, row: &Value) -> Result<Option<AgentModel>, AgentError> {
+/// `None` for a row that can't be read. `Some(None)` if the provider says it can't chat.
+fn chat_model(provider: ProviderKind, row: &Value) -> Option<Option<AgentModel>> {
     let (id, name) = match provider {
         ProviderKind::Gemini => {
             let methods = row["supportedGenerationMethods"].as_array();
             if methods.is_some_and(|all| !all.iter().any(|one| one == "generateContent")) {
-                return Ok(None);
+                return Some(None);
             }
-            let id = row["name"].as_str().ok_or_else(|| no_list(NOT_A_LIST))?;
+            let id = row["name"].as_str()?;
             (id.strip_prefix("models/").unwrap_or(id), "displayName")
         }
-        _ => {
-            let id = row["id"].as_str().ok_or_else(|| no_list(NOT_A_LIST))?;
-            (id, "display_name")
-        }
+        _ => (row["id"].as_str()?, "display_name"),
     };
+    if id.trim().is_empty() {
+        return None;
+    }
     let name = row[name].as_str().filter(|name| !name.trim().is_empty());
-    Ok((!id.trim().is_empty()).then(|| AgentModel {
+    Some(Some(AgentModel {
         id: id.into(),
         name: name.unwrap_or(id).into(),
         is_default: false,

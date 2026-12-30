@@ -1368,6 +1368,7 @@ fn validate_raw_op_args(
     op_byte: u8,
     args: &[u8],
     op_path: &str,
+    config: &Gen3ScriptConfig,
 ) -> Result<(), Box<AuthoringDiagnostic>> {
     let pointer_bearing = op_byte == OP_TRAINERBATTLE
         || op_byte == OP_CALL_IF
@@ -1455,6 +1456,38 @@ fn validate_raw_op_args(
                         ),
                     ]),
                     "Use a Gen 3 save flag (0x0001..=0x095F) or special flag (0x4000..=0x407F).",
+                )));
+            }
+        }
+    }
+    if op_byte == OP_SETWILDBATTLE {
+        if let Some(sp) = read_u16_le(args, 0) {
+            if sp == 0 || sp > config.max_species_id {
+                return Err(Box::new(diag(
+                    "INVALID_ENTITY_REF",
+                    Some(format!("{op_path}/args")),
+                    format!(
+                        "RawOp setwildbattle species ID {sp} is outside the active profile's species table bounds (1..={})",
+                        config.max_species_id
+                    ),
+                    BTreeMap::from([
+                        ("species_id".to_string(), sp.to_string()),
+                        ("max_species_id".to_string(), config.max_species_id.to_string()),
+                    ]),
+                    format!(
+                        "Use a valid species ID between 1 and {}.",
+                        config.max_species_id
+                    ),
+                )));
+            }
+        }
+        if let Some(lvl) = read_u8(args, 2) {
+            if !(1..=100).contains(&lvl) {
+                return Err(Box::new(invalid_operand_diag(
+                    format!("{op_path}/args"),
+                    "level",
+                    &lvl.to_string(),
+                    "Provide a wild encounter level between 1 and 100.",
                 )));
             }
         }
@@ -1809,7 +1842,7 @@ pub fn compile_script(
                     }
                 }
                 ScriptOp::RawOp { opcode, args } => match u8::try_from(*opcode) {
-                    Ok(op_byte) => match validate_raw_op_args(op_byte, args, &op_path) {
+                    Ok(op_byte) => match validate_raw_op_args(op_byte, args, &op_path, config) {
                         Ok(()) => {
                             let mut bytes = Vec::with_capacity(args.len().saturating_add(1));
                             bytes.push(op_byte);
@@ -2915,6 +2948,49 @@ mod tests {
         };
         let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
         compile_script(&ok_wild, &mut session, &cfg).expect("accept valid species:25 at level 12");
+
+        // RawOp setwildbattle (0xB6) with out-of-range species (0xFFFF) fails closed before allocation
+        let bad_raw_wild = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::RawOp {
+                        opcode: 0xB6,
+                        args: vec![0xFF, 0xFF, 5, 0, 0],
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let raw_wild_errs = compile_script(&bad_raw_wild, &mut session, &cfg)
+            .expect_err("reject RawOp setwildbattle with invalid species 0xFFFF");
+        assert_eq!(raw_wild_errs[0].code, "INVALID_ENTITY_REF");
+        assert!(raw_wild_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
+
+        // RawOp setwildbattle (0xB6) with invalid level (0) fails closed before allocation
+        let bad_raw_level = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::RawOp {
+                        opcode: 0xB6,
+                        args: vec![25, 0, 0, 0, 0],
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let raw_lvl_errs = compile_script(&bad_raw_level, &mut session, &cfg)
+            .expect_err("reject RawOp setwildbattle with level 0");
+        assert_eq!(raw_lvl_errs[0].code, "INVALID_SCRIPT_OPERAND");
+        assert!(session.allocations().is_empty());
     }
 
     #[test]

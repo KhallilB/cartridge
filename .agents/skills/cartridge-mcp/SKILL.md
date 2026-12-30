@@ -52,7 +52,7 @@ To add, move, change or remove people (`map_events`, also `map_npcs`), doors (`m
 - A door also needs `dest_map` and `dest_warp`, the number of the door it arrives at, from 0. That door must be in the game already or added earlier in the same bundle. Two new doors that lead to each other take two suggestions.
 - Don't remove a door and send another door to the same map in one bundle. The numbers after the removed door shift, so `DOOR_NUMBER_UNCLEAR` or `DOOR_STILL_USED` refuses it. Suggest the removal first, and set `dest_warp` in a second suggestion once it is approved. Doors numbered before the removed one are fine.
 - A trigger also needs `var` and `script`.
-- An id is a place in the map's list. In a bundle it means the record as it was before the bundle. After a delete is saved, later ids on that map move down by one, so search again.
+- An id is a place in the map's list. In a bundle it means the record as it was before the bundle, and so does an upsert's `match_key`. Reach something added earlier in the bundle by its `$ref`: `KEY_FITS_ONLY_THIS_BUNDLE` means a key found only that. After a delete is saved, later ids on that map move down by one, so search again.
 - Leave `local_id` out for someone new, unless a script names it. It never changes afterwards.
 - `SHARED_MAP_EVENTS` means two maps use the same list. Pick another map. `DOOR_STILL_USED` names the doors to point elsewhere first.
 - Before removing a door, tell the person that scripts which send the player there weren't checked.

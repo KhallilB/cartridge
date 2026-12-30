@@ -624,3 +624,74 @@ async fn a_map_that_shares_a_door_list_keeps_its_doors_when_another_loses_one() 
         FieldValue::U16(5)
     );
 }
+
+fn trigger(name: &str, x: u16) -> Value {
+    create(
+        name,
+        "map_triggers",
+        json!({"map_id": link("0:0"), "x": u16_(x), "y": u16_(1), "var": u16_(0x4001), "script": link("0x002078")}),
+    )
+}
+
+/// Finds the trigger at `x` and sets the value it runs at.
+fn keyed(x: u16) -> Value {
+    json!({"ref": "k", "kind": "entity", "op": "upsert", "schema_id": "map_triggers",
+        "match_key": {"map_id": link("0:0"), "x": u16_(x), "y": u16_(1)}, "fields": {"value": u16_(9)}})
+}
+
+#[tokio::test]
+async fn a_key_means_the_record_that_fitted_it_before_the_bundle() {
+    let mut project = Project::new().await;
+    project
+        .save(json!([trigger("a", 0), trigger("b", 1), trigger("c", 2)]))
+        .await;
+    let moved = |id: &str| update("m", "map_triggers", json!(id), json!({"x": u16_(2)}));
+    let out = project.save(json!([moved("0:0:0"), keyed(2)])).await;
+    assert_eq!(out.resolved_refs["k"], "0:0:2");
+    assert_eq!(
+        project.read("map_triggers", "0:0:0").await["value"],
+        FieldValue::U16(0)
+    );
+    assert_eq!(
+        project.read("map_triggers", "0:0:2").await["value"],
+        FieldValue::U16(9)
+    );
+
+    // The same once a delete has moved the record up.
+    let mut project = Project::new().await;
+    project
+        .save(json!([trigger("a", 0), trigger("b", 1), trigger("c", 2)]))
+        .await;
+    let gone = delete("gone", "map_triggers", json!("0:0:0"));
+    let out = project.save(json!([gone, moved("0:0:1"), keyed(2)])).await;
+    assert_eq!(out.resolved_refs["k"], "0:0:1");
+    assert_eq!(
+        project.read("map_triggers", "0:0:0").await["value"],
+        FieldValue::U16(0)
+    );
+    assert_eq!(
+        project.read("map_triggers", "0:0:1").await["value"],
+        FieldValue::U16(9)
+    );
+}
+
+#[tokio::test]
+async fn a_key_that_only_fits_because_of_the_bundle_is_refused() {
+    let mut project = Project::new().await;
+    project.save(json!([trigger("a", 0)])).await;
+    let moved = update("m", "map_triggers", json!("0:0:0"), json!({"x": u16_(2)}));
+    for first in [trigger("new", 2), moved] {
+        let codes = project.codes(json!([first, keyed(2)])).await;
+        assert_eq!(
+            codes,
+            [(
+                "KEY_FITS_ONLY_THIS_BUNDLE".into(),
+                Some("/match_key".into())
+            )]
+        );
+    }
+    let added = json!({"ref": "u", "kind": "entity", "op": "update", "schema_id": "map_triggers",
+        "id": {"$ref": "new"}, "fields": {"value": u16_(9)}});
+    let out = project.dry_run(&json!([trigger("new", 2), added])).await;
+    assert!(out.ok, "a $ref reaches it: {:?}", out.diagnostics);
+}

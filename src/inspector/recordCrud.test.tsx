@@ -499,3 +499,21 @@ describe("a problem on a value that isn't set", () => {
     expect(rowOf(await screen.findByText(AGE_PROBLEM))).toBe("age");
   });
 });
+
+describe("one notice at a time", () => {
+  it("says why a delete was refused after a save failed", async () => {
+    await open({
+      entity_propose: () => {
+        throw { code: "INTERNAL", message: "Disk is full" };
+      },
+    });
+    await openRecord(/^Wenna/);
+    type("Name", "Wen");
+    press("Save");
+    expect(await screen.findByText(/Disk is full/)).toBeTruthy();
+    press("Delete record");
+    fireEvent.click(await screen.findByRole("button", { name: "Suggest delete" }));
+    expect(await screen.findByText("Odda still links to it. Change Odda first.")).toBeTruthy();
+    expect(screen.queryByText(/Disk is full/)).toBeNull();
+  });
+});

@@ -496,6 +496,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
             busy={suggestion.busy === "delete"}
             onDelete={() => {
               const ref = deleteWords(p.schema, title);
+              setSaveState({ kind: "idle" });
               void suggestion.suggest({ ...suggested, ref, op: "delete" });
             }}
           />

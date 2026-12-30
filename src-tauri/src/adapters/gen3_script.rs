@@ -50,11 +50,11 @@ const COND_EQ: u8 = 0x01;
 const COND_GE: u8 = 0x04;
 const COND_NE: u8 = 0x05;
 
-// Gen 3 single-tile walk movement bytes.
-const MOVE_WALK_DOWN: u8 = 0x10;
-const MOVE_WALK_UP: u8 = 0x11;
-const MOVE_WALK_LEFT: u8 = 0x12;
-const MOVE_WALK_RIGHT: u8 = 0x13;
+// Gen 3 single-tile walk movement bytes (pokeemerald MOVEMENT_ACTION_WALK_SLOW_*).
+const MOVE_WALK_DOWN: u8 = 0x08;
+const MOVE_WALK_UP: u8 = 0x09;
+const MOVE_WALK_LEFT: u8 = 0x0A;
+const MOVE_WALK_RIGHT: u8 = 0x0B;
 
 const TRAINER_BATTLE_NO_INTRO: u8 = 0x03;
 const WARP_ID_USE_COORDS: u8 = 0xFF;
@@ -278,7 +278,7 @@ pub const GEN3_OPCODE_SPECS: &[OpcodeSpec] = &[
     },
     OpcodeSpec {
         opcode: 0x6B,
-        mnemonic: "lockall",
+        mnemonic: "releaseall",
         args: &[],
         terminates_block: false,
     },
@@ -290,14 +290,14 @@ pub const GEN3_OPCODE_SPECS: &[OpcodeSpec] = &[
     },
     OpcodeSpec {
         opcode: 0x6D,
-        mnemonic: "releaseall",
+        mnemonic: "waitbuttonpress",
         args: &[],
         terminates_block: false,
     },
     OpcodeSpec {
         opcode: 0x6E,
-        mnemonic: "waitbuttonpress",
-        args: &[],
+        mnemonic: "yesnobox",
+        args: &[A::U8, A::U8],
         terminates_block: false,
     },
     OpcodeSpec {
@@ -1971,8 +1971,9 @@ mod tests {
         base_rom[empty_text_offset] = GEN3_TEXT_TERMINATOR;
 
         let move_offset = 0x0380usize;
-        // 2x Left (0x12), 1x Up (0x11), end (0xFE)
-        base_rom[move_offset..move_offset + 4].copy_from_slice(&[0x12, 0x12, 0x11, 0xFE]);
+        // 2x Left (0x0A), 1x Up (0x09), 1x Down (0x08), 1x Right (0x0B), end (0xFE)
+        base_rom[move_offset..move_offset + 6]
+            .copy_from_slice(&[0x0A, 0x0A, 0x09, 0x08, 0x0B, 0xFE]);
 
         let sub_offset = 0x0280usize;
         // sub: clearflag 0x0800; return
@@ -2057,6 +2058,14 @@ mod tests {
                         direction: Direction::Up,
                         count: 1
                     },
+                    MovementStep {
+                        direction: Direction::Down,
+                        count: 1
+                    },
+                    MovementStep {
+                        direction: Direction::Right,
+                        count: 1
+                    },
                 ],
             }
         );
@@ -2101,6 +2110,13 @@ mod tests {
             Some(compiled.entry_offset)
         );
         apply_patches(&mut rom, &compiled.patches);
+        assert!(
+            compiled.patches[0]
+                .bytes
+                .windows(6)
+                .any(|w| w == [0x0A, 0x0A, 0x09, 0x08, 0x0B, 0xFE]),
+            "compiled movement pool must emit Gen 3 walk bytes 0x08..=0x0B"
+        );
 
         let redecoded =
             disassemble_script(&rom, compiled.entry_offset, &cfg).expect("re-disassemble");
@@ -2250,6 +2266,24 @@ mod tests {
             disassemble_script(&bad_mov_rom, 0, &cfg).expect_err("reject invalid movement pointer");
         assert_eq!(bad_mov_err[0].code, "INVALID_SCRIPT_POINTER");
         assert!(bad_mov_err[0].suggested_fix.is_some());
+
+        // Opcode 0x6E (yesnobox) has 2 u8 coordinate operands: 6E 02 00; setflag 0x0800; end
+        let yesnobox_rom = vec![0x6E, 0x02, 0x00, 0x29, 0x00, 0x08, 0x02];
+        let yesnobox_prog =
+            disassemble_script(&yesnobox_rom, 0, &cfg).expect("disassemble yesnobox + setflag");
+        assert_eq!(
+            yesnobox_prog.blocks[0].ops,
+            vec![
+                ScriptOp::RawOp {
+                    opcode: 0x6E,
+                    args: vec![0x02, 0x00],
+                },
+                ScriptOp::SetFlag {
+                    flag: "flags:0x0800".to_string(),
+                },
+                ScriptOp::End,
+            ]
+        );
     }
 
     #[test]
@@ -2446,6 +2480,27 @@ mod tests {
             Some("/blocks/0/ops/0/text")
         );
         assert!(long_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
+
+        // RawOp 0x6E (yesnobox) with 0 args must be rejected with INVALID_RAW_OP_ARGS
+        let short_yesnobox = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::RawOp {
+                        opcode: 0x6E,
+                        args: Vec::new(),
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let yesno_errs = compile_script(&short_yesnobox, &mut session, &cfg)
+            .expect_err("reject yesnobox RawOp with 0 args");
+        assert_eq!(yesno_errs[0].code, "INVALID_RAW_OP_ARGS");
         assert!(session.allocations().is_empty());
     }
 

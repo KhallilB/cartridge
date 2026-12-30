@@ -1,10 +1,10 @@
 # ADR-0011: Optional Source-Backed GBA Workspaces and Sandboxed External Build Boundary
 
 ## Status
-Proposed (2026-12-18)
+Accepted (2026-12-29)
 
 ## Context
-`ADR-0001` enforces zero sidecars for Cartridge's core runtime, and `ADR-0003` explicitly scopes out automatic binary-to-C decompilation. Binary ROM editing with free-space repointing and event-script bytecode (`ADR-0010`) covers most content creation, but cannot cleanly support custom C game mechanics, new battle engines, expanded structs, or brand-new GBA games without fragile ARM assembly injection. Meanwhile, mature open-source GBA decomp repositories (`pret/pokeemerald`, `rh-hideout/pokeemerald-expansion`, `pret/pokefirered`) and clean-room GBA frameworks (`butano`, `agb`) already provide structured source trees (`map.json`, `scripts.inc`, C headers) that compile to `.gba` artifacts.
+`ADR-0001` enforces zero sidecars for Cartridge's core runtime, and `ADR-0003` explicitly scopes out automatic binary-to-C decompilation. Binary ROM editing with free-space repointing and event-script bytecode (`ADR-0010`) covers most content creation, but cannot cleanly support custom C game mechanics, new battle engines, new move battle animations, expanded structs, or brand-new GBA games without fragile ARM assembly injection. Meanwhile, mature open-source GBA decomp repositories (`pret/pokeemerald`, `rh-hideout/pokeemerald-expansion`, `pret/pokefirered`) and clean-room GBA frameworks (`butano`, `agb`) already provide structured source trees (`map.json`, `scripts.inc`, `.pory`, `.png`/`.pal`, C headers) and native asset/script compilers (`gbagfx`, `Poryscript`, `Porytiles`) that compile to `.gba` artifacts.
 
 ## Decision
 Add an optional `SourceWorkspaceAdapter` (`Layer 3`) behind `CapabilityKind::SourceBuild` that maps an existing local GBA source repository into Cartridge's standard `EntitySchema` / `AuthoringBundle` / `ProposalDraft` pipeline and invokes an explicit, user-approved external build command in a sandboxed workspace runner to produce a verified `.gba` artifact for `EmulatorService` — while keeping Binary ROM mode 100% zero-sidecar and untouched (`ADR-0001`).

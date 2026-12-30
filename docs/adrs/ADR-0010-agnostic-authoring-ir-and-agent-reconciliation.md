@@ -1,13 +1,13 @@
 # ADR-0010: Game-Agnostic Authoring Contracts, Script IR, Asset Pipeline, and Declarative Agent Reconciliation
 
 ## Status
-Proposed (2026-12-18)
+Accepted (2026-12-29)
 
 ## Context
 Cartridge's MVP `GameAdapter` (`src-tauri/src/sdk/game.rs`, `ADR-0003`) supports reading and updating existing fixed-size entities via `StagedEdit` and `BytePatch`. Creating brand-new game content — NPCs, characters, sprites, map events, dialogue, and scripted sequences — requires variable-length growth, cross-entity references, binary/source script compilation, and graphics encoding. If those authoring primitives are implemented as ad-hoc Pokémon Emerald commands, Cartridge loses its 3-layer agnosticism and AI agents are forced into brittle multi-step byte-level workflows.
 
 ## Decision
-Extend `src-tauri/src/sdk/` with game-agnostic authoring contracts — schema-advertised CRUD (`Create`/`Update`/`Delete`), typed `EntityRef` fields, a structured `ScriptIr` AST with adapter-advertised verb tables, hardware-level `AssetSpec` codecs (PNG to GBA 4bpp/BGR555/LZ77 in `gba_platform.rs`), and a single declarative `authoring_reconcile` bundle pipeline that resolves `$ref` graphs, validates dry-runs, emits machine-actionable `AuthoringDiagnostic` objects, and stages one atomic `ProposalDraft` through `src-tauri/src/runtime/`.
+Extend `src-tauri/src/sdk/` with game-agnostic authoring contracts — schema-advertised CRUD (`Create`/`Update`/`Delete`), typed `EntityRef` fields, a structured `ScriptIr` AST with adapter-advertised verb tables, hardware-level `AssetSpec` codecs (indexed/RGBA PNG to GBA 4bpp/BGR555/VRAM-safe LZ77 in `gba_codec.rs` / `gba_platform.rs`, using `png` and `quantette` in `src-tauri/Cargo.toml` while keeping `sdk/` pure `serde`+`std`, with `IndexedExact`, `PreservePalette`, and `Quantize` palette modes), and a single declarative `authoring_reconcile` bundle pipeline that resolves `$ref` graphs, validates dry-runs, emits machine-actionable `AuthoringDiagnostic` objects, and stages one atomic `ProposalDraft` through `src-tauri/src/runtime/`.
 
 ## Options considered
 - **Declarative SDK authoring IR + `authoring_reconcile` (Chosen):** Works identically across binary ROM adapters (`Gen3Adapter`, FireRed, expanded bases) and future source-backed adapters (`ADR-0011`); lets agents submit desired state with `$ref`s and self-correct from structured diagnostics in one turn; preserves single mutation authority and UI approval gates.
@@ -29,6 +29,7 @@ Extend `src-tauri/src/sdk/` with game-agnostic authoring contracts — schema-ad
 ## Non-goals
 - Automatic binary-to-C decompilation of compiled `.gba` ROMs.
 - Runtime ARM/Thumb assembly generation or arbitrary machine-code hook injection by agents.
+- Auto-expanding vanilla Gen 3 binary move-particle tables or replacing the battle-animation VM on binary ROMs (brand-new attacks and custom battle mechanics belong in `ADR-0011` source workspaces).
 - Allowing MCP agents to bypass `RiskLevel::CommitMutation` local approval gates.
 
 ## Revisit if

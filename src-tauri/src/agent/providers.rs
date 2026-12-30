@@ -156,13 +156,18 @@ async fn read_model_pages(
         query.extend(next.as_deref().map(|token| (after, token)));
         let page = read_page(models_request(client, cfg, secret, &query)?).await?;
         let rows = match cfg.provider {
-            // Gemini leaves an empty list out of its answer.
-            ProviderKind::Gemini => page.as_object().map(|page| page.get("models")),
+            // Gemini leaves an empty list out, so then nothing else may be there but the next page.
+            ProviderKind::Gemini => page.as_object().and_then(|page| {
+                let bare = page.keys().all(|key| key == "nextPageToken");
+                Some(page.get("models")).filter(|rows| rows.is_some() || bare)
+            }),
             _ => page.get("data").map(Some),
         };
         match rows.ok_or_else(|| no_list(NOT_A_LIST))? {
             Some(Value::Array(rows)) => {
-                models.extend(rows.iter().filter_map(|row| chat_model(cfg.provider, row)));
+                for row in rows {
+                    models.extend(chat_model(cfg.provider, row)?);
+                }
             }
             // Older Ollama says `null`, not `[]`, when nothing is installed.
             None | Some(Value::Null) => {}
@@ -220,27 +225,30 @@ fn no_list(why: &str) -> AgentError {
     AgentError::NoModelList(why.into())
 }
 
-/// Left out only if the provider's own answer says it can't chat.
-fn chat_model(provider: ProviderKind, row: &Value) -> Option<AgentModel> {
+/// Left out only if the provider's own answer says it can't chat. A row with no id is no model.
+fn chat_model(provider: ProviderKind, row: &Value) -> Result<Option<AgentModel>, AgentError> {
     let (id, name) = match provider {
         ProviderKind::Gemini => {
             let methods = row["supportedGenerationMethods"].as_array();
             if methods.is_some_and(|all| !all.iter().any(|one| one == "generateContent")) {
-                return None;
+                return Ok(None);
             }
-            let id = row["name"].as_str()?;
+            let id = row["name"].as_str().ok_or_else(|| no_list(NOT_A_LIST))?;
             (id.strip_prefix("models/").unwrap_or(id), "displayName")
         }
-        _ => (row["id"].as_str()?, "display_name"),
+        _ => {
+            let id = row["id"].as_str().ok_or_else(|| no_list(NOT_A_LIST))?;
+            (id, "display_name")
+        }
     };
     let name = row[name].as_str().filter(|name| !name.trim().is_empty());
-    (!id.trim().is_empty()).then(|| AgentModel {
+    Ok((!id.trim().is_empty()).then(|| AgentModel {
         id: id.into(),
         name: name.unwrap_or(id).into(),
         is_default: false,
         efforts: Vec::new(),
         default_effort: None,
-    })
+    }))
 }
 
 pub async fn stream_turn<F: FnMut(&str)>(

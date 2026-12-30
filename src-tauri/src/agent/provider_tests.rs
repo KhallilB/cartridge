@@ -856,3 +856,45 @@ async fn openai_pages_are_followed_and_a_list_with_more_left_says_so() {
         assert_eq!((list.models.len(), list.partial), (count, partial), "{at}");
     }
 }
+
+#[tokio::test]
+async fn an_answer_of_the_wrong_shape_is_not_an_empty_list() {
+    let reply = |body: serde_json::Value| get(move || async move { Json(body) });
+    let app = Router::new()
+        .route(
+            "/failed/v1beta/models",
+            reply(json!({"error": {"message": "made up"}})),
+        )
+        .route("/said/v1beta/models", reply(json!({"message": "made up"})))
+        .route(
+            "/names/v1beta/models",
+            reply(json!({"models": ["made-up"]})),
+        )
+        .route("/names/models", reply(json!({"data": ["made-up"]})))
+        .route(
+            "/other/models",
+            reply(json!({"data": [{"model": "made-up"}]})),
+        )
+        .route("/none/v1beta/models", reply(json!({})))
+        .route("/none/models", reply(json!({"data": []})));
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    for (provider, at, is_list) in [
+        (ProviderKind::Gemini, "failed", false),
+        (ProviderKind::Gemini, "said", false),
+        (ProviderKind::Gemini, "names", false),
+        (ProviderKind::OpenAiCompatible, "names", false),
+        (ProviderKind::OpenAiCompatible, "other", false),
+        (ProviderKind::Gemini, "none", true),
+        (ProviderKind::OpenAiCompatible, "none", true),
+    ] {
+        let cfg = cfg(provider, &format!("{base}/{at}"));
+        match list_models(LIST_TIMEOUT, &client, &cfg, None).await {
+            Ok(list) => assert!(is_list && list.models.is_empty(), "{at}: {list:?}"),
+            Err(err) => {
+                assert!(!is_list, "{at}: {err}");
+                assert_eq!(err.to_string(), "The reply wasn't a model list.", "{at}");
+            }
+        }
+    }
+}

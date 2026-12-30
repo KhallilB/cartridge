@@ -629,6 +629,25 @@ describe("AgentOnboarding model list", () => {
     expect(listModels).toHaveBeenCalledWith(expect.objectContaining({ api_key: null }));
   });
 
+  it.each([
+    [1, "1 model listed."],
+    [12, "12 models listed."],
+  ])("announces that %i arrived", async (count, words) => {
+    const models = Array.from({ length: count }, (_, i) => named(`made-up-${i}`));
+    const listModels = vi.fn(async () => found(...models));
+    render(
+      <AgentOnboarding
+        agent={makeAgent({ listModels })}
+        initialStatus={local}
+        onConfigured={vi.fn()}
+      />,
+    );
+    // Read out only if the words arrive in an <output> that was already there.
+    const said = modelBox().closest(".crt-model-box")?.querySelector("output");
+    fireEvent.focus(modelBox());
+    await waitFor(() => expect(said?.textContent).toBe(words));
+  });
+
   it("says when not every model is listed", async () => {
     const listModels = vi.fn(async () => ({ models: [named("made-up-one")], partial: true }));
     render(

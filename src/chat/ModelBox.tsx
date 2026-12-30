@@ -11,6 +11,14 @@ type List =
 const IDLE: List = { status: "idle" };
 const NONE: readonly CliModel[] = [];
 
+function arrived({ models, partial }: ModelList): string {
+  const count = models.length;
+  const said = count
+    ? `${count} ${count === 1 ? "model" : "models"} listed.`
+    : "The provider lists no models.";
+  return partial ? `${said} Not every model is listed. You can type any name.` : said;
+}
+
 export interface ModelBoxProps {
   readonly value: string;
   readonly placeholder: string;
@@ -71,10 +79,7 @@ export function ModelBox(props: ModelBoxProps) {
       <output className="wb-palette-meta">
         {list.status === "loading" && "Listing models…"}
         {list.status === "failed" && `${list.why} You can still type a name.`}
-        {list.status === "listed" && models.length === 0 && "The provider lists no models."}
-        {list.status === "listed" &&
-          list.partial &&
-          "Not every model is listed. You can type any name."}
+        {list.status === "listed" && arrived(list)}
       </output>
       {models.length > 0 && (
         <Select

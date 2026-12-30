@@ -3,7 +3,7 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import type { EntitySchema, FieldAvailability, FieldDescriptor, FieldValue } from "../ipc/types";
 import { defaultNewItem } from "../outcome/OrderedListField";
-import { ValueRows } from "../outcome/ValueRows";
+import { ValueRows, hasRow } from "../outcome/ValueRows";
 import { type NameEntry, namesFor } from "../outcome/model";
 import { useHighlight } from "../outcome/useHighlight";
 import { type Names, useNames } from "../outcome/useNames";
@@ -104,7 +104,6 @@ export function NewRecord(p: NewRecordProps) {
     ...rawErrs,
   };
   const hasErrors = Object.keys(errors).length > 0;
-  const problems = suggestion.problems(new Set(schema.fields.map(({ name }) => name)));
   const availability = Object.fromEntries(
     schema.fields
       .filter(({ name }) => !Object.hasOwn(seed, name))
@@ -124,6 +123,10 @@ export function NewRecord(p: NewRecordProps) {
   );
   const unset = Object.fromEntries(
     Object.entries(availability).filter(([name]) => !Object.hasOwn(values, name)),
+  );
+
+  const problems = suggestion.problems(
+    new Set(schema.fields.filter((f) => hasRow(f, unset[f.name])).map(({ name }) => name)),
   );
 
   const setRawError = (name: string, error: string | null) =>

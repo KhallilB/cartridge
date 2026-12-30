@@ -13,7 +13,7 @@ import type {
   ProposalSummary,
 } from "../ipc/types";
 import { RecordChange } from "../outcome/RecordChange";
-import type { ValueRowsProps } from "../outcome/ValueRows";
+import { type ValueRowsProps, hasRow } from "../outcome/ValueRows";
 import {
   type Outcome,
   type PreviewRecord,
@@ -267,7 +267,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     p.onSuggested?.(made);
   });
   const problems = suggestion.problems(
-    new Set(shownFields.filter((f) => !f.constraints.readonly).map((f) => f.name)),
+    new Set(shownFields.filter((f) => hasRow(f, liveAvailability[f.name])).map((f) => f.name)),
   );
   const suggested = { schema_id: p.schema.id, id: p.record.id, kind: "entity" } as const;
   const deletion = recordAction(p.schema, p.capabilities, "delete");

@@ -263,6 +263,7 @@ export interface AvailabilityRowProps {
   readonly availability: Exclude<FieldAvailability, { readonly state: "stored" }>;
   readonly value?: FieldValue;
   readonly names?: readonly NameEntry[];
+  readonly error?: string;
   readonly source?: ValueSource;
   readonly locked: boolean;
   readonly actionValue?: FieldValue;
@@ -277,6 +278,7 @@ export function AvailabilityRow({
   availability,
   value,
   names,
+  error,
   source = "you",
   locked,
   actionValue,
@@ -310,6 +312,11 @@ export function AvailabilityRow({
           </span>
         )}
         <p className="crt-value-reason crt-voice-reads">{availability.reason}</p>
+        {error && error !== availability.reason && (
+          <p className="crt-bitset-error crt-voice-reads" role="alert">
+            {error}
+          </p>
+        )}
         {action && onEnable && (
           <div className="crt-value-enable">
             {staged ? (

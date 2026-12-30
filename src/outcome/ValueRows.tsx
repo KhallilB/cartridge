@@ -124,6 +124,13 @@ const isUnavailable = (
 ): avail is Exclude<FieldAvailability, { readonly state: "stored" }> =>
   avail !== undefined && avail.state !== "stored";
 
+/** Whether a problem with this value has a row to show it. Technical details list only what is set. */
+export const hasRow = (
+  { display, constraints }: FieldDescriptor,
+  availability?: FieldAvailability,
+): boolean =>
+  !constraints.readonly && !(display?.technical === true && isUnavailable(availability));
+
 /** Collects visible member fields per slot in profile order. */
 function collectMemberSlots(
   p: ValueRowsProps,
@@ -290,6 +297,7 @@ export function ValueRows(p: ValueRowsProps) {
           availability={avail}
           value={p.values[field.name]}
           names={namesOf(field)}
+          error={p.errors[field.name]}
           source={p.source}
           locked={p.locked}
           actionValue={action ? p.values[action.field] : undefined}

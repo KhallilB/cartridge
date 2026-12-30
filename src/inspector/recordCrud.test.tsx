@@ -398,3 +398,104 @@ describe("changing a link", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });
+
+/** Refuses with one problem, as `authoring_reconcile` does in a dry run. */
+const refuse =
+  (field_path: string): Answer =>
+  ({ project_id, expected_revision, mode }) => ({
+    project_id,
+    rev: expected_revision,
+    mode,
+    ok: false,
+    resolved_order: ["x"],
+    resolved_refs: {},
+    planned_operations: [],
+    patch_count: 0,
+    bytes_changed: 0,
+    diagnostics: [
+      {
+        code: "MISSING_FIELD",
+        severity: "error",
+        resource_ref: "x",
+        field_path,
+        message: "Age is missing",
+        constraints: {},
+        suggested_fix: "Set an age.",
+      },
+    ],
+  });
+const AGE_PROBLEM = "Age is missing. Set an age.";
+const rowOf = (element: HTMLElement) =>
+  element.closest(".crt-value-row")?.getAttribute("data-field");
+
+describe("a problem on a value that isn't set", () => {
+  const onlyName = (schemas: readonly EntitySchema[]) =>
+    schemas.map((s) => ({
+      ...s,
+      creation_template: { name: { kind: "text", value: "" } } as const,
+    }));
+
+  it("shows on its row in a new record, and goes once it is set", async () => {
+    await open({ authoring_reconcile: refuse("/fields/age") }, undefined, onlyName);
+    press("Create record");
+    press("Suggest record");
+    expect(rowOf(await screen.findByText(AGE_PROBLEM))).toBe("age");
+    press("Set age");
+    expect(screen.queryByText(AGE_PROBLEM)).toBeNull();
+  });
+
+  it("is in the notice when the value has no row", async () => {
+    await open({ authoring_reconcile: refuse("/fields/age") }, undefined, (schemas) =>
+      onlyName(schemas).map((s) => ({
+        ...s,
+        fields: s.fields.map((f) =>
+          f.name === "age"
+            ? {
+                ...f,
+                display: {
+                  short_label: null,
+                  group: null,
+                  member: null,
+                  names: null,
+                  picture: null,
+                  technical: true,
+                },
+              }
+            : f,
+        ),
+      })),
+    );
+    press("Create record");
+    press("Suggest record");
+    expect(rowOf(await screen.findByText(AGE_PROBLEM))).toBeUndefined();
+    expect(screen.getByRole("alert").textContent).toContain(AGE_PROBLEM);
+  });
+
+  it("shows on its row in an open record", async () => {
+    await open({
+      authoring_reconcile: refuse("/fields/age"),
+      change_preview: async (_, real) => {
+        const raw = (await real()) as { records: { before: object; after: object | null }[] };
+        const unset = (view: object | null) => {
+          if (!view) return view;
+          const { record, ...rest } = view as { record: { fields: Record<string, unknown> } };
+          const { age: _age, ...fields } = record.fields;
+          const age = { state: "not_stored", reason: "Nobody counted" };
+          return { ...rest, record: { ...record, fields }, availability: { age } };
+        };
+        return {
+          ...raw,
+          records: raw.records.map((r) => ({
+            ...r,
+            before: unset(r.before),
+            after: unset(r.after),
+          })),
+        };
+      },
+    });
+    await openRecord(/^Odda/);
+    await pick("Home", "tall forge", /Tall Forge/);
+    press("Suggest changes");
+    expect(rowOf(await screen.findByText(AGE_PROBLEM))).toBe("age");
+  });
+});

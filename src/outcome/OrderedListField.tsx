@@ -14,13 +14,13 @@ import {
 import type { FieldDescriptor, ListFieldSpec, RecordRef } from "../ipc/types";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SearchableList, type SearchableOption } from "./SearchableList";
-import { type NameEntry, numberIn, shownValue } from "./model";
+import { type NameEntry, type Named, isNumbered, numberIn, shownValue } from "./model";
 
 export interface OrderedListFieldProps {
   readonly field: FieldDescriptor;
   readonly value: FieldValue;
   readonly base?: FieldValue;
-  readonly names?: readonly NameEntry[];
+  readonly names?: readonly Named[];
   readonly error?: string;
   readonly readOnly: boolean;
   readonly onChange: (next: FieldValue) => void;
@@ -90,18 +90,8 @@ export function defaultNewItem(
 
 /** Numbered ordered-list editor with add, remove, keyboard/drag reorder, and searchable choices. */
 export function OrderedListField(p: OrderedListFieldProps) {
-  const {
-    field,
-    value,
-    base,
-    names,
-    error,
-    readOnly,
-    onChange,
-    onRawError,
-    onJump,
-    linkableSchemas,
-  } = p;
+  const { field, value, base, error, readOnly, onChange, onRawError, onJump, linkableSchemas } = p;
+  const names = useMemo(() => p.names?.filter(isNumbered), [p.names]);
   const links = useContext(RefSourceContext);
   const show = (item: FieldValue | undefined) =>
     linkText(links, field, item) ?? shownValue(item, names);
@@ -394,6 +384,10 @@ export function OrderedListField(p: OrderedListFieldProps) {
       );
     }
     if (itemType.kind === "entity_ref") {
+      // Without a way to look one up, only an id typed here can be shown as one.
+      const isLinked =
+        item.kind === "entity_ref" && baseItems?.some((it) => it.value === item.value);
+      if (isLinked) return <Input label={itemLabel} size="sm" value={show(item)} readOnly />;
       return (
         <Input
           label={itemLabel}

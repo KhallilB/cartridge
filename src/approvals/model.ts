@@ -409,8 +409,12 @@ export function parseAgentFocusPayload(
   };
 }
 
+/** Instead of a link's id, which can be a place in the file. */
+export const UNNAMED = "Record with no known name";
+
 export function formatFieldValue(v?: FieldValue): string {
   if (!v) return "—";
+  if (v.kind === "entity_ref") return v.value.trim() ? UNNAMED : "Nothing";
   if (v.kind === "pointer") return formatPointer(v.value);
   if (v.kind === "bytes") return formatBytes(v.value);
   if (v.kind === "bool") return v.value ? "On" : "Off";

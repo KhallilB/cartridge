@@ -1,3 +1,4 @@
+import { UNNAMED } from "../approvals/model";
 import { newRequestId } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import { parseAuthoringReconcileResponse, parseErrorPayload } from "../ipc/contracts";
@@ -12,8 +13,8 @@ import type {
   ProposalSummary,
   ReconcileMode,
 } from "../ipc/types";
-import { type NameEntry, shownValue } from "../outcome/model";
-import { type RefSourceValue, linkText } from "./RefSource";
+import { type Named, shownValue } from "../outcome/model";
+import { type RefSourceValue, isLinkField, linkText } from "./RefSource";
 
 export interface RecordAction {
   /** Why it can't be used now, or null when it can. */
@@ -201,7 +202,7 @@ const isRaw = (value: FieldValue | undefined, field?: FieldDescriptor): boolean 
   if (value?.kind === "scaled_int") return value.value.display == null;
   return value?.kind === "pointer" || value?.kind === "bytes";
 };
-type NamesOf = (field: FieldDescriptor) => readonly NameEntry[] | undefined;
+type NamesOf = (field: FieldDescriptor) => readonly Named[] | undefined;
 
 /** Each value by its label, as a person reads it. The runtime repeats these words on the suggestion. */
 function listValues(
@@ -216,8 +217,11 @@ function listValues(
     .map((field) => {
       const value = values[field.name];
       const names = namesOf(field);
-      if (isRaw(value, field) || (field.display?.names && !names)) return `${field.label} changed`;
-      return `${field.label}${between}${linkText(links, field, value) ?? shownValue(value, names, field)}`;
+      const words = linkText(links, field, value) ?? shownValue(value, names, field);
+      const isUnnamed = isLinkField(field) && words.includes(UNNAMED);
+      if (isUnnamed || isRaw(value, field) || (field.display?.names && !names))
+        return `${field.label} changed`;
+      return `${field.label}${between}${words}`;
     })
     .join(", ");
 }
@@ -232,7 +236,11 @@ export function createWords(
   const text = named && values[named.name];
   const name = text?.kind === "text" ? text.value.trim() : "";
   const linked = Object.fromEntries(
-    Object.entries(values).filter(([, value]) => value.kind === "entity_ref"),
+    schema.fields.flatMap((field) => {
+      const value = values[field.name];
+      const isNamed = value?.kind === "entity_ref" && linkText(links, field, value) !== undefined;
+      return isNamed ? [[field.name, value]] : [];
+    }),
   );
   const said = [name, listValues(schema, linked, links, " ")].filter(Boolean).join(", ");
   return clip(`New record in ${schema.label}${said ? `: ${said}` : ""}`);

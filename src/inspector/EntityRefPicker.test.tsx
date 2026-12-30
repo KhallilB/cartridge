@@ -198,14 +198,14 @@ describe("EntityRefPicker", () => {
     expect(await screen.findByText("Showing 3 of 312. Type more to narrow it.")).toBeTruthy();
   });
 
-  it("shows the name of what is linked, and keeps it when the search is cleared", async () => {
+  it("shows what is linked, and keeps it when the search is cleared", async () => {
     const { box, ui, rerender, type, onChange } = setup();
     rerender(ui({ value: "r-1" }));
-    await waitFor(() => expect((box as HTMLInputElement).value).toContain("r-1"));
+    await waitFor(() => expect((box as HTMLInputElement).value).toBe("Record with no known name"));
     act(() => box.focus());
     type("");
     fireEvent.blur(box);
-    expect((box as HTMLInputElement).value).toContain("r-1");
+    expect((box as HTMLInputElement).value).toBe("Record with no known name");
     expect(onChange).not.toHaveBeenCalled();
   });
 });
@@ -235,7 +235,7 @@ describe("RefSource", () => {
     await waitFor(() => expect(box.value).toBe("Cellar"));
     isAnswering = false;
     rerender(at(over));
-    expect(box.value).toBe("r-1");
+    expect(box.value).toBe("Record with no known name");
   });
 
   it("names a linked record from the list of its kind", async () => {

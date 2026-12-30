@@ -4,7 +4,7 @@ import type { StudioClient } from "../ipc/client";
 import type { EntitySchema, FieldAvailability, FieldDescriptor, FieldValue } from "../ipc/types";
 import { defaultNewItem } from "../outcome/OrderedListField";
 import { ValueRows, hasRow } from "../outcome/ValueRows";
-import { type NameEntry, namesFor } from "../outcome/model";
+import { type NameEntry, isNumbered, namesFor } from "../outcome/model";
 import { useHighlight } from "../outcome/useHighlight";
 import { type Names, useNames } from "../outcome/useNames";
 import { SlimAlert } from "../ui/SlimAlert";
@@ -118,7 +118,7 @@ export function NewRecord(p: NewRecordProps) {
             field: field.name,
             label: `Set ${field.label.toLowerCase()}`,
             impact: "",
-            value: firstValue(field, namesFor(field, names, [])),
+            value: firstValue(field, namesFor(field, names, [])?.filter(isNumbered)),
           },
         },
       ]),

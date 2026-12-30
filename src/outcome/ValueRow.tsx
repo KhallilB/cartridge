@@ -12,7 +12,14 @@ import {
   type SearchableOption,
   formatSearchableLabel,
 } from "./SearchableList";
-import { type NameEntry, type OutcomeNote, numberIn, shownValue } from "./model";
+import {
+  type NameEntry,
+  type Named,
+  type OutcomeNote,
+  isNumbered,
+  numberIn,
+  shownValue,
+} from "./model";
 import { showRow } from "./showRow";
 import type { Highlight } from "./useHighlight";
 import type { PictureSource } from "./usePictures";
@@ -79,7 +86,7 @@ export interface ValueRowProps {
   readonly field: FieldDescriptor;
   readonly base: FieldValue | undefined;
   readonly value: FieldValue;
-  readonly names?: readonly NameEntry[];
+  readonly names?: readonly Named[];
   readonly pictures?: PictureSource;
   readonly notes: readonly OutcomeNote[];
   readonly error?: string;
@@ -109,7 +116,7 @@ export function ValueRow(p: ValueRowProps) {
     number !== null && {
       label: field.label,
       value: number,
-      names,
+      names: names.filter(isNumbered),
       error,
       readOnly: locked || field.constraints.readonly,
       onPick: (next: number) => onChange(field.name, { ...value, value: next } as FieldValue),
@@ -262,7 +269,7 @@ export interface AvailabilityRowProps {
   readonly field: FieldDescriptor;
   readonly availability: Exclude<FieldAvailability, { readonly state: "stored" }>;
   readonly value?: FieldValue;
-  readonly names?: readonly NameEntry[];
+  readonly names?: readonly Named[];
   readonly error?: string;
   readonly source?: ValueSource;
   readonly locked: boolean;

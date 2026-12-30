@@ -2,7 +2,7 @@ import { Input, NumberField, Select, type SurfaceState, Switch } from "@kb.ui/re
 import { type ReactElement, useEffect, useRef, useState } from "react";
 import type { FieldDescriptor, FieldType, ParseResult, RecordRef } from "../ipc/types";
 import { OrderedListField } from "../outcome/OrderedListField";
-import type { NameEntry } from "../outcome/model";
+import type { Named } from "../outcome/model";
 import { EntityRefPicker } from "./EntityRefPicker";
 import {
   type FieldValue,
@@ -19,7 +19,7 @@ export type FieldRendererProps = {
   readonly field: FieldDescriptor;
   readonly value: FieldValue;
   readonly base?: FieldValue;
-  readonly names?: readonly NameEntry[];
+  readonly names?: readonly Named[];
   readonly error?: string;
   readonly readOnly: boolean;
   readonly onChange: (next: FieldValue) => void;

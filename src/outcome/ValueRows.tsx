@@ -32,6 +32,7 @@ import {
 import {
   type FieldLimit,
   type NameEntry,
+  type Named,
   type OutcomeNote,
   type OutcomePiece,
   isOnlyChoice,
@@ -111,9 +112,11 @@ const rowLabel = ({ label, display }: FieldDescriptor) =>
   (display?.group || display?.member != null ? display.short_label : null) ?? label;
 
 /** The number itself, with its name when no control above shows it. */
-function rawValue(value: FieldValue | undefined, names?: readonly NameEntry[]): string {
-  const named = names?.find((entry) => entry.value === numberIn(value));
+function rawValue(value: FieldValue | undefined, names?: readonly Named[]): string {
+  const raw = value?.kind === "entity_ref" ? value.value : numberIn(value);
+  const named = names?.find((entry) => entry.value === raw);
   if (named) return `${named.value}, ${named.name}`;
+  if (typeof raw === "string") return raw;
   if (value?.kind !== "bytes" || value.value.length <= SHOWN_BYTES) return shownValue(value, names);
   const start = formatBytes(value.value.slice(0, SHOWN_BYTES));
   return `${start} … (${value.value.length.toLocaleString("en-US")} bytes)`;

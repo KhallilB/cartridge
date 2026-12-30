@@ -107,7 +107,7 @@ const SKILLS_SCHEMA: EntitySchema = {
 
 type Ready = Extract<ConnectionState, { status: "ready" }>;
 
-/** Saved in version 1, and nothing in it says which records it moved. */
+/** Saved in version 1. */
 const SAVED: Ready["proposals"][number] = {
   id: "p",
   project_id: "p-jump",
@@ -119,6 +119,20 @@ const SAVED: Ready["proposals"][number] = {
   expires_at: 0,
   created_at: 0,
 };
+/** Each version only changes values, unless a test says otherwise. */
+const edited = (expected_revision: number) => ({
+  ...SAVED,
+  id: `e${expected_revision}`,
+  request_id: `e${expected_revision}`,
+  expected_revision,
+  patch_json: JSON.stringify({
+    kind: "byte_patches",
+    patches: [{ offset: 0, bytes: [1] }],
+    schema_id: "roles",
+    entity_id: "1",
+    fields: { name: { kind: "text", value: "Mate" } },
+  }),
+});
 const readyAt = (head_rev = 1): Ready => ({
   status: "ready",
   project: {
@@ -138,7 +152,7 @@ const readyAt = (head_rev = 1): Ready => ({
   },
   profileId: "demo",
   schemas: [SQUADS_SCHEMA, ROLES_SCHEMA, SKILLS_SCHEMA],
-  proposals: [],
+  proposals: Array.from({ length: head_rev }, (_, at) => edited(at)),
   resyncing: false,
 });
 
@@ -475,7 +489,7 @@ describe("Cross-record jump with return stack", () => {
   ])("drops a set aside draft when records move %s", async (_, asks) => {
     const client = makeClient();
     const onNotify = vi.fn();
-    const at = (rev: number, proposals: Ready["proposals"] = []) => (
+    const at = (rev: number, proposals = readyAt(rev).proposals) => (
       <SelectedRecord
         ready={{ ...readyAt(rev), proposals }}
         schema={SQUADS_SCHEMA}

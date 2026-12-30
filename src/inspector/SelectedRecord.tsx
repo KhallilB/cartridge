@@ -197,8 +197,8 @@ export function SelectedRecord({
   }
 
   // What was set aside goes only onto the record it was made for.
-  const isSame = ({ schema_id, rev }: { readonly schema_id: string; readonly rev: number }) =>
-    !canBeAnother(schema_id, rev, ready.proposals, changes);
+  const isSame = (it: { readonly schema_id: string; readonly rev: number }) =>
+    !canBeAnother(it.schema_id, it.rev, rev, ready.proposals, changes);
   const [dropped, setDropped] = useState<readonly string[]>([]);
   const frames = jumpStack.filter(isSame);
   const isRestoreStale = restoredDraft !== null && !isSame(restoredDraft);

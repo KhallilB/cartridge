@@ -656,7 +656,10 @@ describe("suggesting while the result is still being worked out", () => {
 });
 
 /** After version 1, the ids of villagers after Pell stand for the one before, as in a table. */
-async function openTable(before: (client: StudioClient) => Promise<unknown> = async () => {}) {
+async function openTable(
+  before: (client: StudioClient) => Promise<unknown> = async () => {},
+  answers: Readonly<Record<string, Answer>> = {},
+) {
   let game: StudioClient | undefined;
   const as = (raw: unknown, from: string, to: string) =>
     JSON.parse(JSON.stringify(raw).replaceAll(from, to));
@@ -669,7 +672,7 @@ async function openTable(before: (client: StudioClient) => Promise<unknown> = as
       return as(await game.invokeCommand(name, asked), "villagers:2", "villagers:3");
     };
   const moved = { change_preview: next("change_preview"), entity_get: next("entity_get") };
-  return open(moved, undefined, undefined, async (client) => {
+  return open({ ...moved, ...answers }, undefined, undefined, async (client) => {
     game = client;
     await before(client);
   });
@@ -717,6 +720,106 @@ describe("what was set aside when a delete moves records", () => {
     await approveDelete();
     await waitFor(() => expect(screen.queryByRole("button", { name: /Back to/ })).toBeNull());
     expect(await screen.findByText("Unsaved changes to Odda were dropped")).toBeTruthy();
+  });
+});
+
+describe("what was set aside when a version is saved without a suggestion", () => {
+  it("is dropped after Restore, as that can bring back a deleted record", async () => {
+    let restored = 0;
+    const checkpoint = {
+      id: "chk-1",
+      project_id: "preview-homebrew",
+      rev: 1,
+      label: "Before Pell",
+      kind: "manual",
+      summary: "",
+      blob_sha256: "x",
+      created_at: 0,
+    };
+    const { invokeCommand } = await open(
+      {
+        checkpoint_list: ({ project_id, limit }) => ({
+          ...{ project_id, items: [checkpoint], total: 1, offset: 0, limit },
+          ...{ truncated: false, next_offset: null },
+        }),
+        checkpoint_rewind: () => {
+          restored += 1;
+          return { rev: restored };
+        },
+      },
+      (s) => ({ ...s, project: { ...s.project, head_rev: restored } }),
+    );
+    await openRecord(/^Odda/);
+    type("Name", "Oddny");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Old Mill" }));
+    await screen.findByRole("form", { name: "Places record" });
+    press("Checkpoints");
+    fireEvent.click(await screen.findByRole("button", { name: "Restore Before Pell" }));
+    expect(await screen.findByText("Unsaved changes to Odda were dropped")).toBeTruthy();
+    expect(invokeCommand.mock.calls.map(([name]) => name)).toContain("checkpoint_rewind");
+    press("Records");
+    expect(screen.getByRole("form", { name: "Places record" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Back to/ })).toBeNull();
+  });
+});
+
+describe("what was set aside when your own changes are saved", () => {
+  const goBack = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: /Back to Odda/ }));
+    await screen.findByRole("heading", { name: "Odda" });
+    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Oddny");
+  };
+
+  it("is kept after a save", async () => {
+    const { invokeCommand } = await open();
+    await openRecord(/^Odda/);
+    type("Name", "Oddny");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Old Mill" }));
+    await screen.findByRole("form", { name: "Places record" });
+    type("Beds", "7");
+    press("Save");
+    await screen.findByText("Saved as v1");
+    expect(invokeCommand.mock.calls.map(([name]) => name)).toContain("changes_commit");
+    await goBack();
+  });
+
+  it("is kept after a changed link", async () => {
+    await open();
+    await openRecord(/^Odda/);
+    type("Name", "Oddny");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Wenna" }));
+    await screen.findByRole("heading", { name: "Wenna" });
+    await pick("Home", "tall forge", /Tall Forge/);
+    press("Suggest changes");
+    const card = await suggestion("Change Wenna: Home to Tall Forge");
+    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByText(/villagers:2 · v1/)).toBeTruthy());
+    await goBack();
+  });
+
+  it("is kept after a new record of another kind", async () => {
+    await open();
+    const choose = async (kind: string) => {
+      fireEvent.click(screen.getByRole("combobox", { name: "Kind" }));
+      const option = await screen.findByRole("option", { name: kind });
+      fireEvent.pointerDown(option, { pointerType: "mouse" });
+      fireEvent.mouseMove(option);
+      fireEvent.click(option);
+      await screen.findByRole("list", { name: kind });
+    };
+    await choose("Places");
+    press("Create record");
+    type("Name", "Lone Pier");
+    press("Suggest record");
+    const card = await suggestion("New record in Places: Lone Pier");
+    await choose("Villagers");
+    await openRecord(/^Odda/);
+    type("Name", "Oddny");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Wenna" }));
+    await screen.findByRole("heading", { name: "Wenna" });
+    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByText(/villagers:2 · v1/)).toBeTruthy());
+    await goBack();
   });
 });
 

@@ -13,6 +13,8 @@ export interface SaveFooterProps {
   readonly saving: boolean;
   readonly locked: boolean;
   readonly canSave: boolean;
+  /** Saves unless it says otherwise, as for a change that has to be approved first. */
+  readonly action?: { readonly label: string; readonly detail: string };
   /** The id of the form that Save is for, when this isn't inside it. */
   readonly form?: string;
   /** Takes the focus once Discard and Save are gone. */
@@ -25,6 +27,7 @@ export interface SaveFooterProps {
 /** The end of a form with changes to a record: how many there are, and what to do with them. */
 export function SaveFooter(p: SaveFooterProps) {
   const { changes, saving, locked, statusRef } = p;
+  const { label, detail } = p.action ?? { label: "Save", detail: "Save changes" };
   const canDecide = changes > 0 || saving;
 
   const offer = p.refreshing || canDecide ? undefined : p.saved;
@@ -68,7 +71,7 @@ export function SaveFooter(p: SaveFooterProps) {
                 Discard
               </Button>
             </ActionTooltip>
-            <ActionTooltip label="Save changes">
+            <ActionTooltip label={detail}>
               <Button
                 type="submit"
                 form={p.form}
@@ -78,7 +81,7 @@ export function SaveFooter(p: SaveFooterProps) {
                 disabled={!p.canSave || locked}
                 focusableWhenDisabled={locked}
               >
-                Save
+                {label}
               </Button>
             </ActionTooltip>
           </div>

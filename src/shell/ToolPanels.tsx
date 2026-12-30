@@ -1,13 +1,19 @@
 import { Button } from "@kb.ui/react";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import { CheckpointsPanel } from "../approvals/CheckpointsPanel";
+import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
 import { RevisionTimeline } from "../approvals/RevisionTimeline";
+import type { AdjustmentStore } from "../approvals/adjustments";
 import { useVersionNames } from "../approvals/useVersionNames";
 import { BytesPanel } from "../hex/BytesPanel";
 import { ChangesPanel, type Comparison, FIRST_COMPARISON } from "../hex/ChangesPanel";
 import { rowStart } from "../hex/hexModel";
 import { EntityExplorer, type ExplorerView } from "../inspector/EntityExplorer";
+import { NewRecord } from "../inspector/NewRecord";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
+import { diagnosticText } from "../inspector/reconcile";
+import type { MadeSuggestion } from "../inspector/useSuggest";
+import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import type {
   CapabilityDescriptor,
@@ -72,12 +78,29 @@ export interface ToolPanelsProps {
   /** Wraps every commit made here, since a new version resets the open record's draft. */
   readonly onBeforeCommit: (run: () => void) => void;
   readonly onNotify: (notice: InspectorNotice) => void;
+  readonly adjustments?: AdjustmentStore;
+  /** The last suggestion made in Records, which takes the focus once it is listed. */
+  readonly suggested: MadeSuggestion | null;
+  readonly onSuggested: (made: MadeSuggestion) => void;
+  /** Guards what is typed in Records. */
+  readonly recordEdits: EditGuard;
+  /** Asks before what is typed in Records is lost. */
+  readonly onLeaveRecord: (run: () => void) => void;
 }
 
 export function ToolPanels(props: ToolPanelsProps) {
   const { client, projectId, headRev, romSize, capabilities, schemas, proposals, scheme } = props;
   const { tool, views, onViews, onOpenTool, inspector, onSelectEntity } = props;
   const { onCommitted, onBeforeCommit, onNotify } = props;
+  const { suggested } = props;
+  const [creating, setCreating] = useState<string | null>(null);
+  // Opening a record has asked about the form already.
+  if (inspector && creating !== null) setCreating(null);
+  const newSchema = inspector ? undefined : schemas.find(({ id }) => id === creating);
+  const bar = useRef<HTMLDivElement>(null);
+  const isWaiting = proposals.some(
+    ({ id, status }) => id === suggested?.proposal.id && status === "pending",
+  );
   const listsVersions = tool === "changes" || tool === "checkpoints";
   const names = useVersionNames(client, projectId, headRev, listsVersions);
 
@@ -180,27 +203,74 @@ export function ToolPanels(props: ToolPanelsProps) {
       {/* Mounted while hidden, or switching tools would drop unsaved edits. */}
       {region(
         "entities",
-        inspector ? (
-          <>
-            <Button variant="ghost" size="sm" onClick={() => onSelectEntity(null)}>
-              ‹ All records
-            </Button>
-            {inspector}
-          </>
-        ) : (
-          tool === "entities" && (
-            <EntityExplorer
-              client={client}
+        <>
+          <div ref={bar} className="crt-inspector-suggested" tabIndex={-1}>
+            {suggested && isWaiting && suggested.warnings.length > 0 && (
+              <SlimAlert tone="warning" title="Check this before you approve.">
+                {suggested.warnings.map(diagnosticText).join(" ")}
+              </SlimAlert>
+            )}
+            <ProposalReviewBar
+              bundles
+              focusOn={suggested?.proposal.id ?? null}
               projectId={projectId}
               headRev={headRev}
               schemas={schemas}
-              capabilities={capabilities}
-              view={views.explorer}
-              onViewChange={(explorer) => onViews(() => ({ explorer }))}
-              onSelect={onSelectEntity}
+              proposals={proposals}
+              adjustments={props.adjustments}
+              client={client}
+              focusAfter={bar}
+              onCommitted={onCommitted}
+              onBeforeApprove={(id, run, after) =>
+                props.recordEdits.onBeforeCommit(run, id, bar, after)
+              }
+              onUnsavedChange={props.recordEdits.onUnsavedChange}
+              onRejected={() => onCommitted(headRev)}
             />
-          )
-        ),
+          </div>
+          {inspector ? (
+            <>
+              <Button variant="ghost" size="sm" onClick={() => onSelectEntity(null)}>
+                ‹ All records
+              </Button>
+              {inspector}
+            </>
+          ) : newSchema ? (
+            <NewRecord
+              key={newSchema.id}
+              client={client}
+              projectId={projectId}
+              rev={headRev}
+              schema={newSchema}
+              onUnsavedChange={props.recordEdits.onUnsavedChange}
+              onReload={() => void onCommitted(headRev)}
+              onCancel={() =>
+                props.onLeaveRecord(() => {
+                  setCreating(null);
+                  onOpenTool("entities");
+                })
+              }
+              onSuggested={(made) => {
+                setCreating(null);
+                props.onSuggested(made);
+              }}
+            />
+          ) : (
+            tool === "entities" && (
+              <EntityExplorer
+                client={client}
+                projectId={projectId}
+                headRev={headRev}
+                schemas={schemas}
+                capabilities={capabilities}
+                view={views.explorer}
+                onViewChange={(explorer) => onViews(() => ({ explorer }))}
+                onSelect={onSelectEntity}
+                onCreate={setCreating}
+              />
+            )
+          )}
+        </>,
       )}
       {tool !== "entities" && region(tool, panels[tool]())}
     </>

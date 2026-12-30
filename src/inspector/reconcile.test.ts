@@ -1,0 +1,227 @@
+import { describe, expect, it, vi } from "vitest";
+import type { StudioClient } from "../ipc/client";
+import type { AuthoringDiagnostic, EntityResource, EntitySchema } from "../ipc/types";
+import {
+  createAttempts,
+  createWords,
+  deleteWords,
+  placeDiagnostics,
+  recordAction,
+  suggestRecord,
+  updateWords,
+} from "./reconcile";
+
+const LAMPS: EntitySchema = {
+  id: "lamps",
+  label: "Lamps",
+  fields: [
+    {
+      name: "name",
+      label: "Name",
+      field_type: { kind: "text", max_len: 300 },
+      constraints: { min: null, max: null, readonly: false },
+    },
+    {
+      name: "glow",
+      label: "Glow",
+      field_type: { kind: "u8" },
+      constraints: { min: 0, max: 63, readonly: false },
+    },
+    {
+      name: "room",
+      label: "Room",
+      field_type: { kind: "entity_ref", target_schema: "rooms" },
+      constraints: { min: null, max: null, readonly: false },
+    },
+  ],
+  operations: ["read", "update", "create", "delete"],
+};
+const problem = (over: Partial<AuthoringDiagnostic> = {}): AuthoringDiagnostic => ({
+  code: "FIELD_OUT_OF_RANGE",
+  severity: "error",
+  resource_ref: "x",
+  field_path: "/fields/glow",
+  message: "Glow 99 is too high",
+  constraints: {},
+  suggested_fix: "Use 0 to 63.",
+  ...over,
+});
+const RESOURCE: EntityResource = {
+  kind: "entity",
+  ref: "New record in Lamps",
+  op: "create",
+  schema_id: "lamps",
+  fields: { glow: { kind: "u8", value: 1 } },
+};
+const answer = (mode: string, over = {}) => ({
+  project_id: "p1",
+  rev: 4,
+  mode,
+  ok: true,
+  resolved_order: [],
+  resolved_refs: {},
+  planned_operations: [],
+  patch_count: 1,
+  bytes_changed: 1,
+  diagnostics: [],
+  ...over,
+});
+const proposal = (over = {}) => ({
+  id: "prop-1",
+  project_id: "p1",
+  request_id: "edit-1-1",
+  expected_revision: 4,
+  patch_json: "{}",
+  status: "pending",
+  reject_reason: null,
+  expires_at: 0,
+  created_at: 0,
+  ...over,
+});
+
+function run(replies: readonly (() => unknown)[], isWanted = () => true) {
+  let at = 0;
+  const invokeCommand = vi.fn(async (_name: string, _params: unknown) => replies[at++]?.());
+  const client = { invokeCommand } as unknown as StudioClient;
+  const target = { client, projectId: "p1", rev: 4 };
+  return { invokeCommand, result: suggestRecord(target, RESOURCE, "edit-1-1", isWanted) };
+}
+const fail = (error: unknown) => () => {
+  throw error;
+};
+
+describe("recordAction", () => {
+  const cap = (available: boolean, reason: string | null) => [
+    { kind: "entity_create", available, reason } as const,
+  ];
+  it("offers only what the kind of record lists, and says why it can't be used", () => {
+    const { operations: _, ...older } = LAMPS;
+    expect(recordAction(older, cap(true, null), "create")).toBeNull();
+    expect(recordAction({ ...LAMPS, operations: ["read"] }, cap(true, null), "create")).toBeNull();
+    expect(recordAction(LAMPS, cap(true, null), "create")).toEqual({ reason: null });
+    expect(recordAction(LAMPS, cap(false, "no free room"), "create")).toEqual({
+      reason: "no free room",
+    });
+    expect(recordAction(LAMPS, [], "delete")?.reason).toMatch(/can't delete/);
+  });
+});
+
+describe("suggestRecord", () => {
+  it("checks first, then suggests, with only the keys the runtime takes", async () => {
+    const { result, invokeCommand } = run([
+      () => answer("dry_run"),
+      () =>
+        answer("propose", {
+          proposal: proposal(),
+          diagnostics: [problem({ severity: "warning" })],
+        }),
+    ]);
+    expect(await result).toMatchObject({
+      kind: "suggested",
+      proposal: { id: "prop-1" },
+      warnings: [{ severity: "warning" }],
+    });
+    const sent = { project_id: "p1", expected_revision: 4, resources: [RESOURCE] };
+    expect(invokeCommand.mock.calls).toEqual([
+      ["authoring_reconcile", { ...sent, mode: "dry_run" }],
+      ["authoring_reconcile", { ...sent, mode: "propose", request_id: "edit-1-1" }],
+    ]);
+  });
+
+  it("suggests nothing after a check that failed, or once it isn't wanted", async () => {
+    const refused = run([() => answer("dry_run", { ok: false, diagnostics: [problem()] })]);
+    expect(await refused.result).toMatchObject({ kind: "refused", diagnostics: [problem()] });
+    expect(refused.invokeCommand).toHaveBeenCalledTimes(1);
+    const left = run([() => answer("dry_run")], () => false);
+    await left.result;
+    expect(left.invokeCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("never fails without saying so", async () => {
+    const { result } = run([() => answer("dry_run", { ok: false })]);
+    expect(await result).toMatchObject({
+      kind: "failed",
+      message: expect.stringMatching(/no reason/),
+    });
+  });
+
+  it("reads problems from an error too", async () => {
+    const error = { code: "INVALID_PARAMS", message: "It failed", diagnostics: [problem()] };
+    const { result } = run([() => answer("dry_run"), fail(error)]);
+    expect(await result).toEqual({ kind: "refused", diagnostics: [problem()] });
+  });
+
+  it.each([
+    ["a newer version", fail({ code: "REVISION_CONFLICT", message: "head is 5" }), "conflict"],
+    ["an answer for another version", () => answer("propose", { rev: 5 }), "failed"],
+    ["an answer for another project", () => answer("propose", { project_id: "p2" }), "failed"],
+    ["no suggestion", () => answer("propose"), "failed"],
+    [
+      "one that is decided already",
+      () => answer("propose", { proposal: proposal({ status: "rejected" }) }),
+      "failed",
+    ],
+  ])("tells %s from a suggestion", async (_, reply, kind) => {
+    expect((await run([() => answer("dry_run"), reply]).result).kind).toBe(kind);
+  });
+});
+
+describe("createAttempts", () => {
+  it("keeps the request id for the same try, and no other", () => {
+    const attempts = createAttempts();
+    const target = { client: {} as StudioClient, projectId: "p1", rev: 4 };
+    const first = attempts.idFor(target, RESOURCE);
+    expect(attempts.idFor(target, { ...RESOURCE })).toBe(first);
+    const changed = attempts.idFor(target, { ...RESOURCE, fields: {} });
+    expect(changed).not.toBe(first);
+    expect(attempts.idFor({ ...target, rev: 5 }, { ...RESOURCE, fields: {} })).not.toBe(changed);
+    const again = attempts.idFor(target, RESOURCE);
+    attempts.done();
+    expect(attempts.idFor(target, RESOURCE)).not.toBe(again);
+  });
+});
+
+describe("placeDiagnostics", () => {
+  const text = "Glow 99 is too high. Use 0 to 63.";
+  it.each(["/fields/glow", "/resources/0/fields/glow", "/fields/glow/value/2"])(
+    "puts %s on its field",
+    (field_path) => {
+      expect(placeDiagnostics([problem({ field_path })], new Set(["glow"]))).toEqual({
+        fields: { glow: text },
+        rest: [],
+      });
+    },
+  );
+  it("keeps every other one, and all for one field", () => {
+    const others = [null, "/schema_id", "/fields/hidden", "/resources/3/fields/glow"];
+    const all = [...others, "/fields/glow", "/fields/glow"];
+    const placed = placeDiagnostics(
+      all.map((field_path) => problem({ field_path })),
+      new Set(["glow"]),
+    );
+    expect(placed.rest).toEqual(others.map(() => text));
+    expect(placed.fields).toEqual({ glow: `${text} ${text}` });
+  });
+});
+
+describe("what a suggestion is called", () => {
+  const links = {
+    nameOf: (_: string, id: string) => (id === "r-1" ? "Cellar" : undefined),
+  } as never;
+  const room = { kind: "entity_ref", value: "r-1" } as const;
+  it("says it in the names on screen", () => {
+    const values = { name: { kind: "text", value: " Pier " }, room } as const;
+    expect(createWords(LAMPS, values, links)).toBe("New record in Lamps: Pier, Room Cellar");
+    expect(createWords(LAMPS, {}, links)).toBe("New record in Lamps");
+    const changes = { room, glow: { kind: "u8", value: 7 } } as const;
+    expect(updateWords(LAMPS, "Pier", changes, links)).toBe(
+      "Change Pier: Glow to 7, Room to Cellar",
+    );
+    expect(deleteWords(LAMPS, "Pier")).toBe("Delete Pier from Lamps");
+  });
+  it("stays on one line, and not too long", () => {
+    const words = createWords(LAMPS, { name: { kind: "text", value: "a\nb".repeat(200) } }, links);
+    expect(words).not.toContain("\n");
+    expect(words.length).toBeLessThanOrEqual(200);
+  });
+});

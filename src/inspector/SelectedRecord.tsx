@@ -43,6 +43,7 @@ export function SelectedRecord({
   onJumpedChange,
   resetToken,
   onNotify,
+  onSuggested,
   onUnsavedChange,
   adjustments,
   agentFocus,
@@ -63,6 +64,7 @@ export function SelectedRecord({
   /** Incremented by the host when re-selecting the root record to clear any jump stack. */
   readonly resetToken?: number;
   readonly onNotify: (notice: InspectorNotice) => void;
+  readonly onSuggested?: SchemaInspectorProps["onSuggested"];
   readonly onUnsavedChange: EditGuard["onUnsavedChange"];
   readonly adjustments?: AdjustmentStore;
   readonly agentFocus: AgentFocus | null;
@@ -322,6 +324,7 @@ export function SelectedRecord({
         onBeforeCommit={onBeforeCommit}
         onReload={onReload}
         onNotify={onNotify}
+        onSuggested={onSuggested}
         onUnsavedChange={handleChildUnsaved}
       />
     </>

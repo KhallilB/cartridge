@@ -62,6 +62,10 @@ function setup(options: {
         views={views}
         onViews={setViews}
         onOpenTool={onOpenTool}
+        suggested={null}
+        onSuggested={() => {}}
+        recordEdits={{ onUnsavedChange: () => {}, onBeforeCommit: (run) => run() }}
+        onLeaveRecord={(run) => run()}
         inspector={<input aria-label="Unsaved field" />}
         map={
           <MapViewer

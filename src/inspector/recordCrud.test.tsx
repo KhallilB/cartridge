@@ -1,0 +1,400 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { type StudioClient, createPreviewStudioClient } from "../ipc/client";
+import type { EntityResource, EntitySchema, ProjectSnapshot } from "../ipc/types";
+
+beforeEach(() => {
+  window.innerWidth = 1440;
+});
+afterEach(cleanup);
+
+type Params = Record<string, unknown>;
+type Answer = (params: Params, real: () => Promise<unknown>) => unknown;
+
+/** The whole app on a made-up game whose records link to each other. */
+async function open(
+  answers: Readonly<Record<string, Answer>> = {},
+  change: (snapshot: ProjectSnapshot) => ProjectSnapshot = (s) => s,
+  schemasOf: (schemas: readonly EntitySchema[]) => readonly EntitySchema[] = (s) => s,
+) {
+  const preview = createPreviewStudioClient("village");
+  const invokeCommand = vi.fn(async (name: string, params: Params) => {
+    const real = () => preview.invokeCommand(name, params);
+    const own = answers[name];
+    if (own) return own(params, real);
+    const raw = (await real()) as { schemas: readonly EntitySchema[] };
+    if (name === "project_get") return change(raw as unknown as ProjectSnapshot);
+    if (name === "entity_schemas") return { ...raw, schemas: schemasOf(raw.schemas) };
+    return raw;
+  });
+  const client: StudioClient = { ...preview, invokeCommand };
+  render(<App client={client} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Records" }));
+  await screen.findByRole("list", { name: "Villagers" });
+  const sent = (mode?: string) =>
+    invokeCommand.mock.calls
+      .filter(([name, p]) => name === "authoring_reconcile" && (!mode || p.mode === mode))
+      .map(([, p]) => p as { request_id?: string; resources: readonly EntityResource[] });
+  return { client: preview, invokeCommand, sent };
+}
+
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const press = (name: string | RegExp) => fireEvent.click(button(name));
+const openRecord = async (name: RegExp) => {
+  fireEvent.click(await screen.findByRole("button", { name }));
+  await screen.findByRole("form", { name: "Villagers record" });
+};
+const type = (label: string, value: string) =>
+  fireEvent.change(screen.getByRole("textbox", { name: label }), { target: { value } });
+
+/** Finds and picks a linked record with the keyboard alone. */
+async function pick(label: string, typed: string, name: RegExp) {
+  const box = screen.getByRole("combobox", { name: label });
+  act(() => box.focus());
+  fireEvent.input(box, { target: { value: typed }, inputType: "insertText" });
+  await screen.findByRole("option", { name });
+  await waitFor(() => expect(screen.getAllByRole("option").length).toBeLessThan(12));
+  fireEvent.keyDown(box, { key: "Enter" });
+  await waitFor(() => expect((box as HTMLInputElement).value).toMatch(name));
+}
+/** The chat lists it too. */
+const suggestion = (words: string) =>
+  within(screen.getByRole("region", { name: "Records" })).findByRole("article", {
+    name: `Your suggestion: ${words}`,
+  });
+
+describe("creating a record", () => {
+  it("starts from the template, is suggested, and is in the game once approved", async () => {
+    const { sent } = await open();
+    press("Create record");
+    expect(screen.getByRole("form", { name: "New record in Villagers" })).toBeTruthy();
+    expect(document.activeElement?.textContent).toBe("New record");
+    const age = screen.getByRole("textbox", { name: "Age" }) as HTMLInputElement;
+    expect(age.value).toBe("20");
+    expect((screen.getByRole("combobox", { name: "Home" }) as HTMLInputElement).value).toBe("");
+    type("Name", "Bram");
+    await pick("Home", "crooked mill", /Crooked Mill/);
+    press("Suggest record");
+
+    const words = "New record in Villagers: Bram, Home Crooked Mill";
+    const card = await suggestion(words);
+    expect(sent().map(({ resources }) => resources)).toEqual(
+      [1, 2].map(() => [
+        {
+          kind: "entity",
+          ref: words,
+          op: "create",
+          schema_id: "villagers",
+          fields: {
+            name: { kind: "text", value: "Bram" },
+            age: { kind: "u8", value: 20 },
+            mood: { kind: "enum", value: "Calm" },
+            home: { kind: "entity_ref", value: "places:7" },
+          },
+        },
+      ]),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(card));
+    expect(screen.queryByRole("form", { name: "New record in Villagers" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Bram/ })).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    expect(await screen.findByRole("button", { name: /^Bram/ })).toBeTruthy();
+  });
+
+  it("adds a value the template leaves out, and takes it back", async () => {
+    await open();
+    press("Create record");
+    press("Set friends");
+    expect(screen.getByRole("list", { name: "Friends" })).toBeTruthy();
+    press("Cancel set friends");
+    expect(screen.queryByRole("list", { name: "Friends" })).toBeNull();
+  });
+
+  it("puts each problem on its field, and clears it once that is changed", async () => {
+    const { sent } = await open();
+    press("Create record");
+    press("Suggest record");
+    const home = await screen.findByText("Home is missing. Choose a record from the list.");
+    expect(home.closest(".crt-value-row")?.getAttribute("data-field")).toBe("home");
+    expect(screen.getByText("Name is empty. Type a name.")).toBeTruthy();
+    expect(sent("propose")).toHaveLength(0);
+    type("Name", "Bram");
+    expect(screen.queryByText("Name is empty. Type a name.")).toBeNull();
+    expect(screen.getByText("Home is missing. Choose a record from the list.")).toBeTruthy();
+  });
+
+  it("sends one request for two presses, and the same id when tried again", async () => {
+    let isBroken = true;
+    const { sent } = await open({
+      authoring_reconcile: (params, real) => {
+        if (params.mode === "propose" && isBroken) throw { code: "INTERNAL", message: "Cut off" };
+        return real();
+      },
+    });
+    press("Create record");
+    type("Name", "Bram");
+    await pick("Home", "red well", /Red Well/);
+    const form = screen.getByRole("form", { name: "New record in Villagers" });
+    // Both before it is drawn as busy.
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    expect(await screen.findByText("Cut off")).toBeTruthy();
+    expect(sent()).toHaveLength(2);
+    isBroken = false;
+    fireEvent.submit(form);
+    await suggestion("New record in Villagers: Bram, Home Red Well");
+    const [first, second, ...others] = sent("propose").map((p) => p.request_id);
+    expect(second).toBe(first);
+    expect(others).toEqual([]);
+  });
+
+  it("keeps what was filled in when the game has moved on", async () => {
+    await open({
+      authoring_reconcile: (params, real) => {
+        if (params.mode === "propose") throw { code: "REVISION_CONFLICT", message: "head is 9" };
+        return real();
+      },
+    });
+    press("Create record");
+    type("Name", "Bram");
+    await pick("Home", "red well", /Red Well/);
+    press("Suggest record");
+    expect(await screen.findByText(/What you filled in is still here/)).toBeTruthy();
+    expect(screen.queryByText(/head is 9/)).toBeNull();
+    press("Reload");
+    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Bram");
+  });
+
+  it("asks before it drops what was filled in, and not when nothing was", async () => {
+    await open();
+    press("Create record");
+    press("Cancel");
+    expect(screen.queryByRole("form", { name: "New record in Villagers" })).toBeNull();
+    press("Create record");
+    type("Name", "Bram");
+    press("Cancel");
+    fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }));
+    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Bram");
+    press("Cancel");
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("form", { name: "New record in Villagers" })).toBeNull(),
+    );
+  });
+
+  it("keeps the form while another tool is open", async () => {
+    await open();
+    press("Create record");
+    type("Name", "Bram");
+    press("Changes");
+    press("Records");
+    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Bram");
+  });
+});
+
+describe("a form that is open while the game changes", () => {
+  it("shows a warning beside its suggestion, and outlasts another version", async () => {
+    const warning = {
+      code: "NEARLY_FULL",
+      severity: "warning",
+      resource_ref: null,
+      field_path: null,
+      message: "Only one place is left",
+      constraints: {},
+      suggested_fix: null,
+    };
+    await open({
+      authoring_reconcile: async (_, real) => ({
+        ...((await real()) as object),
+        diagnostics: [warning],
+      }),
+    });
+    press("Create record");
+    type("Name", "Bram");
+    await pick("Home", "red well", /Red Well/);
+    press("Suggest record");
+    const card = await suggestion("New record in Villagers: Bram, Home Red Well");
+    expect(screen.getByText("Only one place is left.")).toBeTruthy();
+
+    press("Create record");
+    type("Name", "Cobb");
+    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText("The game has a newer version now.")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Cobb");
+    expect(screen.queryByText("Only one place is left.")).toBeNull();
+  });
+});
+
+describe("what a game allows", () => {
+  const unavailable = (snapshot: ProjectSnapshot): ProjectSnapshot => ({
+    ...snapshot,
+    capabilities: snapshot.capabilities.map((cap) =>
+      cap.kind === "entity_create" || cap.kind === "entity_delete"
+        ? { ...cap, available: false, reason: `No room to ${cap.kind.slice(7)}` }
+        : cap,
+    ),
+  });
+
+  it("says why, in reach of the keyboard, when it can't be done now", async () => {
+    const { sent } = await open({}, unavailable);
+    const create = button("Create record");
+    create.focus();
+    expect(document.activeElement).toBe(create);
+    expect(create.getAttribute("aria-disabled")).toBe("true");
+    const described = document.getElementById(create.getAttribute("aria-describedby") ?? "");
+    expect(described?.textContent).toBe("No room to create");
+    fireEvent.click(create);
+    expect(screen.queryByRole("form", { name: "New record in Villagers" })).toBeNull();
+    await openRecord(/^Odda/);
+    fireEvent.click(button("Delete record"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("No room to delete")).toBeTruthy();
+    expect(sent()).toEqual([]);
+  });
+
+  it.each([
+    ["lists neither", ["read", "update"] as const],
+    ["comes from an older runtime", undefined],
+  ])("offers nothing when the kind of record %s", async (_, operations) => {
+    await open({}, undefined, (schemas) =>
+      schemas.map(({ operations: _old, ...schema }) => ({
+        ...schema,
+        ...(operations ? { operations } : {}),
+      })),
+    );
+    expect(screen.queryByRole("button", { name: "Create record" })).toBeNull();
+    await openRecord(/^Odda/);
+    expect(screen.queryByRole("button", { name: "Delete record" })).toBeNull();
+  });
+});
+
+describe("deleting a record", () => {
+  it("asks first with the safe choice in focus, and closes the record once approved", async () => {
+    const { sent } = await open();
+    await openRecord(/^Pell/);
+    press("Delete record");
+    const dialog = await screen.findByRole("dialog", { name: "Delete Pell?" });
+    const keep = within(dialog).getByRole("button", { name: "Keep record" });
+    await waitFor(() => expect(document.activeElement).toBe(keep));
+    fireEvent.click(keep);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sent()).toEqual([]);
+
+    press("Delete record");
+    fireEvent.click(await screen.findByRole("button", { name: "Suggest delete" }));
+    const words = "Delete Pell from Villagers";
+    const card = await suggestion(words);
+    expect(sent("propose")[0]?.resources).toEqual([
+      { kind: "entity", ref: words, op: "delete", schema_id: "villagers", id: "villagers:3" },
+    ]);
+    expect(screen.getByRole("form", { name: "Villagers record" })).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("form", { name: "Villagers record" })).toBeNull(),
+    );
+    expect(await screen.findByRole("button", { name: /^Odda/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Pell/ })).toBeNull();
+  });
+
+  it("says why a record that is in use can't go", async () => {
+    await open();
+    await openRecord(/^Wenna/);
+    press("Delete record");
+    fireEvent.click(await screen.findByRole("button", { name: "Suggest delete" }));
+    expect(await screen.findByText("Odda still links to it. Change Odda first.")).toBeTruthy();
+  });
+});
+
+describe("changing a link", () => {
+  it("suggests the whole draft at once, and saves nothing by itself", async () => {
+    const { sent, invokeCommand } = await open();
+    await openRecord(/^Odda/);
+    type("Name", "Oddny");
+    await pick("Home", "tall forge", /Tall Forge/);
+    press("Suggest changes");
+    const words = "Change Odda: Name to Oddny, Home to Tall Forge";
+    const card = await suggestion(words);
+    expect(sent("propose")[0]?.resources).toEqual([
+      {
+        kind: "entity",
+        ref: words,
+        op: "update",
+        schema_id: "villagers",
+        id: "villagers:1",
+        fields: {
+          name: { kind: "text", value: "Oddny" },
+          home: { kind: "entity_ref", value: "places:43" },
+        },
+      },
+    ]);
+    const called = invokeCommand.mock.calls.map(([name]) => name);
+    expect(called).not.toContain("entity_propose");
+    expect(called).not.toContain("changes_commit");
+    expect(screen.queryByRole("button", { name: "Suggest changes" })).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect((screen.getByRole("combobox", { name: "Home" }) as HTMLInputElement).value).toMatch(
+        /^Tall Forge/,
+      ),
+    );
+  });
+
+  it("still saves a draft without a link change as before", async () => {
+    const { sent, invokeCommand } = await open();
+    await openRecord(/^Odda/);
+    type("Name", "Oddny");
+    press("Save");
+    await waitFor(() =>
+      expect(invokeCommand.mock.calls.map(([name]) => name)).toContain("changes_commit"),
+    );
+    expect(sent()).toEqual([]);
+  });
+
+  it("opens the linked record by its name", async () => {
+    await open();
+    await openRecord(/^Odda/);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Old Mill" }));
+    expect(await screen.findByRole("form", { name: "Places record" })).toBeTruthy();
+  });
+
+  it("keeps the draft after a conflict, and says what to do", async () => {
+    await open({
+      authoring_reconcile: () => {
+        throw { code: "REVISION_CONFLICT", message: "head is 9" };
+      },
+    });
+    await openRecord(/^Odda/);
+    await pick("Home", "tall forge", /Tall Forge/);
+    press("Suggest changes");
+    expect(await screen.findByText(/Reload to see the latest version/)).toBeTruthy();
+    const home = screen.getByRole("combobox", { name: "Home" }) as HTMLInputElement;
+    expect(home.value).toMatch(/^Tall Forge/);
+  });
+
+  it("drops an answer that comes once another record is open", async () => {
+    let settle = () => {};
+    const { sent } = await open({
+      authoring_reconcile: (_, real) =>
+        new Promise((resolve) => {
+          settle = () => resolve(real());
+        }),
+    });
+    await openRecord(/^Odda/);
+    await pick("Home", "tall forge", /Tall Forge/);
+    press("Suggest changes");
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    press(/All records/);
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await openRecord(/^Pell/);
+    await act(async () => settle());
+    // Leaving discarded it, so the check isn't followed by a suggestion.
+    expect(sent("propose")).toEqual([]);
+    expect(screen.getByRole("heading", { name: "Pell" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});

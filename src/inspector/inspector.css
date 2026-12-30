@@ -36,3 +36,12 @@
   background: var(--crt-stone-graphite);
   border-top: 1px solid var(--crt-stone-border);
 }
+/* Suggestions made here wait above whatever is open. */
+.crt-inspector-suggested {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
+}
+.crt-inspector-suggested:not(:empty) {
+  margin-bottom: var(--crt-space-3);
+}

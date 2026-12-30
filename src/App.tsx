@@ -26,6 +26,7 @@ import { recordsRead } from "./emulator/controller/agentWork";
 import { rowStart } from "./hex/hexModel";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
 import { SelectedRecord } from "./inspector/SelectedRecord";
+import type { MadeSuggestion } from "./inspector/useSuggest";
 import { useUnsavedEdits } from "./inspector/useUnsavedEdits";
 import {
   PREVIEW_PROJECT_ID,
@@ -378,6 +379,29 @@ export function App({
     setJumpedRecord(target);
   }, []);
 
+  const [suggested, setSuggested] = useState<MadeSuggestion | null>(null);
+  const onSuggested = useCallback(
+    (made: MadeSuggestion) => {
+      setSuggested(made);
+      void store.refresh();
+    },
+    [store],
+  );
+  const isDeleted =
+    suggested?.deletes !== undefined &&
+    ready?.proposals.find(({ id }) => id === suggested.proposal.id)?.status === "committed";
+  // Wherever it was approved, a record that is gone can't stay open.
+  useEffect(() => {
+    if (!isDeleted || !suggested?.deletes) return;
+    const { schema_id, id } = suggested.deletes;
+    setSuggested(null);
+    const { selection: open } = store.getSnapshot();
+    if (jumpedRecord) {
+      if (jumpedRecord.schema_id === schema_id && jumpedRecord.id === id)
+        setJumpReset((n) => n + 1);
+    } else if (open?.schemaId === schema_id && open.entityId === id) store.selectEntity(null);
+  }, [isDeleted, suggested, jumpedRecord, store]);
+
   const openEntity = useCallback(
     (selection: EntitySelection, onShow?: () => void) => {
       const show = () => {
@@ -620,6 +644,7 @@ export function App({
         resetToken={jumpReset}
         adjustments={adjustments}
         onNotify={notify}
+        onSuggested={onSuggested}
         agentFocus={state.agentFocus}
         followAgent={state.followAgent}
         canFollow={canFollow}
@@ -732,6 +757,11 @@ export function App({
               onViews={setViews}
               onOpenTool={(tool) => openTool(tool, { focus: true })}
               inspector={inspector}
+              adjustments={adjustments}
+              suggested={suggested}
+              onSuggested={onSuggested}
+              recordEdits={edits.record}
+              onLeaveRecord={edits.leaveRecord}
               map={
                 <TellingMap
                   shown={shownOnMap}

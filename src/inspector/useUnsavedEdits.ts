@@ -67,6 +67,10 @@ const isOwnOnMap = (part: Part) => isOnMap(part) && part.name === undefined;
 /** Return-stack parent drafts preserved and rebased across child commits. */
 const isStashed = (part: Part) => part.place === "record" && part.id === "stashed";
 
+/** A record being made. It stays open across versions. */
+export const NEW_RECORD = "new";
+const isNew = (part: Part) => part.place === "record" && part.id === NEW_RECORD;
+
 /** How long leaving waits for a save, before it asks anyway. */
 const SAVE_WAIT_MS = 2000;
 
@@ -171,7 +175,8 @@ export function useUnsavedEdits(
         const isSaved = (part: Part) =>
           part.id === saves && (part.place === null || part.place === place);
         // Map edits and stashed return-stack drafts rebase onto the new version cleanly.
-        const counts = (part: Part) => !isSaved(part) && !isOwnOnMap(part) && !isStashed(part);
+        const counts = (part: Part) =>
+          !isSaved(part) && !isOwnOnMap(part) && !isStashed(part) && !isNew(part);
         const gone = latestGone.current(after);
         ask(run, { leaving: false, counts, focusAfter, gone, fromMap: place === "map" });
       },

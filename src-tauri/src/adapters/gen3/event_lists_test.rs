@@ -496,3 +496,81 @@ fn time_opening_a_large_made_up_game() {
         time("edited", &game);
     }
 }
+
+/// An original script that now goes on to `to`.
+fn original_goes_to(game: &mut Game, at: usize, to: usize) {
+    game.rom[at] = 0x05;
+    game.point(at + 1, to);
+}
+
+#[test]
+fn an_original_script_that_goes_into_free_space_keeps_what_is_there() {
+    type Change<'a> = (&'a str, &'a dyn Fn(&mut Game));
+    let scripts: [Change; 4] = [
+        ("person", &|game| {
+            original_goes_to(game, 0x2078, FREE + 0x20)
+        }),
+        ("map script", &|game| {
+            game.rom[0x2140] = 3;
+            game.point(0x2141, FREE + 0x20);
+            game.point(0x2008, 0x2140);
+        }),
+        ("map script with a condition", &|game| {
+            game.rom[0x2140] = 2;
+            game.point(0x2141, 0x2150);
+            game.rom[0x2150..0x2154].copy_from_slice(&[0x01, 0x40, 1, 0]);
+            game.point(0x2154, FREE + 0x20);
+            game.point(0x2008, 0x2140);
+        }),
+        ("new list of map scripts", &|game| {
+            game.rom[FREE + 0x80] = 1;
+            game.point(FREE + 0x81, FREE + 0x20);
+            game.rom[FREE + 0x86] = 0;
+            game.rom[FREE + 0x85] = 0;
+            game.point(0x2008, FREE + 0x80);
+        }),
+    ];
+    for (who, change) in scripts {
+        let mut game = Game::new();
+        change(&mut game);
+        game.rom[FREE + 0x20..FREE + 0x23].copy_from_slice(&[0x6A, 0x6C, 0x02]);
+        assert!(game.is_known(), "{who}");
+        try_growing_a_party(&game).unwrap_or_else(|e| panic!("{who}: {e}"));
+        let mut on_top = Game {
+            rom: game.rom.clone(),
+            ..Game::new()
+        };
+        on_top.move_list(SECOND_LISTS[1].0, 1, FREE + 0x20);
+        assert!(!on_top.is_known(), "{who}: a door on the script");
+
+        // What can't be read there stops additions, but not the game.
+        game.rom[FREE + 0x20] = 0xE0;
+        assert!(game.is_known(), "{who}");
+        let refused = try_growing_a_party(&game).expect_err(who).to_string();
+        assert!(
+            refused.contains("can't read to its end"),
+            "{who}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn an_original_script_that_cant_be_read_stops_nothing() {
+    for unread in [
+        // An unknown command, then an address in space that was empty all along.
+        &[0xE0, 0x05, 0x20, 0x40, 0x00, 0x08][..],
+        &[0x05, 0x20, 0x40, 0x00, 0x08],
+        &[0x05, 0, 0, 0, 0],
+    ] {
+        let mut game = Game::with(|rom, _| {
+            rom[0x2078..0x2078 + unread.len()].copy_from_slice(unread);
+            rom[0x2140] = 9;
+            rom[0x2008..0x200C].copy_from_slice(&[0x40, 0x21, 0, 0x08]);
+        });
+        assert!(game.is_known());
+        try_growing_a_party(&game).expect("as it came");
+        game.rom[FIRST_EVENTS] = 0;
+        assert!(game.is_known());
+        try_growing_a_party(&game).expect("edited");
+    }
+}

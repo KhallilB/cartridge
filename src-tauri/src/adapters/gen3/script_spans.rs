@@ -82,6 +82,18 @@ impl<'a> ScriptWalk<'a> {
         followed
     }
 
+    /// The same for the scripts a map runs by itself, listed at `table`.
+    pub(crate) fn follow_map_scripts(&mut self, table: usize) -> Result<(), Unread> {
+        let known = self.spans.len();
+        let followed = self
+            .map_script_starts(table)
+            .and_then(|starts| self.follow_blocks(starts));
+        if followed.is_err() {
+            self.spans.truncate(known);
+        }
+        followed
+    }
+
     fn follow_blocks(&mut self, mut blocks: Vec<usize>) -> Result<(), Unread> {
         while let Some(block) = blocks.pop() {
             let home = self.holding(block);
@@ -149,6 +161,60 @@ impl<'a> ScriptWalk<'a> {
         }
         let ends = lookup_opcode_spec(opcode).is_some_and(|spec| spec.terminates_block);
         Ok(Some((next, ends)))
+    }
+
+    /// A list of (kind, address). Two kinds lead to a list of (variable, value, address) instead.
+    fn map_script_starts(&mut self, table: usize) -> Result<Vec<usize>, Unread> {
+        const LAST_KIND: u16 = 7;
+        const WITH_CONDITIONS: [u16; 2] = [2, 4];
+        let mut starts = Vec::new();
+        for (kind, site) in self.entries(table, (1, 5), 1, LAST_KIND)? {
+            match self.target(site) {
+                Some(list) if WITH_CONDITIONS.contains(&kind) => {
+                    let entries = self.entries(list, (2, 8), 4, u16::MAX)?;
+                    starts.extend(entries.iter().filter_map(|&(_, site)| self.target(site)));
+                }
+                Some(start) => starts.push(start),
+                None => {}
+            }
+        }
+        Ok(starts)
+    }
+
+    /// Each entry's first number and where its address is, up to a first number of 0.
+    fn entries(
+        &mut self,
+        table: usize,
+        (number_len, stride): (usize, usize),
+        address_at: usize,
+        highest: u16,
+    ) -> Result<Vec<(u16, usize)>, Unread> {
+        const MOST_ENTRIES: usize = 256;
+        let home = self.holding(table);
+        let end = home.map_or(self.rom.len(), |home| home.end);
+        let mut entries = Vec::new();
+        let mut at = table;
+        while entries.len() < MOST_ENTRIES {
+            let number = at.checked_add(number_len).filter(|&to| to <= end);
+            let number = number.and_then(|to| self.rom.get(at..to));
+            let number = match number {
+                Some(&[low]) => u16::from(low),
+                Some(&[low, high]) => u16::from_le_bytes([low, high]),
+                _ => break,
+            };
+            if number == 0 {
+                if home.is_some() {
+                    self.spans.push(table..at.saturating_add(number_len));
+                }
+                return Ok(entries);
+            }
+            if number > highest {
+                break;
+            }
+            entries.push((number, at.saturating_add(address_at)));
+            at = at.saturating_add(stride);
+        }
+        home.map_or(Ok(entries), |_| Err(Unread::Script))
     }
 }
 

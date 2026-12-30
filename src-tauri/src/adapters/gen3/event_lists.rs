@@ -1,6 +1,6 @@
 //! Where maps keep their people, doors, triggers and signs, and proof that they may be there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::adapters::gba_platform::FreeSpaceRange;
@@ -17,6 +17,8 @@ pub(super) const TRIGGER_SIZE: usize = 16;
 pub(super) const SIGN_SIZE: usize = 12;
 /// The game keeps room for this many people on one map.
 pub(super) const MAX_PEOPLE: usize = 64;
+/// Where a map's header keeps the address of the scripts it runs by itself.
+const MAP_SCRIPTS_AT: usize = 8;
 const SIGN_KIND_AT: usize = 5;
 /// Signs of a higher kind hold an item or a room where others hold a script.
 const LAST_SCRIPT_SIGN: u8 = 4;
@@ -146,6 +148,8 @@ pub(super) struct ScriptUse {
     pub(super) list: &'static EventList,
     pub(super) nth: usize,
     pub(super) script: usize,
+    /// Where its address is kept.
+    site: usize,
 }
 
 /// Every script that an entry on a map runs. A pointer to no place in the game is left out.
@@ -161,6 +165,7 @@ pub(super) fn script_uses(
                 continue;
             };
             let entries = list.span(list.read(events)?, rom.len());
+            let first = entries.as_ref().map_or(0, |span| span.start);
             let entries = entries.and_then(|span| rom.get(span)).unwrap_or_default();
             for (nth, entry) in entries.chunks_exact(list.entry_size).enumerate() {
                 let is_sign = list.count_at == SIGNS.count_at;
@@ -174,6 +179,10 @@ pub(super) fn script_uses(
                         list,
                         nth,
                         script,
+                        site: nth
+                            .saturating_mul(list.entry_size)
+                            .saturating_add(script_at)
+                            .saturating_add(first),
                     });
                 }
             }
@@ -208,17 +217,32 @@ pub(crate) fn live_event_space(
                 .extend(span.filter(|span| in_free_space(span.start)));
         }
     }
+    // Nothing was in free space to begin with.
+    if rom == base {
+        return Ok(space);
+    }
     let mut walk = ScriptWalk::new(rom, base, free_space);
-    for user in script_uses(rom, maps)? {
-        if !in_free_space(user.script) {
-            continue;
+    let mut unread = |found: Result<(), Unread>, who: &dyn Fn() -> String| {
+        if let Err(why) = found {
+            let why = why_unread(why, &who());
+            space.unreadable.get_or_insert(why);
         }
+    };
+    for user in script_uses(rom, maps)? {
         let ((bank, index), nth) = (user.place, user.nth.saturating_add(1));
-        let who = || format!("{} {nth} on map {bank}:{index}", user.list.one);
-        if let Err(unread) = walk.follow(user.script) {
-            space
-                .unreadable
-                .get_or_insert_with(|| why_unread(unread, &who()));
+        if walk.target(user.site).is_some() {
+            let who = || format!("{} {nth} on map {bank}:{index}", user.list.one);
+            unread(walk.follow(user.script), &who);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for (bank, index) in maps.places() {
+        let header = resolve_map_header_offset(rom, maps, bank, index)?;
+        let table = walk.target(add_off(header, MAP_SCRIPTS_AT)?);
+        if let Some(table) = table.filter(|&table| seen.insert(table)) {
+            unread(walk.follow_map_scripts(table), &|| {
+                format!("Map {bank}:{index}")
+            });
         }
     }
     space.scripts = walk.spans;

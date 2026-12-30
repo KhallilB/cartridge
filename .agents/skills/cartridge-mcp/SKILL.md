@@ -46,6 +46,16 @@ A `schema_id` is a kind of record, such as `trainers`. `entity_schemas` lists th
 
 For multi-resource authoring (sprites, scripts, and linked records), call `authoring_capabilities` and `script_verbs` first, then run `authoring_reconcile` with `mode: "dry_run"` to validate `$ref` links and inspect any structured `diagnostics` (`resource_ref`, `field_path`, `constraints`, `suggested_fix`) with zero writes. Once clean, call `authoring_reconcile` with `mode: "propose"`, `request_id`, and `expected_revision` to stage one atomic suggestion for the person to approve in Cartridge.
 
+To add, move, change or remove people (`map_events`, also `map_npcs`), doors (`map_warps`) and triggers (`map_triggers`), use `authoring_reconcile`. It works only if `authoring_capabilities` lists create and delete for them.
+
+- Someone new needs `map_id` (a link to a map, `{"kind":"entity_ref","value":"0:0"}`), `x` and `y`. Nothing can move to another map later. Give them a `sprite` and a `script`, either an id from `entity_search` or a `$ref` to one in the bundle.
+- A door also needs `dest_map` and `dest_warp`, the number of the door it arrives at, from 0. That door must already be there, so two new doors that lead to each other take two suggestions.
+- A trigger also needs `var` and `script`.
+- An id is a place in the map's list. In a bundle it means the record as it was before the bundle. After a delete is saved, later ids on that map move down by one, so search again.
+- Leave `local_id` out for someone new, unless a script names it. It never changes afterwards.
+- `SHARED_MAP_EVENTS` means two maps use the same list. Pick another map. `DOOR_STILL_USED` names the doors to point elsewhere first.
+- Before removing a door, tell the person that scripts which send the player there weren't checked.
+
 `agent_focus` shows a map, or someone on one, on the map, and anything else in Records. For a square, name the map and give `x` and `y` together. If the map has no such square, only the map is shown. It never changes who the person picked, so while someone is picked it opens no other map. The open map then only points to it.
 
 `agent_focus` and `ui_navigate` move the screen only while the person has Follow agent on, in a wide window. A map that is already open also follows in a narrow one. They never move it while the person has unsaved edits, has moved the open map by hand or is using the keyboard in the side panel. With the pointer over the map panel, or over the chat while the map fills the window, a record, a pane or another map waits until the pointer leaves. A move of the open map waits only while the pointer is on the map itself. Following goes on once they close the map, press Back to agent or send a message. A text box they left the cursor in counts, even while they are in another window. If the person edits a suggestion before approving it, `proposal_get` shows yours as rejected with the reason "Approved with edits"; the edited one is a separate suggestion in `proposal_list`.

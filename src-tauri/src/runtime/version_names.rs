@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::persistence::store::{Checkpoint, Revision, BY_REWIND, BY_UNDO};
+use crate::persistence::store::{Checkpoint, Revision, BY_PROPOSAL, BY_REWIND, BY_UNDO};
 use crate::runtime::byte_suggestions::{changes_direction, seen, Games, MAX_WORDS};
 use crate::runtime::edit_reasons::{find_field, listed_names, record_names};
 use crate::runtime::entities::match_adapter;
 use crate::runtime::field_diff::{read_named_values, NamedValue, Values};
 use crate::runtime::names::RecordNames;
+use crate::runtime::registry::{is_persons_request, request_in};
 use crate::runtime::writer::{apply_patches, History, ProposalPayload};
 use crate::sdk::{BaseProvenance, BytePatch, FieldValue, GameAdapter, StagedEdit};
 
@@ -80,7 +81,7 @@ impl Reader<'_> {
                 let open = self.open.take();
                 let open = open.filter(|open| Some(&open.sha256) == self.sha_before(version));
                 self.move_on(open, version, patches);
-                (words, true)
+                (words, !self.is_persons(version))
             }
             None => (self.own_name(version, payload), false),
         };
@@ -89,6 +90,13 @@ impl Reader<'_> {
             name,
             name_by_agent,
         }
+    }
+
+    /// Whether the person made the suggestion behind it, which only its request id tells.
+    fn is_persons(&self, version: &Revision) -> bool {
+        let id = version.summary.strip_prefix(BY_PROPOSAL);
+        id.and_then(|id| request_in(id, &version.project_id))
+            .is_some_and(is_persons_request)
     }
 
     fn own_name(&mut self, version: &Revision, payload: Option<ProposalPayload>) -> String {

@@ -5,6 +5,7 @@ import { ChatProposalCard } from "../chat/ChatProposalCard";
 import type { StudioClient } from "../ipc/client";
 import type { ProposalSummary } from "../ipc/types";
 import { ProposalReviewBar } from "./ProposalReviewBar";
+import { VersionLine } from "./VersionLine";
 import { evaluateProposal, parseProposalPayload, whatChangesIn } from "./model";
 import { useVersionNames } from "./useVersionNames";
 
@@ -109,15 +110,15 @@ describe("suggestions from authoring_reconcile", () => {
     expect(screen.getByText(`Not saved: ${LAMP}`)).toBeTruthy();
   });
 
-  it("names a saved version by the same words", async () => {
-    const { client } = fakeClient(
-      vi.fn(async () => [
-        { rev: 0, name: `Authoring bundle (1 resource(s): ${LAMP})`, name_by_agent: true },
-      ]),
-    );
-    const Names = () => <p>{useVersionNames(client, "p1", 0, true).get(0)?.name}</p>;
-    render(<Names />);
-    expect(await screen.findByText(LAMP)).toBeTruthy();
+  it.each([
+    ["the person's own", false, `${LAMP} v1`],
+    ["an agent's", true, `The agent says: ${LAMP} v1`],
+  ])("calls a version saved from %s by the same words", async (_, name_by_agent, drawn) => {
+    const name = `Authoring bundle (1 resource(s): ${LAMP})`;
+    const { client } = fakeClient(vi.fn(async () => [{ rev: 1, name, name_by_agent }]));
+    const Names = () => <VersionLine rev={1} names={useVersionNames(client, "p1", 1, true)} />;
+    const { container } = render(<Names />);
+    await waitFor(() => expect(container.textContent).toBe(drawn));
   });
 
   it("tells the person to make their own again once the game has moved on", () => {

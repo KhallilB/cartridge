@@ -348,6 +348,45 @@ async fn an_agents_sentence_is_marked_as_its_own_words() {
     assert_eq!(told, expected);
 }
 
+/// Suggestions from `authoring_reconcile` are stored as a sentence too, even those the person made.
+#[tokio::test]
+async fn the_persons_own_sentence_is_not_called_an_agents() {
+    let studio = Studio::open("own-words", &harbour_rom()).await;
+    // An id with its own words, as `authoring_reconcile` makes it from the request id.
+    for (rev, request, id) in [
+        (0, "edit-1-1", "prop-2-p1-edit-1-1"),
+        (1, "lamp", "prop-2-p1-lamp"),
+        (2, "undo-17-2", "prop-2-p1-undo-17-2"),
+        (3, "edit-lamp", "prop-2-p1-edit-lamp"),
+        (4, "r4", "edit-1-1"),
+    ] {
+        let suggestion = json!({
+            "id": id, "request_id": request, "expected_revision": rev,
+            "what_changes": format!("Change {rev}"),
+            "patches": [{"name": "Tide", "offset": LOOSE_AT, "bytes": [rev + 7]}],
+        });
+        studio.call("changes_propose", suggestion).await;
+        studio
+            .call("changes_commit", json!({"proposal_id": id}))
+            .await;
+    }
+    let versions = studio.call("revision_list", json!({})).await;
+    let told = |v: &Value| (v["name"].clone(), v["name_by_agent"].clone());
+    let told: Vec<_> = versions
+        .as_array()
+        .expect("list")
+        .iter()
+        .skip(1)
+        .map(told)
+        .collect();
+    let by_agent = [false, true, false, true, true];
+    let expected: Vec<_> = (0..5)
+        .zip(by_agent)
+        .map(|(rev, by_agent)| (json!(format!("Change {rev}")), json!(by_agent)))
+        .collect();
+    assert_eq!(told, expected);
+}
+
 #[tokio::test]
 async fn going_back_says_to_where() {
     let studio = Studio::open("back", &harbour_rom()).await;

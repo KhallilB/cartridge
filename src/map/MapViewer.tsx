@@ -15,6 +15,7 @@ import { type AdjustmentStore, useAdjustmentStore } from "../approvals/adjustmen
 import { SaveFooter } from "../inspector/SaveFooter";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import { resolveEditCapability } from "../inspector/model";
+import type { Changes } from "../inspector/movedRecords";
 import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
@@ -58,7 +59,6 @@ import {
 import { mapLayout } from "./mapLayout";
 import { METATILE_PX } from "./mapModel";
 import { type MapStore, type Pick, escapeStep, useMapState } from "./mapStore";
-import { canIdsMove } from "./movedIds";
 import { isDrawnAlike, sidesOf } from "./place";
 import { type LastPoint, type MapPoint, type MapPoints, pointArea, pointAt } from "./points";
 import { useMapView } from "./useMapLook";
@@ -68,11 +68,13 @@ import {
   reviewedIn,
   useMapSuggestions,
 } from "./useMapSuggestions";
+import { canMarkMove } from "./whoCanMove";
 import "./map.css";
 
 const MAX_MAP_PAGES = 20;
 const NO_ACTIVITY: readonly StudioEvent[] = [];
 const NO_PROPOSALS: readonly ProposalSummary[] = [];
+const NO_CHANGES: Changes = new Map();
 const NO_POINTS: readonly MapPoint[] = [];
 const never = () => () => {};
 const [ROW, MARK] = [".crt-map-event-item", ".crt-map-mark"];
@@ -178,6 +180,8 @@ export interface MapViewerProps {
   readonly activity?: readonly StudioEvent[];
   /** Every suggestion of the project, and what the person changed in each. */
   readonly proposals?: readonly ProposalSummary[];
+  /** What suggestions made in Records do. */
+  readonly changes?: Changes;
   readonly adjustments?: AdjustmentStore;
   /** Where what you point at goes. Without it there is no Point. */
   readonly points?: MapPoints;
@@ -214,6 +218,7 @@ export function MapViewer({
   isFollowed = false,
   activity = NO_ACTIVITY,
   proposals = NO_PROPOSALS,
+  changes = NO_CHANGES,
   adjustments: shared,
   points,
   pointsBack,
@@ -317,10 +322,11 @@ export function MapViewer({
   useLayoutEffect(() => {
     if (look.status !== "ready") return;
     const { madeFor } = store.getSnapshot();
-    const canMove = madeFor !== null && canIdsMove(proposals, madeFor.rev, rev);
+    const canMove =
+      madeFor !== null && canMarkMove(madeFor.mark, [madeFor.rev, rev], proposals, changes);
     const isChanged = draft.length > 0 || edits.hasOwn();
     store.dispatch({ type: "read", look: look.value, rev, isChanged, canMove });
-  }, [look, rev, proposals, pick, draft, edits, store]);
+  }, [look, rev, proposals, changes, pick, draft, edits, store]);
 
   const { onUnsavedChange } = edits;
   const unsaved = draft.length > 0;

@@ -416,7 +416,7 @@ describe("AgentChatPane", () => {
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Hit Points" }).value).toBe("42");
   });
 
-  it("guards a restore through onBeforeCommit and hydrates saved checkpoints via checkpoint_list", async () => {
+  it("guards a restore through onBeforeRestore and hydrates saved checkpoints via checkpoint_list", async () => {
     const invoke = vi.fn<StudioClient["invokeCommand"]>(async (name) => {
       if (name === "checkpoint_list") {
         return {
@@ -450,7 +450,7 @@ describe("AgentChatPane", () => {
         headRev={3}
         activity={[]}
         proposals={[]}
-        onBeforeCommit={guard}
+        onBeforeRestore={guard}
       />,
     );
 

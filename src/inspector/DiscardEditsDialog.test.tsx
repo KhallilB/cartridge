@@ -54,6 +54,16 @@ it.each([
     "This removes Member 2 Level, so your unsaved change to it on the map will be lost.",
   ],
   [
+    { record: false, suggestions: [], leaving: false, moved: "MARA" },
+    DISCARD,
+    "This can put someone or something else in MARA's place on the map, so your unsaved changes to MARA may be lost.",
+  ],
+  [
+    { record: false, suggestions: ["OREN"], leaving: false, moved: "MARA" },
+    DISCARD,
+    "This can put someone or something else in MARA's place on the map, so your unsaved changes to MARA may be lost. It also makes your edits on the suggestion for OREN out of date.",
+  ],
+  [
     { record: true, suggestions: ["MARA"], leaving: false, gone: ["Level", "Sight", "Badge"] },
     DISCARD,
     "Your changes to this record haven't been saved, and this loses them. This removes Level, Sight and Badge, so your unsaved changes to them on the map will be lost. It also makes your edits on the suggestion for MARA out of date.",

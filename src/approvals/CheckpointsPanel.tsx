@@ -18,13 +18,13 @@ export interface CheckpointsPanelProps {
   readonly names: VersionNames;
   readonly activity: readonly StudioEvent[];
   readonly onCommitted: (rev: number) => void | Promise<void>;
-  readonly onBeforeCommit: (run: () => void) => void;
+  readonly onBeforeRestore: (run: () => void) => void;
   readonly onNotify: (n: { title: string; description: string; type: "success" }) => void;
 }
 
 /** Named versions to come back to. Rewinding adds a version; it never removes one. */
 export function CheckpointsPanel(props: CheckpointsPanelProps) {
-  const { client, projectId, headRev, activity, onCommitted, onBeforeCommit, onNotify } = props;
+  const { client, projectId, headRev, activity, onCommitted, onBeforeRestore, onNotify } = props;
   const { items, total, error: listError } = useCheckpoints(client, projectId, activity);
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -56,7 +56,7 @@ export function CheckpointsPanel(props: CheckpointsPanelProps) {
   };
 
   const restore = ({ id, rev }: CheckpointRecord) =>
-    onBeforeCommit(
+    onBeforeRestore(
       () =>
         void attempt(id, "Not restored.", async () => {
           const next = await restoreCheckpoint(client, projectId, id, headRev);

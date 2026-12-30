@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { EntityResource, ProposalSummary } from "../ipc/types";
 import { type Change, canBeAnother } from "./movedRecords";
 
@@ -67,4 +67,15 @@ describe("whether an id of lamps read in version 4 can be another lamp now", () 
   ])("%s", (_, head, proposals, changes, said) => {
     expect(canBeAnother("lamps", 4, head, proposals, changes)).toBe(said);
   });
+});
+
+it("reads each version at most once, however often it was undone", () => {
+  const count = 400;
+  const edits = Array.from({ length: count }, (_, at) => edit(at));
+  const undos = Array.from({ length: count }, (_, i) => undo(count + i, count - 1 - i));
+  const parse = vi.spyOn(JSON, "parse");
+  expect(canBeAnother("lamps", 0, 2 * count, [...edits, ...undos], NONE)).toBe(false);
+  const read = parse.mock.calls.map(([text]) => text);
+  parse.mockRestore();
+  expect(read.length).toBeLessThanOrEqual(2 * count);
 });

@@ -19,7 +19,7 @@ export interface DiscardEditsDialogProps {
 const ONLY_RECORD: LostEdits = { record: true, suggestions: [], leaving: true };
 
 function inWords(lost: LostEdits): string {
-  const { record, map = false, suggestions, leaving, typed, saving, gone = [] } = lost;
+  const { record, map = false, suggestions, leaving, typed, saving, gone = [], moved } = lost;
   if (typed) return "What you were typing isn't a value yet, and going to another map loses it.";
   const [name, ...others] = suggestions;
   const on = others.length > 0 ? `${suggestions.length} suggestions` : `the suggestion for ${name}`;
@@ -31,6 +31,11 @@ function inWords(lost: LostEdits): string {
       ...(record ? ["Your changes to this record haven't been saved, and this loses them."] : []),
       ...(values
         ? [`This removes ${values}, so your unsaved ${change} on the map will be lost.`]
+        : []),
+      ...(moved
+        ? [
+            `This can put someone or something else in ${moved}'s place on the map, so your unsaved changes to ${moved} may be lost.`,
+          ]
         : []),
     ];
     if (loses.length === 0) return `This ${outdates}`;
@@ -58,7 +63,7 @@ export function DiscardEditsDialog({
   openedBy,
 }: DiscardEditsDialogProps) {
   const discarded = useRef(false);
-  const discards = lost.record || lost.leaving || Boolean(lost.gone?.length);
+  const discards = lost.record || lost.leaving || Boolean(lost.gone?.length || lost.moved);
   const focusAfter = discards ? discardFocusRef : saveFocusRef;
   /** The button that asked to save can go away meanwhile, so the focus can't go back to it. */
   const isGone = () =>

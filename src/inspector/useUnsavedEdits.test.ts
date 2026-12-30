@@ -114,3 +114,28 @@ it("excludes stashed return-stack edits from commit prompts while guarding leave
   expect(leaveAll).not.toHaveBeenCalled();
   expect(lost()).toMatchObject({ record: true, leaving: true });
 });
+
+it("asks before what can move ids while the map has changes, and never for the map's own save", () => {
+  const next = vi.fn((_: { suggestion?: string; version?: number }) => "MARA" as string | null);
+  const { result } = renderHook(() => useUnsavedEdits(() => [], undefined, next));
+  const { guards } = result.current;
+  const run = vi.fn();
+  const asked = (go: () => void) => {
+    act(go);
+    const { open, lost, onKeep } = result.current.question;
+    act(onKeep);
+    return open ? lost?.moved : null;
+  };
+  expect(asked(() => guards.chat.onBeforeCommit(run, "p1"))).toBeNull();
+  guards.map.onUnsavedChange("typed", true);
+  expect(asked(() => guards.map.onBeforeCommit(run))).toBeNull();
+  expect(next).not.toHaveBeenCalled();
+  for (const place of ["chat", "record", "map"] as const)
+    expect(asked(() => guards[place].onBeforeCommit(run, "p1"))).toBe("MARA");
+  expect(next).toHaveBeenLastCalledWith({ suggestion: "p1" });
+  expect(asked(() => guards.chat.onBeforeRestore(run, 4))).toBe("MARA");
+  expect(next).toHaveBeenLastCalledWith({ version: 4 });
+  expect(asked(() => guards.chat.onBeforeRestore(run))).toBe("MARA");
+  next.mockReturnValue(null);
+  expect(asked(() => guards.chat.onBeforeCommit(run, "p1"))).toBeNull();
+});

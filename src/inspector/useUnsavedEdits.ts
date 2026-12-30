@@ -20,6 +20,14 @@ export interface LostEdits {
   readonly saving?: boolean;
   /** Values you changed on the map that the new version no longer has. */
   readonly gone?: readonly string[];
+  /** Whose place another can take, though you have changes to them on the map. */
+  readonly moved?: string | null;
+}
+
+/** What makes the next version: a suggestion, or going back to a version. Neither when unknown. */
+export interface Next {
+  readonly suggestion?: string;
+  readonly version?: number;
 }
 
 export interface EditGuard {
@@ -37,6 +45,9 @@ export interface EditGuard {
     after?: readonly PreviewRecord[],
   ) => void;
 }
+
+/** As `onBeforeCommit`, before the game goes back to `version`, or to one that isn't known. */
+export type BeforeRestore = (run: () => void, version?: number) => void;
 
 export interface MapGuard extends EditGuard {
   /** Asks before whoever is picked is left. `focusAfter` is as for a new version. */
@@ -80,6 +91,7 @@ interface Reason {
   readonly focusAfter?: FocusTarget | undefined;
   readonly typed?: boolean;
   readonly gone?: readonly string[];
+  readonly moved?: string | null;
   /** Whether `focusAfter` takes the focus also after a discard. */
   readonly fromMap?: boolean;
 }
@@ -94,21 +106,23 @@ interface Held {
 }
 
 /**
- * Knows what holds unsaved edits, and asks before something loses them. `findAdjusted` gives the
- * suggestions with changes that can still be saved, and is asked each time, as they can expire.
- * `findGone` names your changes on the map to what a new version no longer has.
+ * Knows what holds unsaved edits, and asks before something loses them. `findGone` names your map
+ * changes to what a new version lacks, `findMoved` whoever they are to if another can take the place.
  */
 export function useUnsavedEdits(
   findAdjusted: () => readonly UnsavedAdjustment[],
   findGone: (after: readonly PreviewRecord[]) => readonly string[] = () => [],
+  findMoved: (next: Next) => string | null = () => null,
 ) {
   const parts = useRef(new Map<string, Part>());
   const latestFind = useRef(findAdjusted);
   const latestGone = useRef(findGone);
+  const latestMoved = useRef(findMoved);
   useEffect(() => {
     latestFind.current = findAdjusted;
     latestGone.current = findGone;
-  }, [findAdjusted, findGone]);
+    latestMoved.current = findMoved;
+  }, [findAdjusted, findGone, findMoved]);
   /** Kept while the question fades out, so its words don't change. */
   const [held, setHeld] = useState<Held | null>(null);
   const [asking, setAsking] = useState(false);
@@ -125,6 +139,7 @@ export function useUnsavedEdits(
     };
     const ask = (run: () => void, reason: Reason, late = false) => {
       const { leaving, counts, focusAfter, typed = false, gone = [], fromMap = false } = reason;
+      const { moved = null } = reason;
       const adjusted = latestFind
         .current()
         .map(({ id, name }): Part => ({ id, name, place: null }));
@@ -132,7 +147,7 @@ export function useUnsavedEdits(
       const by = window.event;
       // Escape held down after it closed the question would only open it again.
       const isHeld = by instanceof KeyboardEvent && by.key === "Escape" && by.repeat;
-      const isFree = lost.length === 0 && gone.length === 0;
+      const isFree = lost.length === 0 && gone.length === 0 && moved === null;
       if (!isFree && isHeld) return;
       // The last choice of where to go is the one that counts.
       if (leaving) dropPending();
@@ -160,11 +175,13 @@ export function useUnsavedEdits(
       );
       const record = lost.some((part) => part.name === undefined && !isOnMap(part));
       const suggestions = [...names.values()];
-      const loses = { record, map, suggestions, leaving, typed, saving, gone };
+      const loses = { record, map, suggestions, leaving, typed, saving, gone, moved };
       setHeld({ run: go, lost: loses, focusAfter, fromMap, by });
       setAsking(true);
       isAsking.current = true;
     };
+    const hasOwn = () => [...parts.current.values()].some(isOwnOnMap);
+    const findMovedBy = (next: Next) => (hasOwn() ? latestMoved.current(next) : null);
     const guard = (place: Place): EditGuard => ({
       onUnsavedChange: (part, unsaved, name) => {
         if (unsaved) parts.current.set(`${place}:${part}`, { place, id: part, name });
@@ -178,9 +195,16 @@ export function useUnsavedEdits(
         const counts = (part: Part) =>
           !isSaved(part) && !isOwnOnMap(part) && !isStashed(part) && !isNew(part);
         const gone = latestGone.current(after);
-        ask(run, { leaving: false, counts, focusAfter, gone, fromMap: place === "map" });
+        // The map's own save only changes values.
+        const moved = saves === undefined ? null : findMovedBy({ suggestion: saves });
+        ask(run, { leaving: false, counts, focusAfter, gone, moved, fromMap: place === "map" });
       },
     });
+    const onBeforeRestore: BeforeRestore = (run, version) => {
+      const counts = (part: Part) => !isOwnOnMap(part) && !isStashed(part) && !isNew(part);
+      const moved = findMovedBy(version === undefined ? {} : { version });
+      ask(run, { leaving: false, counts, moved });
+    };
     const isInRecord = ({ place }: Part) => place === "record";
     const isInPanel = (part: Part) => isInRecord(part) || isOnMap(part);
     const map: MapGuard = {
@@ -191,7 +215,7 @@ export function useUnsavedEdits(
         const counts = (part: Part) => isOnMap(part) && part.id === "typed";
         ask(run, { leaving: true, typed: true, counts, focusAfter, fromMap: true });
       },
-      hasOwn: () => [...parts.current.values()].some(isOwnOnMap),
+      hasOwn,
       onStay: dropPending,
       onSaving: (saving) => {
         isSaving.current = saving;
@@ -200,7 +224,7 @@ export function useUnsavedEdits(
     };
     return {
       record: guard("record"),
-      chat: guard("chat"),
+      chat: { ...guard("chat"), onBeforeRestore },
       map,
       isAsking: () => isAsking.current,
       hasPanelEdits: () => [...parts.current.values()].some(isInPanel),

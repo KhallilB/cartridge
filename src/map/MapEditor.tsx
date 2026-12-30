@@ -184,8 +184,8 @@ export function SetAsideNotice({ setAside, schemas, onSeen }: SetAsideNoticeProp
         </Button>
       }
     >
-      {setAside.map(inWords).join(". ")}. The new version can have someone else in that place, so
-      nothing was put on them.
+      {setAside.map(inWords).join(". ")}. The new version can have someone or something else in that
+      place, so nothing was put there.
     </SlimAlert>
   );
 }

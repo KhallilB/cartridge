@@ -46,6 +46,7 @@ import { type MapLook, markKey, refKey } from "./map/look";
 import { type MapStore, createMapStore, mapBusy, useMapState } from "./map/mapStore";
 import { useAgentLook } from "./map/useAgentLook";
 import { usePointerNear } from "./map/usePointerNear";
+import { whoCanMove } from "./map/whoCanMove";
 import type { RecordRef } from "./outcome/model";
 import { type ShownRecords, ShownRecordsContext, createShownRecords } from "./outcome/shownRecords";
 import { useExportPatch } from "./project/ExportPatchButton";
@@ -122,7 +123,13 @@ export function App({
   const { guards: edits, question: discardQuestion } = useUnsavedEdits(
     () => unsavedAdjustments(adjustments, ready?.proposals ?? [], headRev),
     (after) => lostOnApprove(heldMap.store.getSnapshot().draft, after, ready?.schemas ?? []),
+    (next) => {
+      const { madeFor } = heldMap.store.getSnapshot();
+      return whoCanMove(madeFor, next, headRev, ready?.proposals ?? [], changes);
+    },
   );
+  /** Every one that was sent, as any of them can be approved. */
+  const [changes, setChanges] = useState<Changes>(new Map());
   // Read through a ref, as a new `canFollow` would start the studio store again.
   const [shownOnMap] = useState(createShownRecords);
   const latestAdjustments = useRef(adjustments);
@@ -381,8 +388,6 @@ export function App({
   }, []);
 
   const [suggested, setSuggested] = useState<MadeSuggestion | null>(null);
-  /** Every one that was sent, as any of them can be approved. */
-  const [changes, setChanges] = useState<Changes>(new Map());
   const onSending = useCallback<OnSending>(
     (requestId, change) => setChanges((prev) => new Map([...prev, [requestId, change]])),
     [],
@@ -655,6 +660,7 @@ export function App({
   const commits = {
     onCommitted: () => store.refresh(),
     onBeforeCommit: edits.chat.onBeforeCommit,
+    onBeforeRestore: edits.chat.onBeforeRestore,
     onNotify: notify,
   };
   const agentReads = recordsRead(state.activity, ready?.proposals ?? []);
@@ -779,6 +785,7 @@ export function App({
                   isFollowed={state.followAgent}
                   activity={state.activity}
                   proposals={ready.proposals}
+                  changes={changes}
                   adjustments={adjustments}
                   points={points}
                   pointsBack={

@@ -91,7 +91,7 @@ function setup(options: {
         }
         onSelectEntity={() => {}}
         onCommitted={() => {}}
-        onBeforeCommit={(run) => run()}
+        onBeforeRestore={(run) => run()}
         onNotify={() => {}}
       />
     );

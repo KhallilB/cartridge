@@ -493,7 +493,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           <DeleteRecord
             key={idKey}
             title={title}
-            action={deletion}
+            action={saving ? { reason: "Wait until your changes are saved" } : deletion}
             busy={suggestion.busy === "delete"}
             onDelete={() => {
               const ref = deleteWords(p.schema, title);

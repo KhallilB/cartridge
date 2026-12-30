@@ -735,6 +735,36 @@ describe("two suggestions that wait", () => {
   });
 });
 
+describe("deleting while a save runs", () => {
+  it("waits for it, and says why", async () => {
+    let settle = () => {};
+    const { invokeCommand, sent } = await open({
+      changes_commit: (_, real) =>
+        new Promise((resolve) => {
+          settle = () => resolve(real());
+        }),
+    });
+    await openRecord(/^Pell/);
+    type("Name", "Pellam");
+    press("Save");
+    await waitFor(() =>
+      expect(invokeCommand.mock.calls.map(([name]) => name)).toContain("changes_commit"),
+    );
+    const remove = button("Delete record");
+    expect(remove.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      document.getElementById(remove.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toBe("Wait until your changes are saved");
+    fireEvent.click(remove);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent()).toEqual([]);
+    await act(async () => settle());
+    await waitFor(() =>
+      expect(button("Delete record").getAttribute("aria-disabled")).not.toBe("true"),
+    );
+  });
+});
+
 describe("the title of a suggestion", () => {
   it("calls a value by its name in the game", async () => {
     const display = {

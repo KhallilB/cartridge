@@ -16,7 +16,7 @@ use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
 use crate::emulator::service::{EmulatorService, RomImage};
-use crate::persistence::blobs::{replace_file, sha256_hex};
+use crate::persistence::blobs::sha256_hex;
 use crate::runtime::project::MAX_ROM_BYTES;
 use crate::runtime::registry::{
     parse, require_non_empty, to_json, CallerKind, CommandMeta, CommandRegistry, RiskLevel,
@@ -441,7 +441,7 @@ pub fn apply_file_patches(
                 reason: "parent directory escapes workspace root".into(),
             });
         }
-        replace_file(&canonical_parent, file_name, &patch.content)
+        replace_file_preserving_permissions(&canonical_parent, file_name, &patch.content)
             .map_err(|e| SourceWorkspaceError::Io(e.to_string()))?;
         applied.push(AppliedFilePatch {
             rel_path: patch.rel_path.clone(),
@@ -450,6 +450,20 @@ pub fn apply_file_patches(
         });
     }
     Ok(applied)
+}
+
+fn replace_file_preserving_permissions(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let target = dir.join(name);
+    let existing_perms = fs::metadata(&target).ok().map(|m| m.permissions());
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    if let Some(perms) = existing_perms {
+        temp.as_file().set_permissions(perms)?;
+    }
+    temp.persist(&target).map_err(|e| e.error)?;
+    Ok(())
 }
 
 /// Parses compiler `file:line:col: severity: message` and `file:line: severity: message` stderr lines.
@@ -2238,5 +2252,35 @@ src/legacy.c:77: error: undeclared identifier 'foo'
         assert_process_exited(pid, "shutdown_active_builds");
 
         let _ = tokio::time::timeout(Duration::from_secs(2), build_task).await;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_file_patches_preserves_existing_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().expect("tempdir");
+        let script = dir.path().join("build.sh");
+        fs::write(&script, b"#!/bin/sh\necho old\n").expect("write script");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        let orig_sha = sha256_hex(b"#!/bin/sh\necho old\n");
+
+        apply_file_patches(
+            dir.path(),
+            &[FilePatch {
+                rel_path: "build.sh".into(),
+                expected_sha256: Some(orig_sha),
+                content: b"#!/bin/sh\necho new\n".to_vec(),
+            }],
+        )
+        .expect("patch executable script");
+
+        let mode = fs::metadata(&script)
+            .expect("stat patched script")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+        assert_eq!(fs::read(&script).expect("read"), b"#!/bin/sh\necho new\n");
     }
 }

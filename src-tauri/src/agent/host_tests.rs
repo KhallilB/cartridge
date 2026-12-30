@@ -498,7 +498,7 @@ async fn the_model_list_uses_the_key_saved_for_that_address_only() {
     };
 
     let models = ask(&base_url).await.expect("listed");
-    assert_eq!(models[0].id, "made-up-model");
+    assert_eq!(models.models[0].id, "made-up-model");
     // Another address has no saved key, so nothing is sent to it.
     let err = ask(&format!("{base_url}/other")).await.expect_err("no key");
     assert_eq!(err.code(), "INVALID_PARAMS");

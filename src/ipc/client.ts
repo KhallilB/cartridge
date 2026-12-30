@@ -8,7 +8,6 @@ import {
   type AgentTurnReply,
   type CliAgent,
   type CliKind,
-  type CliModel,
   type CommandMeta,
   type ConnectableAgentId,
   type Effort,
@@ -17,6 +16,7 @@ import {
   type ErrorPayload,
   type LocalModel,
   type McpConnection,
+  type ModelList,
   type OutsideAgent,
   type ParseResult,
   type PlanUsage,
@@ -65,7 +65,7 @@ export interface AgentAccess {
   /** Models served by Ollama or LM Studio on this computer. */
   findLocalModels(): Promise<readonly LocalModel[]>;
   /** The provider's models that can chat, whatever `input.model` says. Saves nothing. */
-  listModels(input: AgentConfigureInput): Promise<readonly CliModel[]>;
+  listModels(input: AgentConfigureInput): Promise<ModelList>;
   sendMessage(input: AgentSendInput): Promise<AgentTurnReply>;
   cancelTurn(): Promise<boolean>;
   /** Forgets this project's chat and stops its running turn. */

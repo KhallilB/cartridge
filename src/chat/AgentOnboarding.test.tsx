@@ -45,7 +45,7 @@ function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
     cancelTurn: vi.fn(async () => false),
     newChat: vi.fn(async () => {}),
     findLocalModels: vi.fn(async () => []),
-    listModels: vi.fn(async () => []),
+    listModels: vi.fn(async () => found()),
     ...overrides,
   };
 }
@@ -352,6 +352,7 @@ describe("AgentOnboarding", () => {
   });
 });
 
+const found = (...models: ReturnType<typeof named>[]) => ({ models, partial: false });
 const named = (id: string, name = id) => ({
   id,
   name,
@@ -377,10 +378,9 @@ const pick = (option: HTMLElement) => {
 
 describe("AgentOnboarding model list", () => {
   it("reads the list when the model box is entered, not on each key, and picks from it", async () => {
-    const listModels = vi.fn(async () => [
-      named("made-up-one", "Made Up One"),
-      named("made-up-two"),
-    ]);
+    const listModels = vi.fn(async () =>
+      found(named("made-up-one", "Made Up One"), named("made-up-two")),
+    );
     const agent = makeAgent({ listModels });
     render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} />);
     typeKey("made-up");
@@ -411,7 +411,7 @@ describe("AgentOnboarding model list", () => {
   });
 
   it("still takes a typed name, also one the list doesn't have", async () => {
-    const agent = makeAgent({ listModels: vi.fn(async () => [named("made-up-one")]) });
+    const agent = makeAgent({ listModels: vi.fn(async () => found(named("made-up-one"))) });
     render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} />);
     typeKey("made-up-key");
     fireEvent.change(modelBox(), { target: { value: "made-up-gone" } });
@@ -437,14 +437,14 @@ describe("AgentOnboarding model list", () => {
     cli: null,
     effort: null,
   };
-  type Found = ReturnType<typeof named>[];
+  type Found = ReturnType<typeof found>;
   /** A list that answers when told to. */
   const later = () => {
     let answer = (_: Found) => {};
     const reply = new Promise<Found>((done) => {
       answer = done;
     });
-    return { reply, answer: (found: Found) => act(async () => answer(found)) };
+    return { reply, answer: (list: Found) => act(async () => answer(list)) };
   };
   const said = (words: RegExp) => screen.findByText(words);
 
@@ -470,7 +470,7 @@ describe("AgentOnboarding model list", () => {
       ),
     );
 
-    listModels.mockResolvedValue([named("made-up-one")]);
+    listModels.mockResolvedValue(found(named("made-up-one")));
     fireEvent.focus(modelBox());
     await listed();
     expect(screen.queryByText(/couldn't list/i)).toBeNull();
@@ -490,7 +490,7 @@ describe("AgentOnboarding model list", () => {
     fireEvent.focus(modelBox());
     await said(/listing models/i);
     fireEvent.change(modelBox(), { target: { value: "typed-meanwhile" } });
-    await slow.answer([named("made-up-one")]);
+    await slow.answer(found(named("made-up-one")));
     expect(listModels).toHaveBeenCalledTimes(1);
     expect(modelBox().value).toBe("typed-meanwhile");
     await listed();
@@ -531,12 +531,12 @@ describe("AgentOnboarding model list", () => {
     );
     fireEvent.focus(modelBox());
     await change();
-    await before.answer([named("made-up-stale")]);
+    await before.answer(found(named("made-up-stale")));
     noList();
 
     typeKey("made-up-key");
     fireEvent.focus(modelBox());
-    await after.answer([named("made-up-fresh")]);
+    await after.answer(found(named("made-up-fresh")));
     expect((await openList()).map((row) => row.textContent)).toEqual(["made-up-fresh"]);
   });
 
@@ -555,5 +555,18 @@ describe("AgentOnboarding model list", () => {
     fireEvent.focus(modelBox());
     await said(/must use https/i);
     expect(listModels).not.toHaveBeenCalled();
+  });
+
+  it("says when not every model is listed", async () => {
+    const listModels = vi.fn(async () => ({ models: [named("made-up-one")], partial: true }));
+    render(
+      <AgentOnboarding
+        agent={makeAgent({ listModels })}
+        initialStatus={local}
+        onConfigured={vi.fn()}
+      />,
+    );
+    fireEvent.focus(modelBox());
+    await said(/not every model is listed\. you can type any name\./i);
   });
 });

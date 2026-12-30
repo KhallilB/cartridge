@@ -619,7 +619,8 @@ async fn listed(provider: ProviderKind, base: &str, key: Option<&str>) -> Vec<(S
     let key = key.map(SecretString::new);
     let models = list_models(LIST_TIMEOUT, &client, &cfg(provider, base), key.as_ref())
         .await
-        .expect("listed");
+        .expect("listed")
+        .models;
     models.into_iter().map(|m| (m.id, m.name)).collect()
 }
 
@@ -795,7 +796,11 @@ async fn a_model_list_stops_at_its_page_and_time_limits() {
     let models = list_models(LIST_TIMEOUT, &client, &endless, Some(&key))
         .await
         .expect("listed");
-    assert_eq!((asked.load(Ordering::SeqCst), models.len()), (10, 10));
+    assert_eq!(
+        (asked.load(Ordering::SeqCst), models.models.len()),
+        (10, 10)
+    );
+    assert!(models.partial, "more was left");
 
     let slow = cfg(ProviderKind::OpenAiCompatible, &format!("{base}/slow"));
     let limit = Duration::from_millis(50);
@@ -803,4 +808,51 @@ async fn a_model_list_stops_at_its_page_and_time_limits() {
         .await
         .expect_err("slow");
     assert!(err.to_string().contains("too long"), "{err}");
+}
+
+#[tokio::test]
+async fn openai_pages_are_followed_and_a_list_with_more_left_says_so() {
+    let app = Router::new()
+        .route(
+            "/paged/models",
+            get(|uri: axum::http::Uri| async move {
+                Json(match page_of(uri, "after").as_str() {
+                    "" => json!({"data": [{"id": "made-up-one"}], "has_more": true,
+                                 "last_id": "made-up-one"}),
+                    "made-up-one" => json!({"data": [{"id": "made-up-two"}], "has_more": false,
+                                            "last_id": "made-up-two"}),
+                    other => panic!("after {other}"),
+                })
+            }),
+        )
+        .route(
+            "/plain/models",
+            get(|| async { Json(json!({"data": [{"id": "made-up-one"}], "last_id": "x"})) }),
+        )
+        // Says there is more, but not where.
+        .route(
+            "/lost/models",
+            get(|| async { Json(json!({"data": [{"id": "made-up-one"}], "has_more": true})) }),
+        )
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(json!({"data": [{"id": "made-up-one"}], "has_more": true, "last_id": ""}))
+            }),
+        );
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    let key = SecretString::new("made-up-key");
+    for (provider, at, count, partial) in [
+        (ProviderKind::OpenAi, "/paged", 2, false),
+        (ProviderKind::OpenAiCompatible, "/plain", 1, false),
+        (ProviderKind::OpenAi, "/lost", 1, true),
+        (ProviderKind::Anthropic, "", 1, true),
+    ] {
+        let cfg = cfg(provider, &format!("{base}{at}"));
+        let list = list_models(LIST_TIMEOUT, &client, &cfg, Some(&key))
+            .await
+            .expect(at);
+        assert_eq!((list.models.len(), list.partial), (count, partial), "{at}");
+    }
 }

@@ -389,6 +389,12 @@ export interface CheckpointListResponse {
 
 export type ProviderKind = "anthropic" | "open_ai" | "gemini" | "open_ai_compatible";
 
+export interface ModelList {
+  readonly models: readonly CliModel[];
+  /** The provider has more than were read. */
+  readonly partial: boolean;
+}
+
 export interface AgentConfigureInput {
   readonly provider: ProviderKind;
   readonly model: string;

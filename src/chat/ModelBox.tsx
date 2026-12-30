@@ -1,12 +1,12 @@
 import { Input, Select } from "@kb.ui/react";
 import { useState } from "react";
-import type { CliModel } from "../ipc/types";
+import type { CliModel, ModelList } from "../ipc/types";
 
 type List =
   | { readonly status: "idle" }
   | { readonly status: "loading" }
   | { readonly status: "failed"; readonly why: string }
-  | { readonly status: "listed"; readonly models: readonly CliModel[] };
+  | ({ readonly status: "listed" } & ModelList);
 
 const IDLE: List = { status: "idle" };
 const NONE: readonly CliModel[] = [];
@@ -17,7 +17,7 @@ export interface ModelBoxProps {
   /** Changes with the provider, key or address. A list read for an earlier one is dropped. */
   readonly source: number;
   /** Rejects with the words to show. */
-  readonly load: () => Promise<readonly CliModel[]>;
+  readonly load: () => Promise<ModelList>;
   readonly onChange: (value: string) => void;
 }
 
@@ -33,7 +33,7 @@ export function ModelBox({ value, placeholder, source, load, onChange }: ModelBo
       setHeld((prev) => (prev.source === source ? { source, list: next } : prev));
     setHeld({ source, list: { status: "loading" } });
     load().then(
-      (found) => settle({ status: "listed", models: found }),
+      (found) => settle({ status: "listed", ...found }),
       (why) => settle({ status: "failed", why: String(why) }),
     );
   };
@@ -53,6 +53,9 @@ export function ModelBox({ value, placeholder, source, load, onChange }: ModelBo
         {list.status === "loading" && "Listing models…"}
         {list.status === "failed" && `${list.why} You can still type a name.`}
         {list.status === "listed" && models.length === 0 && "The provider lists no models."}
+        {list.status === "listed" &&
+          list.partial &&
+          "Not every model is listed. You can type any name."}
       </output>
       {models.length > 0 && (
         <Select

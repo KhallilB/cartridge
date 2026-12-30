@@ -12,13 +12,13 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::cli::chat::{ProgramChat, Question, Running};
-use crate::agent::cli::{self, AgentModel, CliAgent, CliKind, Effort, StartOptions};
+use crate::agent::cli::{self, CliAgent, CliKind, Effort, StartOptions};
 use crate::agent::config::{
     AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, SavedAgent,
     SecretString,
 };
 use crate::agent::conversation::{ActiveTurn, Conversation};
-use crate::agent::providers::{self, ChatMessage};
+use crate::agent::providers::{self, ChatMessage, ModelList};
 use crate::agent::usage::{ChatTokens, ChatUsage, PlanUsage};
 use crate::mcp::chat_key::ChatKey;
 use crate::mcp::outside_agents::AgentPlaces;
@@ -352,10 +352,7 @@ impl AgentHost {
     }
 
     /// The models at these settings' address. Saves nothing and tells nobody.
-    pub async fn list_models(
-        &self,
-        input: AgentConfigureInput,
-    ) -> Result<Vec<AgentModel>, AgentError> {
+    pub async fn list_models(&self, input: AgentConfigureInput) -> Result<ModelList, AgentError> {
         let (cfg, secret) = self.config.load_endpoint(&input)?;
         let limit = providers::LIST_TIMEOUT;
         providers::list_models(limit, &self.client, &cfg, secret.as_ref()).await

@@ -4,6 +4,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
+use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -117,13 +118,20 @@ fn models_request(
     Ok(auth(client.get(url), cfg.provider, secret).timeout(LIST_TIMEOUT))
 }
 
+#[derive(Debug, Serialize)]
+pub struct ModelList {
+    pub models: Vec<AgentModel>,
+    /// The provider has more than were read.
+    pub partial: bool,
+}
+
 /// The provider's models that can chat; `cfg.model` is not used. `limit` covers all the pages.
 pub async fn list_models(
     limit: Duration,
     client: &Client,
     cfg: &AgentConfig,
     secret: Option<&SecretString>,
-) -> Result<Vec<AgentModel>, AgentError> {
+) -> Result<ModelList, AgentError> {
     timeout(limit, read_model_pages(client, cfg, secret))
         .await
         .unwrap_or_else(|_| Err(no_list(TOO_SLOW)))
@@ -133,15 +141,16 @@ async fn read_model_pages(
     client: &Client,
     cfg: &AgentConfig,
     secret: Option<&SecretString>,
-) -> Result<Vec<AgentModel>, AgentError> {
+) -> Result<ModelList, AgentError> {
     // The query that names a page, and what the first page is asked with.
     let (size, after) = match cfg.provider {
         ProviderKind::Anthropic => (Some(("limit", "1000")), "after_id"),
         ProviderKind::Gemini => (Some(("pageSize", "1000")), "pageToken"),
-        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => (None, ""),
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => (None, "after"),
     };
     let mut models = Vec::new();
     let mut next: Option<String> = None;
+    let mut partial = false;
     for _ in 0..MAX_LIST_PAGES {
         let mut query: Vec<_> = size.into_iter().collect();
         query.extend(next.as_deref().map(|token| (after, token)));
@@ -155,24 +164,26 @@ async fn read_model_pages(
             Some(Value::Array(rows)) => {
                 models.extend(rows.iter().filter_map(|row| chat_model(cfg.provider, row)));
             }
-            // Ollama says `null` when nothing is installed.
+            // Older Ollama says `null`, not `[]`, when nothing is installed.
             None | Some(Value::Null) => {}
             Some(_) => return Err(no_list(NOT_A_LIST)),
         }
+        let has_more = page["has_more"] == true;
         next = match cfg.provider {
-            ProviderKind::Anthropic if page["has_more"] == true => page["last_id"].as_str(),
             ProviderKind::Gemini => page["nextPageToken"].as_str(),
+            _ if has_more => page["last_id"].as_str(),
             _ => None,
         }
         .filter(|token| !token.is_empty())
         .map(str::to_owned);
+        partial = has_more || next.is_some();
         if next.is_none() {
             break;
         }
     }
     let mut seen = BTreeSet::new();
     models.retain(|model| seen.insert(model.id.clone()));
-    Ok(models)
+    Ok(ModelList { models, partial })
 }
 
 /// One page of a model list. Errors never repeat the provider's words, which may hold the key.

@@ -211,14 +211,20 @@ fn import_object_sprite(
 
     if rom != base_rom {
         let base_layout = set.resolve_sprite(base_rom, index)?;
-        verify_retained_entry_bytes(rom, base_rom, layout.entry_offset, base_layout.entry_offset)
-            .map_err(AdapterError::CodecError)?;
+        verify_retained_entry_bytes(
+            rom,
+            base_rom,
+            set,
+            layout.entry_offset,
+            base_layout.entry_offset,
+        )
+        .map_err(AdapterError::CodecError)?;
         if layout.entry_offset != base_layout.entry_offset {
             verify_descendant_span(base_rom, free_space, layout.entry_offset, SPRITE_SIZE)?;
         }
-        let cur_frames_len = verified_frame_table_len(rom, &layout)
+        let cur_frames_len = verified_frame_table_len(rom, set, &layout)
             .map_err(|reason| frame_table_diag(set_id, id, reason))?;
-        let base_frames_len = verified_frame_table_len(base_rom, &base_layout)
+        let base_frames_len = verified_frame_table_len(base_rom, set, &base_layout)
             .map_err(|reason| frame_table_diag(set_id, id, reason))?;
         if cur_frames_len != base_frames_len {
             return Err(AdapterError::CodecError(format!(
@@ -296,7 +302,7 @@ fn import_object_sprite(
 
     let mut patches = Vec::new();
     let tiles_offset = if need_new_entry {
-        let frame_table_len = verified_frame_table_len(rom, &layout)
+        let frame_table_len = verified_frame_table_len(rom, set, &layout)
             .map_err(|reason| frame_table_diag(set_id, id, reason))?;
         let new_tiles_offset = session
             .allocate_default(encoded.tiles_4bpp.len())
@@ -326,7 +332,7 @@ fn import_object_sprite(
         });
         new_tiles_offset
     } else if need_new_frames {
-        let frame_table_len = verified_frame_table_len(rom, &layout)
+        let frame_table_len = verified_frame_table_len(rom, set, &layout)
             .map_err(|reason| frame_table_diag(set_id, id, reason))?;
         let new_tiles_offset = session
             .allocate_default(encoded.tiles_4bpp.len())
@@ -475,8 +481,41 @@ fn object_sprite_sharing(
     }
 }
 
+/// Upper byte bound for an animation-pointer table so scanning never spills into adjacent tables.
+fn anim_table_upper_bound(rom: &[u8], set: &ObjectSprites, anims_off: usize) -> usize {
+    let mut bound = rom.len();
+    let mut tighten = |candidate: usize| {
+        if candidate > anims_off && candidate < bound {
+            bound = candidate;
+        }
+    };
+    for idx in 0..set.count {
+        if let Ok(entry_off) = set.entry_offset(rom, idx) {
+            tighten(entry_off);
+            if let Ok(entry) = rom_slice(rom, entry_off, SPRITE_SIZE) {
+                if let Ok(ptr) = u32_at(entry, 24) {
+                    if ptr != 0 {
+                        if let Ok(off) = gba_ptr_to_offset(ptr, rom.len()) {
+                            tighten(off);
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(other) = set.resolve_sprite(rom, idx) {
+            tighten(other.frames_offset);
+            tighten(other.tiles_offset);
+        }
+    }
+    bound
+}
+
 /// Computes the verified byte length of an object sprite's contiguous `SpriteFrameImage` table.
-fn verified_frame_table_len(rom: &[u8], layout: &ObjectSpriteLayout) -> Result<usize, String> {
+fn verified_frame_table_len(
+    rom: &[u8],
+    set: &ObjectSprites,
+    layout: &ObjectSpriteLayout,
+) -> Result<usize, String> {
     let frame0 = rom_slice(rom, layout.frames_offset, ENTRY_SIZE)
         .map_err(|err| format!("cannot read frame 0 descriptor: {err}"))?;
     let frame0_size =
@@ -520,10 +559,17 @@ fn verified_frame_table_len(rom: &[u8], layout: &ObjectSpriteLayout) -> Result<u
     if anims_ptr != 0 {
         let anims_off = gba_ptr_to_offset(anims_ptr, rom.len())
             .map_err(|err| format!("invalid anims table pointer: {err}"))?;
+        let anim_bound = anim_table_upper_bound(rom, set, anims_off);
         for slot in 0..MAX_ANIM_ENTRIES {
             let Some(slot_off) = slot.checked_mul(4).and_then(|d| anims_off.checked_add(d)) else {
                 break;
             };
+            if slot_off.checked_add(4).is_none_or(|end| end > anim_bound) {
+                if slot == 0 {
+                    return Err("cannot read default animation pointer".to_string());
+                }
+                break;
+            }
             let Ok(anim_ptr) = read_u32(rom, slot_off) else {
                 if slot == 0 {
                     return Err("cannot read default animation pointer".to_string());
@@ -871,7 +917,7 @@ pub(crate) fn live_picture_free_space_spans(
                 for index in 0..set.count {
                     if let Ok(layout) = set.resolve_sprite(rom, index) {
                         let frames_len =
-                            verified_frame_table_len(rom, &layout).unwrap_or(ENTRY_SIZE);
+                            verified_frame_table_len(rom, set, &layout).unwrap_or(ENTRY_SIZE);
                         maybe_push(layout.entry_offset, SPRITE_SIZE);
                         maybe_push(layout.frames_offset, frames_len);
                         if let Ok(frame_spans) =
@@ -907,6 +953,7 @@ pub(crate) fn live_picture_free_space_spans(
 fn verify_retained_entry_bytes(
     rom: &[u8],
     base: &[u8],
+    set: &ObjectSprites,
     cur_entry_offset: usize,
     orig_entry_offset: usize,
 ) -> Result<(), String> {
@@ -926,10 +973,17 @@ fn verify_retained_entry_bytes(
     }
     let anims_off = gba_ptr_to_offset(anims_ptr, base.len())
         .map_err(|e| format!("invalid base anims table pointer: {e}"))?;
+    let anim_bound = anim_table_upper_bound(base, set, anims_off);
     for slot in 0..MAX_ANIM_ENTRIES {
         let Some(slot_off) = slot.checked_mul(4).and_then(|d| anims_off.checked_add(d)) else {
             break;
         };
+        if slot_off.checked_add(4).is_none_or(|end| end > anim_bound) {
+            if slot == 0 {
+                return Err(format!("cannot read base anims[0] at 0x{anims_off:X}"));
+            }
+            break;
+        }
         let Ok(orig_slot) = rom_slice(base, slot_off, 4) else {
             if slot == 0 {
                 return Err(format!("cannot read base anims[0] at 0x{anims_off:X}"));
@@ -1102,12 +1156,18 @@ pub(crate) fn verify_picture_free_space_integrity(
                     ) else {
                         continue;
                     };
-                    verify_retained_entry_bytes(rom, base, cur.entry_offset, orig.entry_offset)
-                        .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                    verify_retained_entry_bytes(
+                        rom,
+                        base,
+                        set,
+                        cur.entry_offset,
+                        orig.entry_offset,
+                    )
+                    .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
                     if cur.entry_offset != orig.entry_offset {
                         check_span(set_id, cur.entry_offset, SPRITE_SIZE)?;
                     }
-                    let orig_frames_len = match verified_frame_table_len(base, &orig) {
+                    let orig_frames_len = match verified_frame_table_len(base, set, &orig) {
                         Ok(len) => len,
                         Err(e) if cur.frames_offset != orig.frames_offset => {
                             return Err(format!("picture set '{set_id}' base {index}: {e}"));
@@ -1119,7 +1179,7 @@ pub(crate) fn verify_picture_free_space_integrity(
                             continue;
                         }
                     };
-                    let cur_frames_len = verified_frame_table_len(rom, &cur)
+                    let cur_frames_len = verified_frame_table_len(rom, set, &cur)
                         .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
                     if cur_frames_len != orig_frames_len {
                         return Err(format!(
@@ -2511,6 +2571,68 @@ mod tests {
             .expect("probe tampered");
         assert!(!adapter
             .match_rom_with_base(&header, &tampered, Some(prov))
+            .is_matched());
+    }
+
+    #[test]
+    fn import_sprite_with_adjacent_animation_table_does_not_spill_into_neighbor() {
+        let (mut base_rom, mut adapter, _) = sprite_fixture(true);
+        // Give shared slot 0/1 (Sprite A) 1 frame and a 1-entry anim table at 0x2C00..0x2C04.
+        // Immediately adjacent at 0x2C04..0x2C08, put slot 2 (Sprite B)'s anim table referencing
+        // frame 1 (Sprite B has 2 frames). Importing into Sprite A must NOT spill into 0x2C04.
+        let frame1_b_tiles = 0x2800usize;
+        base_rom[frame1_b_tiles..frame1_b_tiles + 256].fill(0x22);
+        point_to(&mut base_rom, OW_FRAMES_UNIQUE_AT + 8, frame1_b_tiles);
+        put16(&mut base_rom, OW_FRAMES_UNIQUE_AT + 12, 256);
+
+        let anims_a = 0x2C00usize;
+        let anims_b = 0x2C04usize;
+        let anim_a0 = 0x2C20usize;
+        let anim_b0 = 0x2C30usize;
+        point_to(&mut base_rom, anims_a, anim_a0);
+        point_to(&mut base_rom, anims_b, anim_b0);
+        put16(&mut base_rom, anim_a0, 0);
+        put16(&mut base_rom, anim_a0 + 4, 0xFFFF);
+        put16(&mut base_rom, anim_b0, 1);
+        put16(&mut base_rom, anim_b0 + 4, 0xFFFF);
+        point_to(&mut base_rom, OW_ENTRY_SHARED_AT + 24, anims_a);
+        point_to(&mut base_rom, OW_ENTRY_UNIQUE_AT + 24, anims_b);
+
+        let base_sha = GbaPlatformAdapter::new()
+            .probe_header(&base_rom)
+            .expect("probe")
+            .sha256;
+        let mut profile = adapter.profile().clone();
+        profile.base_sha256 = base_sha.clone();
+        adapter = Gen3Adapter::from_profile(profile).expect("rebuild adapter");
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        let existing_pal = adapter
+            .picture_palette(&base_rom, "map_people", 0)
+            .expect("palette");
+        let spec = AssetSpec {
+            input: AssetInput::Rgba {
+                width: 16,
+                height: 32,
+                bytes: vec![0u8; 16 * 32 * 4],
+            },
+            palette_mode: PaletteMode::PreservePalette {
+                palette_bgr555: existing_pal,
+            },
+            vram_safe_lz77: true,
+        };
+        let plan = adapter
+            .import_sprite(&base_rom, "map_people", 0, &spec, Some(prov))
+            .expect("sprite A with adjacent anim table imports cleanly");
+        let patched = apply_patches(&base_rom, &plan.patches);
+        let header = GbaPlatformAdapter::new()
+            .probe_header(&patched)
+            .expect("probe patched");
+        assert!(adapter
+            .match_rom_with_base(&header, &patched, Some(prov))
             .is_matched());
     }
 }

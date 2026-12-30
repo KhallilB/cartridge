@@ -21,6 +21,7 @@ use crate::sdk::{
 };
 
 const MAX_OBJECT_SPRITE_FRAMES: usize = 64;
+const MAX_ANIM_ENTRIES: usize = 32;
 const MAX_ANIM_CMDS: usize = 64;
 const ANIM_CMD_SIZE: usize = 4;
 const ANIM_CMD_CONTROL_MIN: u16 = 0xFFFD;
@@ -519,34 +520,51 @@ fn verified_frame_table_len(rom: &[u8], layout: &ObjectSpriteLayout) -> Result<u
     if anims_ptr != 0 {
         let anims_off = gba_ptr_to_offset(anims_ptr, rom.len())
             .map_err(|err| format!("invalid anims table pointer: {err}"))?;
-        let anim0_ptr = read_u32(rom, anims_off)
-            .map_err(|err| format!("cannot read default animation pointer: {err}"))?;
-        let anim0_off = gba_ptr_to_offset(anim0_ptr, rom.len())
-            .map_err(|err| format!("invalid default animation pointer: {err}"))?;
-        let mut terminated = false;
-        for step in 0..MAX_ANIM_CMDS {
-            let cmd_off = step
-                .checked_mul(ANIM_CMD_SIZE)
-                .and_then(|d| anim0_off.checked_add(d))
-                .ok_or_else(|| "animation command offset overflow".to_string())?;
-            let cmd = rom_slice(rom, cmd_off, ANIM_CMD_SIZE)
-                .map_err(|err| format!("truncated animation command stream: {err}"))?;
-            let image_or_ctrl =
-                u16_at(cmd, 0).map_err(|err| format!("cannot read animation command: {err}"))?;
-            if image_or_ctrl >= ANIM_CMD_CONTROL_MIN {
-                terminated = true;
+        for slot in 0..MAX_ANIM_ENTRIES {
+            let Some(slot_off) = slot.checked_mul(4).and_then(|d| anims_off.checked_add(d)) else {
                 break;
+            };
+            let Ok(anim_ptr) = read_u32(rom, slot_off) else {
+                if slot == 0 {
+                    return Err("cannot read default animation pointer".to_string());
+                }
+                break;
+            };
+            let Ok(anim_off) = gba_ptr_to_offset(anim_ptr, rom.len()) else {
+                if slot == 0 {
+                    return Err("invalid default animation pointer".to_string());
+                }
+                break;
+            };
+            let mut terminated = false;
+            for step in 0..MAX_ANIM_CMDS {
+                let cmd_off = step
+                    .checked_mul(ANIM_CMD_SIZE)
+                    .and_then(|d| anim_off.checked_add(d))
+                    .ok_or_else(|| "animation command offset overflow".to_string())?;
+                let Ok(cmd) = rom_slice(rom, cmd_off, ANIM_CMD_SIZE) else {
+                    if slot == 0 {
+                        return Err("truncated animation command stream".to_string());
+                    }
+                    break;
+                };
+                let image_or_ctrl = u16_at(cmd, 0)
+                    .map_err(|err| format!("cannot read animation command: {err}"))?;
+                if image_or_ctrl >= ANIM_CMD_CONTROL_MIN {
+                    terminated = true;
+                    break;
+                }
+                if usize::from(image_or_ctrl) >= frame_count {
+                    return Err(format!(
+                        "animation {slot} references frame {image_or_ctrl}, beyond verified frame count {frame_count}"
+                    ));
+                }
             }
-            if usize::from(image_or_ctrl) >= frame_count {
+            if !terminated && slot == 0 {
                 return Err(format!(
-                    "default animation references frame {image_or_ctrl}, beyond verified frame count {frame_count}"
+                    "default animation stream at 0x{anim_off:X} exceeds {MAX_ANIM_CMDS} commands without terminator"
                 ));
             }
-        }
-        if !terminated {
-            return Err(format!(
-                "default animation stream at 0x{anim0_off:X} exceeds {MAX_ANIM_CMDS} commands without terminator"
-            ));
         }
     }
 
@@ -908,44 +926,59 @@ fn verify_retained_entry_bytes(
     }
     let anims_off = gba_ptr_to_offset(anims_ptr, base.len())
         .map_err(|e| format!("invalid base anims table pointer: {e}"))?;
-    let orig_anim0_slot = rom_slice(base, anims_off, 4)
-        .map_err(|e| format!("cannot read base anims[0] at 0x{anims_off:X}: {e}"))?;
-    let cur_anim0_slot = rom_slice(rom, anims_off, 4)
-        .map_err(|e| format!("cannot read anims[0] at 0x{anims_off:X}: {e}"))?;
-    if cur_anim0_slot != orig_anim0_slot {
-        return Err(format!(
-            "animation table entry at 0x{anims_off:X} diverged from base ROM"
-        ));
-    }
-    let anim0_ptr =
-        read_u32(base, anims_off).map_err(|e| format!("cannot decode base anims[0]: {e}"))?;
-    let anim0_off = gba_ptr_to_offset(anim0_ptr, base.len())
-        .map_err(|e| format!("invalid base default animation pointer: {e}"))?;
-    let mut stream_len = 0usize;
-    for step in 0..MAX_ANIM_CMDS {
-        let cmd_off = step
-            .checked_mul(ANIM_CMD_SIZE)
-            .and_then(|d| anim0_off.checked_add(d))
-            .ok_or_else(|| "animation command offset overflow".to_string())?;
-        let Ok(orig_cmd) = rom_slice(base, cmd_off, ANIM_CMD_SIZE) else {
+    for slot in 0..MAX_ANIM_ENTRIES {
+        let Some(slot_off) = slot.checked_mul(4).and_then(|d| anims_off.checked_add(d)) else {
             break;
         };
-        stream_len = stream_len
-            .checked_add(ANIM_CMD_SIZE)
-            .ok_or_else(|| "animation stream length overflow".to_string())?;
-        if u16_at(orig_cmd, 0).is_ok_and(|v| v >= ANIM_CMD_CONTROL_MIN) {
+        let Ok(orig_slot) = rom_slice(base, slot_off, 4) else {
+            if slot == 0 {
+                return Err(format!("cannot read base anims[0] at 0x{anims_off:X}"));
+            }
             break;
-        }
-    }
-    if stream_len > 0 {
-        let orig_stream = rom_slice(base, anim0_off, stream_len)
-            .map_err(|e| format!("cannot read base animation stream at 0x{anim0_off:X}: {e}"))?;
-        let cur_stream = rom_slice(rom, anim0_off, stream_len)
-            .map_err(|e| format!("cannot read animation stream at 0x{anim0_off:X}: {e}"))?;
-        if cur_stream != orig_stream {
+        };
+        let orig_ptr = read_u32(base, slot_off)
+            .map_err(|e| format!("cannot decode base anims[{slot}]: {e}"))?;
+        let Ok(anim_off) = gba_ptr_to_offset(orig_ptr, base.len()) else {
+            if slot == 0 {
+                return Err(format!(
+                    "invalid base default animation pointer 0x{orig_ptr:08X}"
+                ));
+            }
+            break;
+        };
+        let cur_slot = rom_slice(rom, slot_off, 4)
+            .map_err(|e| format!("cannot read anims[{slot}] at 0x{slot_off:X}: {e}"))?;
+        if cur_slot != orig_slot {
             return Err(format!(
-                "animation stream at 0x{anim0_off:X} diverged from base ROM"
+                "animation table entry {slot} at 0x{slot_off:X} diverged from base ROM"
             ));
+        }
+        let mut stream_len = 0usize;
+        for step in 0..MAX_ANIM_CMDS {
+            let cmd_off = step
+                .checked_mul(ANIM_CMD_SIZE)
+                .and_then(|d| anim_off.checked_add(d))
+                .ok_or_else(|| "animation command offset overflow".to_string())?;
+            let Ok(orig_cmd) = rom_slice(base, cmd_off, ANIM_CMD_SIZE) else {
+                break;
+            };
+            stream_len = stream_len
+                .checked_add(ANIM_CMD_SIZE)
+                .ok_or_else(|| "animation stream length overflow".to_string())?;
+            if u16_at(orig_cmd, 0).is_ok_and(|v| v >= ANIM_CMD_CONTROL_MIN) {
+                break;
+            }
+        }
+        if stream_len > 0 {
+            let orig_stream = rom_slice(base, anim_off, stream_len)
+                .map_err(|e| format!("cannot read base animation stream at 0x{anim_off:X}: {e}"))?;
+            let cur_stream = rom_slice(rom, anim_off, stream_len)
+                .map_err(|e| format!("cannot read animation stream at 0x{anim_off:X}: {e}"))?;
+            if cur_stream != orig_stream {
+                return Err(format!(
+                    "animation stream {slot} at 0x{anim_off:X} diverged from base ROM"
+                ));
+            }
         }
     }
     Ok(())
@@ -1000,6 +1033,18 @@ pub(crate) fn verify_picture_free_space_integrity(
                     if let (Ok(cur_tiles), Ok(base_tiles)) =
                         (set.tiles_at(rom, index), set.tiles_at(base, index))
                     {
+                        let entry_off = set
+                            .tiles_ptr_site(index)
+                            .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                        let cur_entry = rom_slice(rom, entry_off, ENTRY_SIZE)
+                            .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                        let base_entry = rom_slice(base, entry_off, ENTRY_SIZE)
+                            .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
+                        if cur_entry.get(4..8) != base_entry.get(4..8) {
+                            return Err(format!(
+                                "picture set '{set_id}' {index}: picture entry metadata diverged from base ROM"
+                            ));
+                        }
                         if cur_tiles != base_tiles {
                             let (_, comp_len) = decompress_lz77_with_len(rom, cur_tiles)
                                 .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
@@ -1019,6 +1064,18 @@ pub(crate) fn verify_picture_free_space_integrity(
                     if let (Ok(cur_pal), Ok(base_pal)) =
                         (set.colours_at(rom, index), set.colours_at(base, index))
                     {
+                        let entry_off = set
+                            .palettes_ptr_site(index)
+                            .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                        let cur_entry = rom_slice(rom, entry_off, ENTRY_SIZE)
+                            .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                        let base_entry = rom_slice(base, entry_off, ENTRY_SIZE)
+                            .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
+                        if cur_entry.get(4..8) != base_entry.get(4..8) {
+                            return Err(format!(
+                                "picture set '{set_id}' {index}: palette entry metadata diverged from base ROM"
+                            ));
+                        }
                         if cur_pal != base_pal {
                             let (_, comp_len) = decompress_lz77_with_len(rom, cur_pal)
                                 .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
@@ -1097,8 +1154,18 @@ pub(crate) fn verify_picture_free_space_integrity(
                     else {
                         continue;
                     };
-                    let (Ok(cur_ptr), Ok(orig_ptr)) =
-                        (read_u32(rom, entry_off), read_u32(base, entry_off))
+                    let (Ok(cur_entry), Ok(orig_entry)) = (
+                        rom_slice(rom, entry_off, ENTRY_SIZE),
+                        rom_slice(base, entry_off, ENTRY_SIZE),
+                    ) else {
+                        continue;
+                    };
+                    if cur_entry.get(4..8) != orig_entry.get(4..8) {
+                        return Err(format!(
+                            "picture set '{set_id}' pal {p_idx}: palette tag/metadata diverged from base ROM"
+                        ));
+                    }
+                    let (Ok(cur_ptr), Ok(orig_ptr)) = (u32_at(cur_entry, 0), u32_at(orig_entry, 0))
                     else {
                         continue;
                     };
@@ -2382,6 +2449,68 @@ mod tests {
             .expect("probe patched");
         assert!(adapter
             .match_rom_with_base(&header, &patched, Some(prov))
+            .is_matched());
+    }
+
+    #[test]
+    fn verify_rom_fails_closed_when_object_sprite_palette_tags_are_swapped() {
+        let (base_rom, adapter, base_sha) = sprite_fixture(true);
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        // Swap palette tags at OW_PALS_AT + 4 and OW_PALS_AT + 12.
+        let mut tampered = base_rom.clone();
+        put16(&mut tampered, OW_PALS_AT + 4, OW_TAG_UNIQUE);
+        put16(&mut tampered, OW_PALS_AT + 12, OW_TAG_SHARED);
+
+        let header = GbaPlatformAdapter::new()
+            .probe_header(&tampered)
+            .expect("probe tampered");
+        assert!(!adapter
+            .match_rom_with_base(&header, &tampered, Some(prov))
+            .is_matched());
+    }
+
+    #[test]
+    fn verify_rom_fails_closed_when_non_default_anim_table_entry_is_tampered() {
+        let (mut base_rom, mut adapter, _) = sprite_fixture(true);
+        let anims_table_at = 0x2C00usize;
+        let anim0_at = 0x2C20usize;
+        let anim1_at = 0x2C30usize;
+        let rogue_anim_at = 0x2C40usize;
+        point_to(&mut base_rom, anims_table_at, anim0_at);
+        point_to(&mut base_rom, anims_table_at + 4, anim1_at);
+        put16(&mut base_rom, anim0_at, 0);
+        put16(&mut base_rom, anim0_at + 4, 0xFFFF);
+        put16(&mut base_rom, anim1_at, 0);
+        put16(&mut base_rom, anim1_at + 4, 0xFFFF);
+        point_to(&mut base_rom, OW_ENTRY_UNIQUE_AT + 24, anims_table_at);
+
+        let base_sha = GbaPlatformAdapter::new()
+            .probe_header(&base_rom)
+            .expect("probe")
+            .sha256;
+        let mut profile = adapter.profile().clone();
+        profile.base_sha256 = base_sha.clone();
+        adapter = Gen3Adapter::from_profile(profile).expect("rebuild adapter");
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        // Tamper anims[1] to point to another in-bounds stream.
+        let mut tampered = base_rom.clone();
+        put16(&mut tampered, rogue_anim_at, 0);
+        put16(&mut tampered, rogue_anim_at + 4, 0xFFFF);
+        point_to(&mut tampered, anims_table_at + 4, rogue_anim_at);
+
+        let header = GbaPlatformAdapter::new()
+            .probe_header(&tampered)
+            .expect("probe tampered");
+        assert!(!adapter
+            .match_rom_with_base(&header, &tampered, Some(prov))
             .is_matched());
     }
 }

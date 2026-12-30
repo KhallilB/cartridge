@@ -121,8 +121,8 @@ export function AgentMenu(props: AgentMenuProps) {
       const isInUse =
         now?.cli === cli &&
         modelChoices(models, model).value === modelChoices(models, now.model).value;
-      if (isInUse && change.effort === undefined) return;
       // An effort belongs to the agent it was chosen for.
+      if (change.effort === undefined ? isInUse : now?.cli !== used) return;
       const asked = now && { ...now, ...change, cli: now.cli };
       const effort = effortFor(asked, cli, models, model);
       setLostEffort(Boolean(asked?.effort) && !effort);

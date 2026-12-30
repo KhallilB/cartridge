@@ -594,6 +594,37 @@ describe("AgentMenu", () => {
       expect(effort("Low").getAttribute("aria-checked")).toBe("true");
     });
 
+    it("keeps the last effort when an earlier one ends while it waits", async () => {
+      const { agents } = show({ status: saved({ cli: "codex", effort: "low" }) });
+      await open();
+      await item("Made-up Large");
+      let end = () => {};
+      agents.choose.mockImplementation(
+        (cli, model, effort) =>
+          new Promise((resolve) => {
+            end = () => resolve(saved({ cli, model, effort }));
+          }),
+      );
+      fireEvent.click(effort("High"));
+      fireEvent.click(effort("Low"));
+      await waitFor(() => expect(agents.choose).toHaveBeenCalledTimes(1));
+      await act(async () => end());
+      fireEvent.click(effort("High"));
+      await act(async () => end());
+      await act(async () => end());
+      expect(agents.choose.mock.calls.map(([, , last]) => last)).toEqual(["high", "low", "high"]);
+    });
+
+    it("doesn't give another agent the effort picked for this one", async () => {
+      const { agents } = show({ status: saved({ cli: "codex" }) });
+      await open();
+      browse("Claude Code");
+      fireEvent.click(await item("Made-up Small"));
+      fireEvent.click(effort("Low"));
+      await act(async () => {});
+      expect(agents.choose.mock.calls).toEqual([["claude_code", "made-small", null]]);
+    });
+
     it("saves a model once, and not the one in use", async () => {
       const { agents } = show({ status: saved({ cli: "codex" }) });
       await open();

@@ -257,8 +257,8 @@ fn why_unread(unread: Unread, who: &str) -> String {
     }
 }
 
-/// Why bytes may not make `after` from `before`: they add to a map's list, or leave a door that
-/// leads nowhere. Neither shows in the values of a record that was there.
+/// Why bytes may not make `after` from `before`: they add to a map's list, give two people one
+/// number, or leave a door that leads nowhere.
 pub(crate) fn why_not_as_bytes(
     before: &[u8],
     after: &[u8],
@@ -280,6 +280,12 @@ pub(crate) fn why_not_as_bytes(
             };
             return Ok(Some(format!("This adds a {one} to {map}. {instead}")));
         }
+        let had = people_by_number(before, was)?;
+        let more = |&(id, count): &(u8, usize)| count > had.get(&id).copied().unwrap_or(0).max(1);
+        if let Some((id, _)) = people_by_number(after, now)?.into_iter().find(more) {
+            let map = name(place);
+            return Ok(Some(format!("After this, more than one person on {map} would have local_id {id}, and scripts find people by it. Give each their own.")));
+        }
     }
     let lost = doors_to_nowhere(before, maps, cfg)?;
     let new = doors_to_nowhere(after, maps, cfg)?;
@@ -288,6 +294,18 @@ pub(crate) fn why_not_as_bytes(
         let (nth, map) = (nth.saturating_add(1), name(place));
         format!("After this, door {nth} on {map} would lead to a door that isn't there. Pick one that is, or leave this out.")
     }))
+}
+
+/// How many people in this block's list have each `local_id`.
+fn people_by_number(rom: &[u8], events: &[u8]) -> Result<BTreeMap<u8, usize>, AdapterError> {
+    let mut found = BTreeMap::new();
+    let people = PEOPLE.span(PEOPLE.read(events)?, rom.len());
+    let people = people.and_then(|span| rom.get(span)).unwrap_or_default();
+    for [id, ..] in people.as_chunks::<OBJECT_EVENT_SIZE>().0 {
+        let count: &mut usize = found.entry(*id).or_default();
+        *count = count.saturating_add(1);
+    }
+    Ok(found)
 }
 
 /// The first map that has a door, and the door's number.

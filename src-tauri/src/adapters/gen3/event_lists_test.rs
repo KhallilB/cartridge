@@ -627,3 +627,35 @@ fn bytes_may_not_leave_a_door_that_leads_nowhere() {
         .why_not_as_bytes(&led_nowhere.rom, &after);
     assert_eq!(why, None, "it was like that before");
 }
+
+#[test]
+fn bytes_may_not_give_two_people_one_number() {
+    const FIRST_PERSON: usize = 0x1200;
+    const NEXT_PERSON: usize = 0x1218;
+    let refused = |game: &Game, change: &dyn Fn(&mut [u8])| {
+        let mut after = game.rom.clone();
+        change(&mut after);
+        game.adapter.why_not_as_bytes(&game.rom, &after)
+    };
+    let game = Game::new();
+    let why = refused(&game, &|rom| rom[NEXT_PERSON] = 1).expect("two people with number 1");
+    assert!(why.contains("local_id 1"), "{why}");
+    assert_eq!(refused(&game, &|rom| rom[NEXT_PERSON] = 9), None);
+    let swapped = refused(&game, &|rom| rom.swap(FIRST_PERSON, NEXT_PERSON));
+    assert_eq!(swapped, None);
+
+    let twice = Game::with(|rom, _| rom[NEXT_PERSON] = 1);
+    assert!(twice.is_known(), "it opens");
+    assert_eq!(refused(&twice, &|rom| rom[NEXT_PERSON + 4] = 3), None);
+    assert_eq!(refused(&twice, &|rom| rom[NEXT_PERSON] = 2), None);
+    let edit = StagedEdit {
+        schema_id: "map_events".into(),
+        id: "0:0:1".into(),
+        changes: BTreeMap::from([("x".into(), FieldValue::U16(3))]),
+    };
+    let original = Some(twice.original());
+    let staged = twice
+        .adapter
+        .stage_edit_with_base(&twice.rom, &edit, original);
+    assert!(!staged.expect("still editable").is_empty());
+}

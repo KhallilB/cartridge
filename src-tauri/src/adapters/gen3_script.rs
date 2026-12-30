@@ -1197,6 +1197,10 @@ pub fn disassemble_script(
 
 // --- Compiler operand parsing & lowering ---
 
+const fn is_valid_gen3_var_id(id: u16) -> bool {
+    matches!(id, 0x4000..=0x40FF | 0x8000..=0x8015)
+}
+
 fn parse_u16_ref(raw: &str) -> Option<u16> {
     let after_colon = raw.rsplit_once(':').map_or(raw, |(_, tail)| tail);
     let token = after_colon
@@ -1500,17 +1504,33 @@ pub fn compile_script(
                         let var_id = parse_u16_ref(var);
                         let val_u16 = u16::try_from(*value).ok();
                         match (var_id, val_u16) {
-                            (Some(v), Some(val)) => lowered.push(LoweredOp::BranchVar {
-                                var: v,
-                                value: val,
-                                cond,
-                                target: target.clone(),
-                            }),
+                            (Some(v), _) if !is_valid_gen3_var_id(v) => {
+                                diagnostics.push(diag(
+                                    "INVALID_SCRIPT_VAR",
+                                    Some(format!("{op_path}/condition/var")),
+                                    format!(
+                                        "variable ID 0x{v:04X} is outside Gen 3 save (0x4000..=0x40FF) and special (0x8000..=0x8015) ranges"
+                                    ),
+                                    BTreeMap::from([
+                                        ("var".to_string(), format!("0x{v:04X}")),
+                                        ("allowed_ranges".to_string(), "0x4000..=0x40FF, 0x8000..=0x8015".to_string()),
+                                    ]),
+                                    "Use a Gen 3 save variable (0x4000..=0x40FF) or special variable (0x8000..=0x8015, e.g. vars:0x800D).",
+                                ));
+                            }
+                            (Some(v), Some(val)) => {
+                                lowered.push(LoweredOp::BranchVar {
+                                    var: v,
+                                    value: val,
+                                    cond,
+                                    target: target.clone(),
+                                });
+                            }
                             (None, _) => diagnostics.push(invalid_operand_diag(
                                 format!("{op_path}/condition/var"),
                                 "var",
                                 var,
-                                "Use a u16 variable ID such as 'vars:0x4001'.",
+                                "Use a Gen 3 variable ID such as 'vars:0x4001' or 'vars:0x800D'.",
                             )),
                             (_, None) => diagnostics.push(invalid_operand_diag(
                                 format!("{op_path}/condition/value"),
@@ -2502,6 +2522,64 @@ mod tests {
             .expect_err("reject yesnobox RawOp with 0 args");
         assert_eq!(yesno_errs[0].code, "INVALID_RAW_OP_ARGS");
         assert!(session.allocations().is_empty());
+
+        // Variable ID outside Gen 3 save (0x4000..=0x40FF) / special (0x8000..=0x8015) ranges fails closed
+        let bad_var_program = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::BranchIf {
+                        condition: BranchCondition::VarEquals {
+                            var: "vars:0".to_string(),
+                            value: 1,
+                        },
+                        target: "main".to_string(),
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let var_errs = compile_script(&bad_var_program, &mut session, &cfg)
+            .expect_err("reject out-of-range Gen 3 var ID vars:0");
+        assert_eq!(var_errs[0].code, "INVALID_SCRIPT_VAR");
+        assert_eq!(
+            var_errs[0].field_path.as_deref(),
+            Some("/blocks/0/ops/0/condition/var")
+        );
+        assert!(var_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
+
+        // Valid Gen 3 save var (0x4000) and special var (0x800D = VAR_RESULT) compile cleanly
+        let ok_var_program = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::BranchIf {
+                        condition: BranchCondition::VarEquals {
+                            var: "vars:0x4000".to_string(),
+                            value: 1,
+                        },
+                        target: "main".to_string(),
+                    },
+                    ScriptOp::BranchIf {
+                        condition: BranchCondition::VarEquals {
+                            var: "vars:0x800D".to_string(),
+                            value: 1,
+                        },
+                        target: "main".to_string(),
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        compile_script(&ok_var_program, &mut session, &cfg)
+            .expect("accept valid Gen 3 save var 0x4000 and special var 0x800D");
     }
 
     #[test]

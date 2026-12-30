@@ -1,3 +1,4 @@
+pub mod asset;
 pub mod game;
 pub mod map_look;
 pub mod platform;
@@ -5,6 +6,7 @@ pub mod schema;
 pub mod script;
 pub mod view;
 
+pub use asset::{AssetInput, AssetSpec, EncodedGbaAsset, PaletteMode};
 pub use game::{
     AdapterError, AuthoringDiagnostic, AuthoringMutation, BaseProvenance, BytePatch,
     DiagnosticSeverity, EntityId, EntityRecord, EntitySummary, FieldLocation, GameAdapter,

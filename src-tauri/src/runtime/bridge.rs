@@ -191,10 +191,7 @@ pub async fn agent_pick_program(
 
 #[tauri::command]
 pub async fn agent_find_local_models() -> Result<Vec<LocalModel>, ErrorPayload> {
-    let client = local_client().map_err(|e| ErrorPayload {
-        code: "INTERNAL".into(),
-        message: e.to_string(),
-    })?;
+    let client = local_client().map_err(|e| ErrorPayload::new("INTERNAL", e.to_string()))?;
     Ok(find_models(&client, &LOCAL_SERVERS).await)
 }
 

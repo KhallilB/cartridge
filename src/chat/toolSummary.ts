@@ -26,6 +26,15 @@ const COPY = new Map<string, ToolCopy>([
   ["map_look", { running: "Looking at a map…", done: "Looked at a map" }],
   ["entity_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
   ["entity_batch_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
+  [
+    "authoring_capabilities",
+    { running: "Checking what can be authored…", done: "Checked authoring capabilities" },
+  ],
+  ["script_verbs", { running: "Checking script actions…", done: "Checked script actions" }],
+  [
+    "authoring_reconcile",
+    { running: "Reconciling authoring bundle…", done: "Reconciled authoring bundle" },
+  ],
   ["rom_read_region", { running: "Looking inside the game…", done: "Looked inside the game" }],
   ["rom_diff", { running: "Comparing versions…", done: "Compared versions" }],
   ["proposal_list", { running: "Checking suggestions…", done: "Checked suggestions" }],

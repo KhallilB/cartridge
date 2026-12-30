@@ -4,10 +4,11 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
+use super::asset::AssetSpec;
 use super::map_look::MapLook;
 use super::platform::RomHeader;
 use super::schema::{CapabilityDescriptor, CapabilityKind, EntitySchema, FieldValue};
-use super::script::ScriptVerbDescriptor;
+use super::script::{ScriptProgram, ScriptVerbDescriptor};
 use super::view::{NameEntry, OutcomeNote, Picture, RecordView};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -181,6 +182,15 @@ pub struct FieldLocation {
 pub struct BytePatch {
     pub offset: usize,
     pub bytes: Vec<u8>,
+}
+
+/// Result of staging one authoring resource: byte patches, resolved `$ref` ID, and diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedAuthoring {
+    pub resolved_id: String,
+    pub patches: Vec<BytePatch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<AuthoringDiagnostic>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -509,6 +519,69 @@ pub trait GameAdapter: Send + Sync {
             diagnostic: Box::new(AuthoringDiagnostic::unsupported_capability(
                 capability,
                 mutation.schema_id(),
+            )),
+        })
+    }
+
+    /// Stage one authoring mutation and return its resolved ID for `$ref` threading.
+    fn stage_authoring_mutation(
+        &self,
+        rom: &[u8],
+        mutation: &AuthoringMutation,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<StagedAuthoring, AdapterError> {
+        let patches = self.stage_mutation(rom, mutation, base)?;
+        let resolved_id = match mutation {
+            AuthoringMutation::Create { id, schema_id, .. } => id
+                .as_ref()
+                .map(|id| id.0.clone())
+                .unwrap_or_else(|| format!("{schema_id}:created")),
+            AuthoringMutation::Update { id, .. } | AuthoringMutation::Delete { id, .. } => {
+                id.0.clone()
+            }
+            AuthoringMutation::Upsert { schema_id, .. } => format!("{schema_id}:upserted"),
+        };
+        Ok(StagedAuthoring {
+            resolved_id,
+            patches,
+            diagnostics: Vec::new(),
+        })
+    }
+
+    /// Stage an authoring asset; fails closed unless overridden.
+    fn stage_asset(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: Option<&EntityId>,
+        spec: &AssetSpec,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<StagedAuthoring, AdapterError> {
+        let _ = (rom, id, spec, base);
+        let capability = CapabilityKind::AssetImport;
+        Err(AdapterError::UnsupportedCapability {
+            capability,
+            diagnostic: Box::new(AuthoringDiagnostic::unsupported_capability(
+                capability, schema_id,
+            )),
+        })
+    }
+
+    /// Stage an authoring script; fails closed unless overridden.
+    fn stage_script(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: Option<&EntityId>,
+        program: &ScriptProgram,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<StagedAuthoring, AdapterError> {
+        let _ = (rom, id, program, base);
+        let capability = CapabilityKind::ScriptEdit;
+        Err(AdapterError::UnsupportedCapability {
+            capability,
+            diagnostic: Box::new(AuthoringDiagnostic::unsupported_capability(
+                capability, schema_id,
             )),
         })
     }

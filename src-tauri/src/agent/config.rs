@@ -118,10 +118,7 @@ impl AgentError {
         }
     }
     pub fn to_payload(&self) -> ErrorPayload {
-        ErrorPayload {
-            code: self.code().into(),
-            message: self.to_string(),
-        }
+        ErrorPayload::new(self.code(), self.to_string())
     }
 }
 

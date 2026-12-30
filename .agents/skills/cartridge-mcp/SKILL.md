@@ -20,6 +20,9 @@ Use this workflow when piloting **Cartridge** from `agy`, `Claude Code`, or `Cod
 | What a person can do | Tool |
 |---|---|
 | See which kinds of record there are | `entity_schemas` |
+| See which kinds of record can be created, updated, or deleted, plus reference targets and asset limits | `authoring_capabilities` |
+| List the script actions this game supports | `script_verbs` |
+| Validate or stage a multi-resource authoring bundle (`dry_run` then `propose`) | `authoring_reconcile` |
 | Find a record | `entity_search` |
 | Open a record | `entity_get` |
 | See the names behind a value's numbers | `entity_names` |
@@ -40,6 +43,8 @@ Use this workflow when piloting **Cartridge** from `agy`, `Claude Code`, or `Cod
 A `schema_id` is a kind of record, such as `trainers`. `entity_schemas` lists them. `agent_focus` and `ui_navigate` call the same thing `entity_type`.
 
 `workspace_build` only runs a build profile the person has already approved locally in Cartridge (never arbitrary shell commands). If the build fails, read the returned `diagnostics` (`file`, `line`, `column`, `message`) to fix the source before running it again; on success, Cartridge verifies the `.gba` SHA-256, commits a revision, and reloads the running emulator.
+
+For multi-resource authoring (sprites, scripts, and linked records), call `authoring_capabilities` and `script_verbs` first, then run `authoring_reconcile` with `mode: "dry_run"` to validate `$ref` links and inspect any structured `diagnostics` (`resource_ref`, `field_path`, `constraints`, `suggested_fix`) with zero writes. Once clean, call `authoring_reconcile` with `mode: "propose"`, `request_id`, and `expected_revision` to stage one atomic suggestion for the person to approve in Cartridge.
 
 `agent_focus` shows a map, or someone on one, on the map, and anything else in Records. For a square, name the map and give `x` and `y` together. If the map has no such square, only the map is shown. It never changes who the person picked, so while someone is picked it opens no other map. The open map then only points to it.
 

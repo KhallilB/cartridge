@@ -18,7 +18,7 @@ use crate::runtime::byte_suggestions::{register_byte_suggestions, Games};
 use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::events::{EventBus, StudioEvent, StudioEventKind};
 use crate::runtime::writer::{ProjectWriter, ProposalDraft, ProposalPayload};
-use crate::sdk::PlatformAdapter;
+use crate::sdk::{AuthoringDiagnostic, PlatformAdapter};
 
 pub type CommandFuture = Pin<Box<dyn Future<Output = Result<Value, RuntimeError>> + Send>>;
 pub type CommandHandler = Arc<dyn Fn(Value, CommandContext) -> CommandFuture + Send + Sync>;
@@ -88,6 +88,18 @@ impl Drop for CancelOnDrop {
 pub struct ErrorPayload {
     pub code: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<AuthoringDiagnostic>,
+}
+
+impl ErrorPayload {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            diagnostics: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +119,10 @@ pub enum RuntimeError {
         command: String,
     },
     InvalidParams(String),
+    AuthoringValidation {
+        message: String,
+        diagnostics: Vec<AuthoringDiagnostic>,
+    },
     /// A value that can't be saved or a record that can't be read, in words for the person.
     EditRefused(String),
     Persistence(Pe),
@@ -125,6 +141,7 @@ impl RuntimeError {
             | Self::RecordsLost(_) => "CAPABILITY_DENIED",
             Self::LocalApprovalRequired { .. } => "LOCAL_APPROVAL_REQUIRED",
             Self::InvalidParams(_)
+            | Self::AuthoringValidation { .. }
             | Self::EditRefused(_)
             | Self::Persistence(Pe::InvalidInput(_)) => "INVALID_PARAMS",
             Self::Persistence(Pe::RevisionConflict { .. }) => "REVISION_CONFLICT",
@@ -143,9 +160,14 @@ impl RuntimeError {
     }
 
     pub fn to_payload(&self) -> ErrorPayload {
+        let diagnostics = match self {
+            Self::AuthoringValidation { diagnostics, .. } => diagnostics.clone(),
+            _ => Vec::new(),
+        };
         ErrorPayload {
             code: self.code().into(),
             message: self.to_string(),
+            diagnostics,
         }
     }
 
@@ -179,6 +201,7 @@ impl fmt::Display for RuntimeError {
                 f.write_str("Only the person can do this, in Cartridge")
             }
             Self::InvalidParams(m)
+            | Self::AuthoringValidation { message: m, .. }
             | Self::EditRefused(m)
             | Self::GameLacks(m)
             | Self::ReadOnlyRecords(m)

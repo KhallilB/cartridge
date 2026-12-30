@@ -1,3 +1,4 @@
+pub mod authoring;
 pub mod bridge;
 mod byte_suggestions;
 mod edit_reasons;
@@ -56,6 +57,7 @@ pub fn register_all_commands_with_workspaces(
     registry::register_core_commands_with_adapters(reg, Arc::clone(&platform), catalog.clone())?;
     project::register_project_commands_with_adapters(reg, Arc::clone(&platform), catalog.clone())?;
     entities::register_entity_commands(reg, Arc::clone(&platform), catalog.clone())?;
+    authoring::register_authoring_commands(reg, Arc::clone(&platform), catalog.clone())?;
     patch::register_patch_commands(reg, Arc::clone(&platform), catalog, patch_root)?;
     emulator::register_emulator_commands(reg, Arc::clone(&emulator))?;
     source_workspace::register_source_workspace_commands(reg, platform, emulator, workspaces)?;

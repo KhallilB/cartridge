@@ -62,12 +62,28 @@ build_part() { # iphone, simulator or mac
   xcrun libtool -static -o "$out/libCartridgeCore.a" "$out/cartridge_core.o" "$out/mgba/libmgba.a"
 }
 
+complete_product() {
+  local part slice file
+  [ -f "$product/Info.plist" ] && [ -s "$product/Info.plist" ] || return 1
+  for part in "$@"; do
+    case $part in
+    iphone) slice=ios-arm64 ;;
+    simulator) slice=ios-arm64-simulator ;;
+    mac) slice=macos-arm64_x86_64 ;;
+    *) return 1 ;;
+    esac
+    for file in "$product/$slice"/{libCartridgeCore.a,Headers/cartridge_core.h,Headers/module.modulemap}; do
+      [ -f "$file" ] && [ -s "$file" ] || return 1
+    done
+  done
+}
+
 build() {
   local settings=$root/third_party/mgba-build.txt inputs part parts=(iphone simulator mac) started=() libraries=()
   read_settings "$settings"
   check_mgba "$mgba" "$commit"
   inputs=$(cat "$settings" "$ios"/CoreShim/* "$0" | shasum -a 256)
-  if [ -d "$product" ] && [ "$(cat "$built_from" 2>/dev/null)" = "$inputs" ]; then
+  if [ "$(cat "$built_from" 2>/dev/null)" = "$inputs" ] && complete_product "${parts[@]}"; then
     echo "build-core: nothing changed"
     return
   fi
@@ -92,6 +108,7 @@ build() {
 
   rm -rf "$built_from" "$product"
   xcodebuild -create-xcframework "${libraries[@]}" -output "$product"
+  complete_product "${parts[@]}" || stop "incomplete XCFramework at $product"
   echo "$inputs" >"$built_from"
 }
 

@@ -42,6 +42,46 @@ build_part() {
 expect_stop "the simulator part failed" build
 [ ! -e "$product" ] || stop "self-test: a half-written part was used"
 
+# Keep the real stamp and pin checks while replacing only the native tools.
+(
+  cp -R "$ios/CoreShim" "$here/"
+  ios=$here product=$here/cached built_from=$here/cache-stamp
+  build_part() { [ "$1" != simulator ] || [ "$fail" = no ]; }
+  xcodebuild() {
+    local slice
+    mkdir -p "$product"
+    echo metadata >"$product/Info.plist"
+    for slice in ios-arm64 ios-arm64-simulator macos-arm64_x86_64; do
+      mkdir -p "$product/$slice"
+      cp -R "$work/headers" "$product/$slice/Headers"
+      echo library >"$product/$slice/libCartridgeCore.a"
+    done
+  }
+  fail=no
+  (build)
+  fail=yes
+  (build)
+  printf 'commit %s\nONE=1\n' "$other" >"$here/third_party/mgba-build.txt"
+  expect_stop "is at $made" build
+  printf 'commit %s\nONE=1\n' "$made" >"$here/third_party/mgba-build.txt"
+  echo changed >"$ios/CoreShim/changed.c"
+  expect_stop "the simulator part failed" build
+  [ -s "$product/Info.plist" ] || stop "self-test: lost the prior build"
+  rm "$ios/CoreShim/changed.c"
+
+  for item in Info.plist ios-arm64/Headers/cartridge_core.h ios-arm64-simulator/Headers/module.modulemap \
+    macos-arm64_x86_64/libCartridgeCore.a ios-arm64-simulator all; do
+    case $item in
+    all) rm -rf "$product"/* ;;
+    *.a) : >"$product/$item" ;;
+    *) rm -rf "$product/$item" ;;
+    esac
+    expect_stop "the simulator part failed" build
+    (fail=no; build)
+    (build)
+  done
+)
+
 build_part() {
   sleep 1000 &
   echo $! >"$here/$1.pid"

@@ -568,6 +568,7 @@ describe("AgentOnboarding model list", () => {
     ["a typed address, with a typed key", undefined, "https://typed.example/v1", "made-up-key"],
     ["a typed address, with no key", undefined, "https://typed.example/v1", ""],
     ["the saved address, with a new key", proxy, "", "made-up-key"],
+    ["another address than the saved one, with no key", proxy, "https://typed.example/v1", ""],
   ])("waits for List models before asking %s", async (_, status, address, key) => {
     const listModels = vi.fn(async () => found(named("made-up-one")));
     render(

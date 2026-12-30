@@ -257,9 +257,24 @@ fn collect_value_refs(
                     ));
                     return;
                 }
-                match target.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(target_ref) => out_refs.push((target_ref.to_string(), path.to_string())),
-                    None => diagnostics.push(diag_error(
+                match target.as_str() {
+                    Some(raw) if !raw.trim().is_empty() && raw == raw.trim() => {
+                        out_refs.push((raw.to_string(), path.to_string()))
+                    }
+                    Some(raw) if !raw.trim().is_empty() => diagnostics.push(diag_error(
+                        "INVALID_REF_SYNTAX",
+                        Some(owner_ref.to_string()),
+                        Some(path.to_string()),
+                        format!(
+                            "\"$ref\" value '{raw}' must not have leading or trailing whitespace."
+                        ),
+                        BTreeMap::new(),
+                        format!(
+                            "Use \"{}\" without leading or trailing whitespace.",
+                            raw.trim()
+                        ),
+                    )),
+                    _ => diagnostics.push(diag_error(
                         "INVALID_REF_SYNTAX",
                         Some(owner_ref.to_string()),
                         Some(path.to_string()),
@@ -366,7 +381,8 @@ pub fn plan_bundle(bundle: &AuthoringBundle) -> Result<Vec<usize>, RuntimeError>
 
     let mut ref_to_idx: BTreeMap<&str, usize> = BTreeMap::new();
     for (idx, res) in bundle.resources.iter().enumerate() {
-        let r = res.resource_ref().trim();
+        let raw_ref = res.resource_ref();
+        let r = raw_ref.trim();
         if r.is_empty() {
             diagnostics.push(diag_error(
                 "EMPTY_RESOURCE_REF",
@@ -376,20 +392,36 @@ pub fn plan_bundle(bundle: &AuthoringBundle) -> Result<Vec<usize>, RuntimeError>
                 BTreeMap::new(),
                 "Assign a unique non-empty ref string to each resource.",
             ));
-        } else if let Some(&first_idx) = ref_to_idx.get(r) {
-            diagnostics.push(diag_error(
-                "DUPLICATE_RESOURCE_REF",
-                Some(r.to_string()),
-                Some(format!("/resources/{idx}/ref")),
-                format!("Duplicate resource ref '{r}' (already declared at index {first_idx})."),
-                BTreeMap::from([
-                    ("first_index".into(), first_idx.to_string()),
-                    ("duplicate_index".into(), idx.to_string()),
-                ]),
-                format!("Rename resource {idx} to a unique ref."),
-            ));
         } else {
-            ref_to_idx.insert(r, idx);
+            if raw_ref != r {
+                diagnostics.push(diag_error(
+                    "INVALID_RESOURCE_REF",
+                    Some(raw_ref.to_string()),
+                    Some(format!("/resources/{idx}/ref")),
+                    format!(
+                        "Resource ref '{raw_ref}' must not have leading or trailing whitespace."
+                    ),
+                    BTreeMap::new(),
+                    format!("Rename ref to '{r}' without leading or trailing whitespace."),
+                ));
+            }
+            if let Some(&first_idx) = ref_to_idx.get(r) {
+                diagnostics.push(diag_error(
+                    "DUPLICATE_RESOURCE_REF",
+                    Some(r.to_string()),
+                    Some(format!("/resources/{idx}/ref")),
+                    format!(
+                        "Duplicate resource ref '{r}' (already declared at index {first_idx})."
+                    ),
+                    BTreeMap::from([
+                        ("first_index".into(), first_idx.to_string()),
+                        ("duplicate_index".into(), idx.to_string()),
+                    ]),
+                    format!("Rename resource {idx} to a unique ref."),
+                ));
+            } else {
+                ref_to_idx.insert(r, idx);
+            }
         }
 
         if res.schema_id().trim().is_empty() {
@@ -560,7 +592,7 @@ fn resolve_refs_in_value(
         Value::Object(map) => {
             if map.len() == 1 {
                 if let Some(target_ref) = map.get("$ref").and_then(Value::as_str) {
-                    if let Some(target_id) = resolved.get(target_ref.trim()) {
+                    if let Some(target_id) = resolved.get(target_ref) {
                         return if wrap_entity_ref {
                             json!({"kind": "entity_ref", "value": target_id})
                         } else {
@@ -677,29 +709,28 @@ fn resolve_upsert_mutation(
 ) -> Result<(&'static str, AuthoringMutation), AdapterError> {
     let summaries = adapter.list_entities(rom, schema_id)?;
     for summary in summaries {
-        if let Ok(record) = adapter.read_entity(rom, schema_id, &summary.id) {
-            let matched = match_key.iter().all(|(k, expected)| {
-                if let Some(actual) = record.fields.get(k) {
-                    actual == expected
-                } else if k == "id" {
-                    matches!(
-                        expected,
-                        FieldValue::Text(s) | FieldValue::EntityRef(s) if s == record.id.as_str()
-                    )
-                } else {
-                    false
-                }
-            });
-            if matched {
-                return Ok((
-                    "update",
-                    AuthoringMutation::Update {
-                        schema_id: schema_id.to_string(),
-                        id: record.id,
-                        changes: fields,
-                    },
-                ));
+        let record = adapter.read_entity(rom, schema_id, &summary.id)?;
+        let matched = match_key.iter().all(|(k, expected)| {
+            if let Some(actual) = record.fields.get(k) {
+                actual == expected
+            } else if k == "id" {
+                matches!(
+                    expected,
+                    FieldValue::Text(s) | FieldValue::EntityRef(s) if s == record.id.as_str()
+                )
+            } else {
+                false
             }
+        });
+        if matched {
+            return Ok((
+                "update",
+                AuthoringMutation::Update {
+                    schema_id: schema_id.to_string(),
+                    id: record.id,
+                    changes: fields,
+                },
+            ));
         }
     }
     let mut create_fields = match_key;

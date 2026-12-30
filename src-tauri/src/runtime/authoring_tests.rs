@@ -58,6 +58,7 @@ struct MockAuthoringAdapter {
     schemas: Vec<EntitySchema>,
     verbs: Vec<ScriptVerbDescriptor>,
     force_overlap: bool,
+    fail_read_entity: bool,
 }
 
 impl MockAuthoringAdapter {
@@ -158,12 +159,19 @@ impl MockAuthoringAdapter {
                 },
             ],
             force_overlap: false,
+            fail_read_entity: false,
         }
     }
 
     fn overlapping() -> Self {
         let mut s = Self::new();
         s.force_overlap = true;
+        s
+    }
+
+    fn failing_read() -> Self {
+        let mut s = Self::new();
+        s.fail_read_entity = true;
         s
     }
 
@@ -257,6 +265,12 @@ impl GameAdapter for MockAuthoringAdapter {
         if schema_id != "npcs" {
             return Ok(Vec::new());
         }
+        if self.fail_read_entity {
+            return Ok(vec![EntitySummary {
+                id: "0".into(),
+                label: "NPC 0".into(),
+            }]);
+        }
         let mut out = Vec::new();
         for slot in 0..4 {
             if let Some(rec) = Self::read_npc_slot(rom, slot) {
@@ -277,6 +291,9 @@ impl GameAdapter for MockAuthoringAdapter {
     ) -> Result<EntityRecord, AdapterError> {
         if schema_id != "npcs" {
             return Err(AdapterError::UnknownSchema(schema_id.into()));
+        }
+        if self.fail_read_entity {
+            return Err(AdapterError::CodecError("corrupt npc record".into()));
         }
         let slot: usize = id
             .as_str()
@@ -1025,5 +1042,88 @@ async fn authoring_capabilities_script_verbs_and_mcp_gate_work_end_to_end() {
     assert_eq!(
         err.data.as_ref().and_then(|d| d["code"].as_str()),
         Some("LOCAL_APPROVAL_REQUIRED")
+    );
+}
+
+#[tokio::test]
+async fn upsert_propagates_read_entity_failure_as_diagnostic_instead_of_creating_duplicate() {
+    let (_dir, reg, ctx) = setup(Arc::new(MockAuthoringAdapter::failing_read())).await;
+
+    let err = reg
+        .dispatch(
+            "authoring_reconcile",
+            json!({
+                "project_id": "p1",
+                "request_id": "req-upsert-read-err",
+                "expected_revision": 0,
+                "mode": "propose",
+                "resources": [
+                    {
+                        "ref": "npc.scout",
+                        "kind": "entity",
+                        "op": "upsert",
+                        "schema_id": "npcs",
+                        "match_key": { "tag": { "kind": "u8", "value": 42 } },
+                        "fields": { "x": { "kind": "u8", "value": 12 } }
+                    }
+                ]
+            }),
+            &ctx,
+        )
+        .await
+        .expect_err(
+            "read_entity error during upsert must fail instead of falling through to Create",
+        );
+    assert_eq!(err.code(), "INVALID_PARAMS");
+    let diags = err.to_payload().diagnostics;
+    assert!(
+        diags.iter().any(|d| d.code == "ADAPTER_ERROR"
+            && d.resource_ref.as_deref() == Some("npc.scout")
+            && d.message.contains("corrupt npc record")),
+        "expected structured diagnostic for read_entity error, got {diags:?}"
+    );
+    assert!(
+        ctx.writer
+            .list_proposals("p1")
+            .await
+            .expect("list")
+            .is_empty(),
+        "must not stage a duplicate Create proposal when upsert scan fails"
+    );
+}
+
+#[test]
+fn whitespace_padded_resource_ref_is_rejected_with_structured_diagnostic() {
+    let padded: AuthoringBundle = serde_json::from_value(json!({
+        "expected_revision": 0,
+        "mode": "dry_run",
+        "resources": [
+            {
+                "ref": " sprite.scout ",
+                "kind": "asset",
+                "schema_id": "sprites",
+                "spec": {
+                    "input": { "format": "png_base64", "data": "AAAA" },
+                    "palette_mode": { "mode": "quantize" }
+                }
+            },
+            {
+                "ref": "npc.scout",
+                "kind": "entity",
+                "op": "create",
+                "schema_id": "npcs",
+                "fields": { "sprite": { "$ref": "sprite.scout" } }
+            }
+        ]
+    }))
+    .expect("parse bundle");
+
+    let err = plan_bundle(&padded).expect_err("whitespace-padded ref must be rejected");
+    assert_eq!(err.code(), "INVALID_PARAMS");
+    let diags = err.to_payload().diagnostics;
+    assert!(
+        diags.iter().any(|d| d.code == "INVALID_RESOURCE_REF"
+            && d.field_path.as_deref() == Some("/resources/0/ref")),
+        "expected INVALID_RESOURCE_REF diagnostic, got {diags:?}"
     );
 }

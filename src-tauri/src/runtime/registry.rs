@@ -17,7 +17,9 @@ use crate::persistence::store::{
 use crate::runtime::byte_suggestions::{register_byte_suggestions, Games};
 use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::events::{EventBus, StudioEvent, StudioEventKind};
-use crate::runtime::writer::{ProjectWriter, ProposalDraft, ProposalPayload};
+use crate::runtime::writer::{
+    proposal_id as made_from, ProjectWriter, ProposalDraft, ProposalPayload,
+};
 use crate::sdk::{AuthoringDiagnostic, PlatformAdapter};
 
 pub type CommandFuture = Pin<Box<dyn Future<Output = Result<Value, RuntimeError>> + Send>>;
@@ -254,6 +256,37 @@ impl From<Pe> for RuntimeError {
     }
 }
 
+/// Whether a suggestion with this id was made by the person, as no agent can use such an id.
+/// `stagedByPlayer` in `src/approvals/model.ts` reads a narrower form of the same rule.
+pub(super) fn is_persons_request(request_id: &str) -> bool {
+    let id = request_id.trim();
+    let rest = id
+        .strip_prefix("edit-")
+        .or_else(|| id.strip_prefix("undo-"));
+    rest.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The request id in a suggestion's own id, where that was made from one.
+pub(super) fn request_in<'a>(proposal_id: &'a str, project_id: &str) -> Option<&'a str> {
+    proposal_id.strip_prefix(&*made_from(project_id, ""))
+}
+
+fn refuse_kept_ids(params: &Value) -> Result<(), RuntimeError> {
+    let text = |name| params.get(name).and_then(Value::as_str);
+    let request = text("request_id");
+    let own = text("id")
+        .zip(text("project_id"))
+        .and_then(|(id, project_id)| request_in(id.trim(), project_id.trim()));
+    for (name, id) in [("request_id", request), ("id", own)] {
+        if id.is_some_and(is_persons_request) {
+            return Err(RuntimeError::InvalidParams(format!(
+                "A {name} with edit- or undo- and then a number is kept for the person's own changes. Choose another."
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Deterministic, open-closed registry driving both Tauri IPC and MCP tools.
 #[derive(Default)]
 pub struct CommandRegistry {
@@ -310,6 +343,9 @@ impl CommandRegistry {
             return Err(RuntimeError::LocalApprovalRequired {
                 command: name.into(),
             });
+        }
+        if ctx.caller != CallerKind::Ui {
+            refuse_kept_ids(&params)?;
         }
         for cap in &meta.required_capabilities {
             if !ctx.active_capabilities.contains(cap) {

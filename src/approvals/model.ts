@@ -285,7 +285,7 @@ export function firstPatchOffset(patchJson: string): number | null {
   }
 }
 
-/** The player's own edits and undos are staged too, a moment before they are saved. */
+/** The player's own edits and undos are staged too. `dispatch` in `registry.rs` keeps agents off these ids. */
 export const stagedByPlayer = (p: ProposalSummary) =>
   /^(edit|undo)-\d+-\d+(?::kept:.+)?$/.test(p.request_id);
 

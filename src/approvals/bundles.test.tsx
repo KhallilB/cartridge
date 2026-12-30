@@ -53,7 +53,7 @@ describe("suggestions from authoring_reconcile", () => {
     expect(evaluateProposal(damaged, 3)).toMatchObject({ eligible: false, reason: "invalid" });
   });
 
-  it("shows the person's own in words, without bytes, and approves it", async () => {
+  it("shows the person's own in words, with its bytes closed, and approves it", async () => {
     const { client, invokeCommand } = fakeClient();
     const onCommitted = vi.fn();
     render(
@@ -69,7 +69,10 @@ describe("suggestions from authoring_reconcile", () => {
     );
     const card = screen.getByRole("article", { name: `Your suggestion: ${LAMP}` });
     expect(document.activeElement).toBe(card);
-    expect(card.textContent).not.toMatch(/byte|0x|4660|1234|bundle/i);
+    expect(card.textContent).not.toMatch(/0x|4660|1234|bundle/i);
+    // An id alone doesn't prove whose it is, so what it writes can always be looked at.
+    const bytes = screen.getByRole("button", { name: "Show bytes" });
+    expect(bytes.getAttribute("aria-expanded")).toBe("false");
     expect(invokeCommand).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(onCommitted).toHaveBeenCalledWith(4));
@@ -87,7 +90,7 @@ describe("suggestions from authoring_reconcile", () => {
     expect(screen.getByRole("button", { name: "Show bytes" })).toBeTruthy();
   });
 
-  it("offers no bytes from the chat, and says plainly when one wasn't saved", () => {
+  it("links to no bytes from the chat, and says plainly when one wasn't saved", () => {
     const { client } = fakeClient();
     const chat = (proposal: ProposalSummary) => (
       <ChatProposalCard
@@ -101,7 +104,7 @@ describe("suggestions from authoring_reconcile", () => {
       />
     );
     const { rerender } = render(chat(bundle()));
-    expect(screen.queryByRole("button", { name: /bytes/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: "View bytes" })).toBeNull();
     rerender(chat(bundle({ status: "rejected", reject_reason: "Rejected by user" })));
     expect(screen.getByText(`Not saved: ${LAMP}`)).toBeTruthy();
   });

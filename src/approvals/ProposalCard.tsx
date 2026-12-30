@@ -533,11 +533,13 @@ export function ProposalCard(p: ProposalCardProps) {
       {payload && payload.kind !== "record_edits" && payload.kind !== "byte_patches" && !bundle && (
         <p className="crt-proposal-summary">{summarize(payload, p.checkpoints)}</p>
       )}
-      {bundle && !isOwn && (
+      {bundle && (
         <>
-          <p className="crt-proposal-summary">
-            These are the agent's words. Cartridge can't check them.
-          </p>
+          {!isOwn && (
+            <p className="crt-proposal-summary">
+              These are the agent's words. Cartridge can't check them.
+            </p>
+          )}
           <ShowBytes>
             <ByteChange {...made} patches={bundle.patches} onOpenBytes={p.onOpenBytes} />
           </ShowBytes>

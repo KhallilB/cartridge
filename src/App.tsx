@@ -17,6 +17,7 @@ import { useHeldSuggestions } from "./approvals/useHeldSuggestions";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
+import { chooseFirstReady, shareChecks } from "./chat/agents";
 import { createDraftStore, mapPoints } from "./chat/draft";
 import { buildChatTimeline } from "./chat/model";
 import { EmulatorPane } from "./emulator/EmulatorPane";
@@ -108,6 +109,7 @@ export function App({
     [injectedClient],
   );
   const canOpen = client.mode === "tauri";
+  const cliAgents = useMemo(() => client.cliAgents && shareChecks(client.cliAgents), [client]);
   const [targetProjectId, setTargetProjectId] = useState<string | null>(
     () => initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null),
   );
@@ -152,6 +154,9 @@ export function App({
   const [atLibrary, setAtLibrary] = useState(false);
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
+  const [isLooking, setIsLooking] = useState(false);
+  // Setting something up meanwhile ends the wait.
+  const isChecking = isLooking && agentStatus?.configured === false;
   const [picked, setPicked] = useState<{ projectId: string; scheme: SchemeId } | null>(null);
   const reloadRef = useRef<(() => Promise<void>) | null>(null);
   const stepBackRef = useRef<(() => boolean) | null>(null);
@@ -290,15 +295,23 @@ export function App({
   useEffect(() => {
     if (!agent || !isReady) return;
     let active = true;
+    const show = (status: AgentStatus | null) => active && status && setAgentStatus(status);
     // Unreadable settings leave the status unknown; opening Agent settings is where they get fixed.
-    agent.status().then(
-      (status) => active && setAgentStatus(status),
-      () => {},
-    );
+    agent
+      .status()
+      .then(async (status) => {
+        show(status);
+        const isFirstUse = !status.configured && cliAgents !== undefined;
+        if (active) setIsLooking(isFirstUse);
+        if (isFirstUse) show(await chooseFirstReady(cliAgents, () => active));
+      })
+      .catch(() => {})
+      .finally(() => active && setIsLooking(false));
     return () => {
       active = false;
+      setIsLooking(false);
     };
-  }, [agent, isReady]);
+  }, [agent, cliAgents, isReady]);
 
   // Reopening the same project leaves the connect effect idle, so resync it explicitly.
   const showProject = (id: string) => {
@@ -637,7 +650,9 @@ export function App({
         schemeId={scheme}
         pendingCount={pendingCount}
         atLibrary={atLibrary}
-        agent={hasAgents ? { status: agentStatus, onOpen: openAgents } : undefined}
+        agent={
+          hasAgents ? { status: isChecking ? null : agentStatus, onOpen: openAgents } : undefined
+        }
         onOpenPalette={() => setOverlay("palette")}
         onOpenProject={canOpen ? () => setOverlay("open") : undefined}
         onLibrary={canOpen && ready ? () => setAtLibrary((shown) => !shown) : undefined}
@@ -677,6 +692,7 @@ export function App({
                   isAnswering={isAnswering(state.turn)}
                   proposals={ready.proposals}
                   agentStatus={agentStatus}
+                  isChecking={isChecking}
                   message={message}
                   map={hasMaps && isAtMap ? heldMap.store : undefined}
                   point={hasMaps ? point : undefined}
@@ -785,7 +801,7 @@ export function App({
           open={overlay === "agents"}
           onClose={closeOverlay}
           agent={agent}
-          agents={client.cliAgents}
+          agents={cliAgents}
           mcp={client.mcp}
           status={agentStatus}
           onStatus={setAgentStatus}

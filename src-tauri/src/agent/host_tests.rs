@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 
 use crate::agent::cli::CliKind;
 use crate::agent::config::{
-    AgentConfigStore, AgentConfigureInput, AgentError, ProviderKind, SecretStore,
+    AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, ProviderKind, SecretStore,
     AGENT_CONFIG_FILENAME,
 };
 use crate::agent::config_tests::MemorySecretStore;
@@ -595,6 +595,67 @@ async fn agy_is_never_the_chats_agent() {
     let looked = host.check_cli(CliKind::Agy, no_helper).await;
     assert_eq!(looked.err(), refused);
     assert!(!dir.join(AGENT_CONFIG_FILENAME).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn first_use_saves_its_pick_only_over_nothing() {
+    let (dir, host, ..) = setup_host("first-use").await;
+    let agy = Some(AgentError::NotLimited(CliKind::Agy));
+    assert_eq!(host.choose_first_cli(CliKind::Agy).err(), agy);
+
+    let first = host.choose_first_cli(CliKind::Codex).expect("first");
+    assert_eq!((first.cli, first.model), (Some(CliKind::Codex), None));
+
+    host.choose_cli(CliKind::ClaudeCode, Some("made-up-model".into()))
+        .expect("chosen");
+    let kept = host.choose_first_cli(CliKind::Codex).expect("kept");
+    assert_eq!(kept.cli, Some(CliKind::ClaudeCode));
+    assert_eq!(kept.model.as_deref(), Some("made-up-model"));
+
+    host.configure(local_model()).expect("configured");
+    let kept = host.choose_first_cli(CliKind::Codex).expect("kept");
+    assert_eq!((kept.cli, kept.model.as_deref()), (None, Some("made-up")));
+
+    // Settings that can't be read may hold the person's choice, so they are left alone.
+    std::fs::write(dir.join(AGENT_CONFIG_FILENAME), "{").expect("write");
+    let unread = host.choose_first_cli(CliKind::Codex).err();
+    assert_eq!(unread, Some(AgentError::DamagedSettings));
+    let left = std::fs::read_to_string(dir.join(AGENT_CONFIG_FILENAME)).expect("read");
+    assert_eq!(left, "{");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn local_model() -> AgentConfigureInput {
+    AgentConfigureInput {
+        provider: ProviderKind::OpenAiCompatible,
+        model: "made-up".into(),
+        base_url: Some("http://127.0.0.1:1/v1".into()),
+        api_key: None,
+    }
+}
+
+#[tokio::test]
+async fn first_use_never_overwrites_a_setup_saved_at_the_same_time() {
+    let (dir, host, ..) = setup_host("first-use-race").await;
+    type ByHand = fn(&AgentHost) -> Result<AgentStatus, AgentError>;
+    let by_hand: [(ByHand, Option<CliKind>); 2] = [
+        (|host| host.configure(local_model()), None),
+        (
+            |host| host.choose_cli(CliKind::ClaudeCode, None),
+            Some(CliKind::ClaudeCode),
+        ),
+    ];
+    for (save, kept) in by_hand {
+        for _ in 0..200 {
+            let _ = std::fs::remove_file(dir.join(AGENT_CONFIG_FILENAME));
+            std::thread::scope(|scope| {
+                scope.spawn(|| save(&host).expect("saved"));
+                scope.spawn(|| host.choose_first_cli(CliKind::Codex).expect("first"));
+            });
+            assert_eq!(host.status().expect("status").cli, kept);
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

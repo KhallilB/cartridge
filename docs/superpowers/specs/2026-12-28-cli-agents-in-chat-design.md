@@ -51,9 +51,9 @@ Findings that shape the design:
 ## What people see
 
 ### First use
-With no saved choice, opening the chat checks the three agents. The first one that is ready is selected, in the order Claude Code, Codex, `agy` **(call)**, with its own default model. The message box is usable at once. Nothing is sent to a model until the person sends a message.
+With no saved choice, opening the chat checks the three agents. The first one that is ready with a sign-in is selected, in the order Claude Code, Codex, `agy` **(call)**, with its own default model. One billed to an API key or another service is never selected by itself: the person picks it in Agent settings. The message box takes typing at once. While the agents are checked the chat says so and Send waits; setup is offered only once every check has ended without a pick. Nothing is sent to a model until the person sends a message.
 
-If none is ready, the empty chat shows the setup below. A saved API or local setup stays selected until the person switches.
+If none can be selected, the empty chat shows the setup below. A saved API or local setup stays selected until the person switches.
 
 ### Agent settings
 ```
@@ -70,6 +70,7 @@ The last line became its own part of this screen (CRT-142): "Use Cartridge from 
 |---|---|---|
 | Ready | Ready | Model list |
 | Ready, billed to an API key | Ready · uses an API key | Model list |
+| Ready, through another service | Ready · uses another service | Model list |
 | Sign-in ends within 7 days **(call)** | Ready · sign-in ends Jan 27 | Show me how |
 | Signed out or expired | Sign in again | The command to copy, and Check again |
 | Not found | Not found on this computer | Choose the program…, and the install address to copy |

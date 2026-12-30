@@ -9,7 +9,7 @@ import {
   type StudioClient,
   createPreviewStudioClient,
 } from "./ipc/client";
-import type { AgentStatus, CliState, StudioEvent } from "./ipc/types";
+import type { AgentStatus, CliKind, CliState, ProjectSnapshot, StudioEvent } from "./ipc/types";
 import { FAKE_PROJECT_ID, createFakeStudio } from "./testing/fakeStudio";
 
 beforeEach(() => {
@@ -37,6 +37,10 @@ const codexSaved: AgentStatus = {
 };
 
 const READY: CliState = { status: "ready", billing: "sign_in", signInEnds: null };
+const SIGNED_OUT: CliState = { status: "signed_out" };
+const API_KEY: CliState = { ...READY, billing: "api_key" };
+const OTHER_SERVICE: CliState = { ...READY, billing: "other" };
+type States = Partial<Record<CliKind, CliState>>;
 
 const mcp: McpAccess = {
   connection: async () => ({
@@ -51,10 +55,12 @@ const mcp: McpAccess = {
 
 interface Setup {
   readonly saved?: AgentStatus;
+  readonly states?: States;
+  readonly project?: boolean;
 }
 
 /** A desktop app with made-up agent programs, each ready unless told. */
-function agentApp({ saved = NOTHING_SAVED }: Setup = {}) {
+function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup = {}) {
   const studio = createFakeStudio();
   let status = saved;
   let send: (event: StudioEvent) => void = () => {};
@@ -67,11 +73,16 @@ function agentApp({ saved = NOTHING_SAVED }: Setup = {}) {
   const cliAgents = {
     check: vi.fn<CliAgentAccess["check"]>(async (kind) => ({
       kind,
-      state: READY,
+      state: states[kind] ?? READY,
       models: [],
     })),
     choose: vi.fn<CliAgentAccess["choose"]>(async (cli, model) => {
       status = { ...NOTHING_SAVED, configured: true, cli, model };
+      return status;
+    }),
+    // As the host does: only over nothing, and always with the agent's default model.
+    chooseFirst: vi.fn<CliAgentAccess["chooseFirst"]>(async (cli) => {
+      if (!status.configured) status = { ...NOTHING_SAVED, configured: true, cli };
       return status;
     }),
     pickProgram: vi.fn<CliAgentAccess["pickProgram"]>(async () => null),
@@ -92,6 +103,7 @@ function agentApp({ saved = NOTHING_SAVED }: Setup = {}) {
   const client: StudioClient = {
     ...studio.client,
     mode: "tauri",
+    invokeCommand: withLibrary(studio.client.invokeCommand),
     agent,
     cliAgents,
     mcp,
@@ -100,8 +112,12 @@ function agentApp({ saved = NOTHING_SAVED }: Setup = {}) {
       return studio.client.subscribeStudioEvents(onEvent, onError, onSubscribed);
     },
   };
-  render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
-  return { agent, cliAgents };
+  render(<App client={client} {...(project && { initialProjectId: FAKE_PROJECT_ID })} />);
+  /** Saves a setup behind the window's back. */
+  const save = (next: AgentStatus) => {
+    status = next;
+  };
+  return { agent, cliAgents, save };
 }
 
 const button = (name: string) => screen.findByRole("button", { name });
@@ -117,6 +133,226 @@ async function openSettings() {
 /** Lets every answer that is already on its way arrive. */
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
+/** Checks that answer when the test says so. */
+function heldChecks(app: ReturnType<typeof agentApp>) {
+  const held = new Map<CliKind, (state: CliState) => void>();
+  app.cliAgents.check.mockImplementation(
+    (kind) =>
+      new Promise((resolve) => held.set(kind, (state) => resolve({ kind, state, models: [] }))),
+  );
+  const answer = async (states: States = { claude_code: READY, codex: READY }) => {
+    await act(async () => {
+      for (const [kind, state] of Object.entries(states)) held.get(kind as CliKind)?.(state);
+    });
+    await settle();
+  };
+  return { held, answer };
+}
+
+/** Gives the app a library in which the open project can be deleted. */
+function withLibrary(invoke: StudioClient["invokeCommand"]): StudioClient["invokeCommand"] {
+  return async (name, params) => {
+    if (name === "project_delete") {
+      return { deleted_project_id: FAKE_PROJECT_ID, base_blob_sha256: "made-up" };
+    }
+    if (name === "rom_library_list") return { items: [], next_offset: null };
+    if (name !== "project_list") return invoke(name, params);
+    const { project, header } = (await invoke("project_get", {})) as ProjectSnapshot;
+    const layer = { layer: 1, profile_id: null, profile_title: null, downgrade_reason: null };
+    return { items: [{ ...project, created_at: 1, header, ...layer }], next_offset: null };
+  };
+}
+
+describe("first use", () => {
+  it.each<[string, States, CliKind, string]>([
+    ["both are ready", {}, "claude_code", "Claude Code"],
+    ["Claude Code is signed out", { claude_code: SIGNED_OUT }, "codex", "Codex"],
+    ["Claude Code bills an API key", { claude_code: API_KEY }, "codex", "Codex"],
+    ["Claude Code uses another service", { claude_code: OTHER_SERVICE }, "codex", "Codex"],
+  ])("picks the first ready agent when nothing is saved: %s", async (_, states, kind, name) => {
+    const { cliAgents } = agentApp({ states });
+    expect(await button(`Agent settings: ${name}`)).toBeTruthy();
+    expect(cliAgents.chooseFirst.mock.calls).toEqual([[kind]]);
+  });
+
+  it.each<[string, States]>([
+    ["no agent is ready", { claude_code: SIGNED_OUT, codex: SIGNED_OUT }],
+    ["neither is signed in to pay", { claude_code: API_KEY, codex: OTHER_SERVICE }],
+  ])("chooses nothing when %s", async (_, states) => {
+    const { cliAgents } = agentApp({ states });
+    await button("Agent settings: not set up");
+    await settle();
+    expect(cliAgents.chooseFirst).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing until you send a message", async () => {
+    const { agent } = agentApp();
+    await button("Agent settings: Claude Code");
+    await settle();
+    expect(agent.sendMessage).not.toHaveBeenCalled();
+    await say("Who is the hardest enemy?");
+    await waitFor(() => expect(agent.sendMessage).toHaveBeenCalledTimes(1));
+  });
+
+  it("asks no agent before a project is open", async () => {
+    const { cliAgents } = agentApp({ project: false });
+    await settle();
+    expect(cliAgents.check).not.toHaveBeenCalled();
+  });
+
+  it("leaves a saved API setup alone and asks no agent", async () => {
+    const saved: AgentStatus = {
+      ...NOTHING_SAVED,
+      configured: true,
+      provider: "gemini",
+      model: "made-up",
+    };
+    const { cliAgents } = agentApp({ saved });
+    await button("Agent settings: made-up");
+    await settle();
+    expect(cliAgents.check).not.toHaveBeenCalled();
+    expect(cliAgents.chooseFirst).not.toHaveBeenCalled();
+  });
+
+  it("keeps what you set up while the agents were being checked", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await waitFor(() => expect(checks.held.size).toBe(2));
+    app.save(codexSaved);
+    await checks.answer();
+    expect(await button("Agent settings: Codex · made-up-model")).toBeTruthy();
+    expect(app.cliAgents.choose).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing when the project is closed while the agents are checked", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await waitFor(() => expect(checks.held.size).toBe(2));
+    fireEvent.click(await button("Project menu"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
+    const library = await screen.findByRole("dialog", { name: "Project library" });
+    fireEvent.click(await within(library).findByRole("button", { name: /^Delete / }));
+    fireEvent.click(await button("Delete project"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await checks.answer();
+    expect(app.cliAgents.chooseFirst).not.toHaveBeenCalled();
+  });
+
+  it("picks Codex when Claude Code's check fails", async () => {
+    const { cliAgents } = agentApp();
+    cliAgents.check.mockImplementation(async (kind) => {
+      if (kind === "claude_code") throw { code: "INTERNAL", message: "made up" };
+      return { kind, state: READY, models: [] };
+    });
+    expect(await button("Agent settings: Codex")).toBeTruthy();
+  });
+
+  it("offers the setup when the pick can't be saved", async () => {
+    const app = agentApp();
+    app.cliAgents.chooseFirst.mockRejectedValue({ code: "AGENT_SETTINGS", message: "made up" });
+    expect(await button("Set up an agent")).toBeTruthy();
+    expect(app.cliAgents.chooseFirst).toHaveBeenCalledTimes(1);
+  });
+
+  const setUp = () => screen.queryByRole("button", { name: /set up/i });
+  const send = () => screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+
+  it("holds Send and offers no setup while the agents are checked", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    expect(await screen.findByText("Checking your agents…")).toBeTruthy();
+    expect(setUp()).toBeNull();
+    fireEvent.change(box(), { target: { value: "Who is the hardest enemy?" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await settle();
+    expect(send().disabled).toBe(true);
+    expect(app.agent.sendMessage).not.toHaveBeenCalled();
+
+    await checks.answer();
+    expect(screen.queryByText("Checking your agents…")).toBeNull();
+    expect(box().value).toBe("Who is the hardest enemy?");
+    expect(send().disabled).toBe(false);
+  });
+
+  it("shows the setup only once every check has ended without a pick", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await screen.findByText("Checking your agents…");
+    await checks.answer({ claude_code: SIGNED_OUT });
+    expect(setUp()).toBeNull();
+    await checks.answer({ codex: SIGNED_OUT });
+    expect(screen.getByRole("button", { name: "Set up an agent" })).toBeTruthy();
+    expect(screen.queryByText("Checking your agents…")).toBeNull();
+  });
+
+  it("waits for Claude Code, and not for an agent after it", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await waitFor(() => expect(checks.held.size).toBe(2));
+    await checks.answer({ codex: READY });
+    expect(app.cliAgents.chooseFirst).not.toHaveBeenCalled();
+    await checks.answer({ claude_code: READY });
+    expect(await button("Agent settings: Claude Code")).toBeTruthy();
+    cleanup();
+
+    const other = agentApp();
+    const later = heldChecks(other);
+    await waitFor(() => expect(later.held.size).toBe(2));
+    await later.answer({ claude_code: READY });
+    expect(await button("Agent settings: Claude Code")).toBeTruthy();
+    expect(screen.queryByText("Checking your agents…")).toBeNull();
+  });
+
+  it("stops saying it is checking once the project is closed", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await waitFor(() => expect(checks.held.size).toBe(2));
+    fireEvent.click(await button("Project menu"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
+    const library = await screen.findByRole("dialog", { name: "Project library" });
+    fireEvent.click(await within(library).findByRole("button", { name: /^Delete / }));
+    fireEvent.click(await button("Delete project"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const rail = await button("Agent settings");
+    expect(rail.getAttribute("aria-description")).not.toBe("Checking the agent");
+  });
+
+  it("says on the rail that it is checking, while it is", async () => {
+    const app = agentApp();
+    const checks = heldChecks(app);
+    await screen.findByText("Checking your agents…");
+    const rail = await button("Agent settings");
+    expect(rail.getAttribute("aria-description")).toBe("Checking the agent");
+    await checks.answer();
+    expect(rail.getAttribute("aria-description")).toBe("Claude Code is set up");
+  });
+
+  it("stops waiting once an agent is set up by hand", async () => {
+    const app = agentApp();
+    heldChecks(app);
+    await screen.findByText("Checking your agents…");
+    fireEvent.change(box(), { target: { value: "Who is the hardest enemy?" } });
+    const dialog = within(await openSettings());
+    fireEvent.click(dialog.getByRole("button", { name: /API key or a local model/ }));
+    const field = await dialog.findByRole("textbox", { name: "Model" });
+    fireEvent.change(field, { target: { value: "made-up-local" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Connect" }));
+    await settle();
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText("Checking your agents…")).toBeNull();
+    expect(send().disabled).toBe(false);
+  });
+
+  it("shares a check that is still out with Agent settings", async () => {
+    const app = agentApp();
+    app.cliAgents.check.mockImplementation(() => new Promise(() => {}));
+    await waitFor(() => expect(app.cliAgents.check).toHaveBeenCalledTimes(2));
+    await openSettings();
+    await settle();
+    expect(app.cliAgents.check).toHaveBeenCalledTimes(2);
+  });
+});
 describe("the agent in use", () => {
   it("shows agent and model beside the message box and on the rail", async () => {
     agentApp({ saved: codexSaved });
@@ -153,6 +389,61 @@ describe("Agent settings", () => {
     expect(agent.configure).toHaveBeenCalledTimes(1);
     fireEvent.click(dialog.getByRole("button", { name: "Close" }));
     expect(await button("Agent settings: made-up-local")).toBeTruthy();
+  });
+
+  it("says Saved, read out, after a change to the API setup in use", async () => {
+    const saved: AgentStatus = {
+      ...NOTHING_SAVED,
+      configured: true,
+      provider: "gemini",
+      model: "made-up",
+    };
+    const { agent } = agentApp({ saved });
+    await button("Agent settings: made-up");
+    const dialog = within(await openSettings());
+    fireEvent.click(dialog.getByRole("button", { name: /API key or a local model/ }));
+    const field = await dialog.findByRole("textbox", { name: "Model" });
+    fireEvent.change(field, { target: { value: "made-up-two" } });
+    // Read out only if the words arrive in an <output> that was already there.
+    const connect = dialog.getByRole("button", { name: "Connect" });
+    const said = connect.closest("form")?.querySelector("output");
+    expect(said?.textContent).toBe("");
+    expect(dialog.queryByText("Saved")).toBeNull();
+
+    fireEvent.click(connect);
+    await waitFor(() => expect(said?.textContent).toBe("Saved"));
+    expect(agent.configure).toHaveBeenCalledTimes(1);
+    fireEvent.change(field, { target: { value: "made-up-three" } });
+    expect(said?.textContent).toBe("");
+  });
+
+  it("doesn't say Saved about what was typed while it saved", async () => {
+    const saved: AgentStatus = {
+      ...NOTHING_SAVED,
+      configured: true,
+      provider: "gemini",
+      model: "made-up",
+    };
+    const { agent } = agentApp({ saved });
+    let finish = (_: AgentStatus) => {};
+    agent.configure.mockImplementation(
+      () =>
+        new Promise((done) => {
+          finish = done;
+        }),
+    );
+    await button("Agent settings: made-up");
+    const dialog = within(await openSettings());
+    fireEvent.click(dialog.getByRole("button", { name: /API key or a local model/ }));
+    const field = await dialog.findByRole("textbox", { name: "Model" });
+    const connect = dialog.getByRole("button", { name: "Connect" });
+    fireEvent.click(connect);
+    await waitFor(() => expect(agent.configure).toHaveBeenCalledTimes(1));
+    fireEvent.change(field, { target: { value: "made-up-two" } });
+    finish(saved);
+    await waitFor(() => expect(connect.getAttribute("aria-disabled")).not.toBe("true"));
+    await settle();
+    expect(connect.closest("form")?.querySelector("output")?.textContent).toBe("");
   });
 
   it("stays open while the API form saves", async () => {

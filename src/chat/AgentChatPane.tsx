@@ -83,6 +83,8 @@ export interface AgentChatPaneProps {
   /** Whether anything in this game can be changed. */
   readonly canEdit?: boolean;
   readonly onSetUpAgent?: () => void;
+  /** First use is still asking the agents. */
+  readonly isChecking?: boolean;
   /** Escape has a panel to close first, so it shouldn't stop the reply yet. */
   readonly escapeCloses?: boolean;
   readonly links?: ChatLinks;
@@ -196,6 +198,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     onCommitted,
     onNotify,
     agentStatus = null,
+    isChecking = false,
   } = props;
   const { onBeforeCommit = (run: () => void) => run() } = props;
   const agent = client.agent;
@@ -296,7 +299,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
 
   const send = async () => {
     const text = draft.text.trim();
-    if (!agent || !text || streaming) return;
+    if (!agent || !text || streaming || isChecking) return;
     const activePoints = message.points().filter(({ isLoose }) => !isLoose);
     const { sent, left } = tearOff(draft);
     const changed = changes.current;
@@ -533,7 +536,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     }
   };
 
-  const setUp = agent && agentStatus?.configured === false ? props.onSetUpAgent : undefined;
+  const offered = isChecking ? undefined : props.onSetUpAgent;
+  const setUp = agent && agentStatus?.configured === false ? offered : undefined;
   // Hidden once anything is typed, so a starter never replaces the user's words.
   const isHidden = streaming || draft.text !== "";
   const isEmpty = rows.length === 0;
@@ -681,7 +685,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           onSend={() => void send()}
           onStop={stop}
           agentStatus={agentStatus}
-          onSetUpAgent={agent && props.onSetUpAgent}
+          isChecking={isChecking}
+          onSetUpAgent={agent && offered}
           onNewChat={
             agent && talked
               ? () =>

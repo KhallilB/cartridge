@@ -40,6 +40,8 @@ export function useSuggest(
   const none: Held = { scope, op: null, busy: false, result: null, cleared: new Set() };
   const [held, setHeld] = useState(none);
   const now = held.scope === scope ? held : none;
+  // Or one that was dropped would still look busy on the way back to it.
+  if (held.scope !== scope) setHeld(none);
   /** The one on its way that is still wanted. */
   const sending = useRef<object | null>(null);
   const [attempts] = useState(createAttempts);

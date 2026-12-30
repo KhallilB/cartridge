@@ -166,6 +166,33 @@ describe("suggestRecord", () => {
   });
 });
 
+describe("an answer about something else", () => {
+  it.each([
+    ["version", { rev: 5 }],
+    ["project", { project_id: "p2" }],
+    ["mode", { mode: "dry_run" }],
+  ])("isn't taken for a suggestion when the %s differs", async (_, over) => {
+    const { result } = run([
+      () => answer("dry_run"),
+      () => answer("propose", { proposal: proposal(), ...over }),
+    ]);
+    expect((await result).kind).toBe("unknown");
+  });
+
+  it.each([
+    ["version", { rev: 5 }],
+    ["project", { project_id: "p2" }],
+    ["mode", { mode: "propose" }],
+  ])("isn't taken for a check when the %s differs", async (_, over) => {
+    const { result, invokeCommand } = run([
+      () => answer("dry_run", over),
+      () => answer("propose", { proposal: proposal() }),
+    ]);
+    expect((await result).kind).toBe("failed");
+    expect(invokeCommand).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("createAttempts", () => {
   const target = { client: {} as StudioClient, projectId: "p1", rev: 4 };
   const glow = (value: number, ref = "x"): EntityResource => ({

@@ -921,3 +921,47 @@ async fn a_row_that_cannot_be_read_is_skipped_and_the_list_says_so() {
         assert_eq!((ids, list.partial), (vec!["a", "c"], true), "{provider}");
     }
 }
+
+#[tokio::test]
+async fn a_server_that_does_not_move_on_is_not_asked_again_and_again() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (deaf, stuck) = (Arc::clone(&asked), Arc::clone(&asked));
+    let app = Router::new()
+        // Ignores `after`: the same full list every time.
+        .route(
+            "/deaf/models",
+            get(move || {
+                let n = deaf.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let last = format!("made-up-cursor-{n}");
+                    Json(json!({"data": [{"id": "a"}], "has_more": true, "last_id": last}))
+                }
+            }),
+        )
+        // New models, but never a new place to go on from.
+        .route(
+            "/stuck/models",
+            get(move || {
+                let n = stuck.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let id = format!("made-up-{n}");
+                    Json(json!({"data": [{"id": id}], "has_more": true, "last_id": "same"}))
+                }
+            }),
+        );
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    for (at, count, partial) in [("deaf", 1, false), ("stuck", 2, true)] {
+        asked.store(0, Ordering::SeqCst);
+        let cfg = cfg(ProviderKind::OpenAiCompatible, &format!("{base}/{at}"));
+        let list = list_models(LIST_TIMEOUT, &client, &cfg, None)
+            .await
+            .expect(at);
+        let seen = (
+            asked.load(Ordering::SeqCst),
+            list.models.len(),
+            list.partial,
+        );
+        assert_eq!(seen, (2, count, partial), "{at}");
+    }
+}

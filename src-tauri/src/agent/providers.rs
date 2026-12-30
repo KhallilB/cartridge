@@ -156,6 +156,7 @@ async fn read_model_pages(
         let mut query: Vec<_> = size.into_iter().collect();
         query.extend(next.as_deref().map(|token| (after, token)));
         let page = read_page(models_request(client, cfg, secret, &query)?).await?;
+        let had = models.len();
         let rows = match cfg.provider {
             // Gemini leaves an empty list out, so then nothing else may be there but the next page.
             ProviderKind::Gemini => page.as_object().and_then(|page| {
@@ -180,7 +181,10 @@ async fn read_model_pages(
             None | Some(Value::Null) => {}
             Some(_) => return Err(no_list(NOT_A_LIST)),
         }
+        let mut seen = BTreeSet::new();
+        models.retain(|model: &AgentModel| seen.insert(model.id.clone()));
         let has_more = page["has_more"] == true;
+        let asked_with = next.take();
         next = match cfg.provider {
             ProviderKind::Gemini => page["nextPageToken"].as_str(),
             _ if has_more => page["last_id"].as_str(),
@@ -189,7 +193,12 @@ async fn read_model_pages(
         .filter(|token| !token.is_empty())
         .map(str::to_owned);
         partial = has_more || next.is_some();
-        if next.is_none() {
+        // A server that ignores `after` gives it all again. A Gemini page may hold no chat model.
+        if cfg.provider != ProviderKind::Gemini && asked_with.is_some() && models.len() == had {
+            partial = false;
+            break;
+        }
+        if next.is_none() || next == asked_with {
             break;
         }
     }
@@ -197,8 +206,6 @@ async fn read_model_pages(
         return Err(no_list(NOT_A_LIST));
     }
     partial |= skipped;
-    let mut seen = BTreeSet::new();
-    models.retain(|model| seen.insert(model.id.clone()));
     Ok(ModelList { models, partial })
 }
 

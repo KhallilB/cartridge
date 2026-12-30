@@ -16,8 +16,8 @@ use crate::adapters::gen3::derived::{
 };
 use crate::adapters::gen3::event_edit::{split_lists, EventChange, EventEditor, SharedMaps};
 use crate::adapters::gen3::event_lists::{
-    live_event_space, problem, script_id, verify_event_lists, why_not_as_bytes, EventSpace,
-    MAP_SCRIPTS,
+    live_event_space, problem, script_id, sharing_block, verify_event_lists, why_not_as_bytes,
+    EventSpace, MAP_SCRIPTS,
 };
 use crate::adapters::gen3::event_records::{
     added_schemas, is_in_place, list_events, list_scripts, list_sprites, lock_shared, open_people,
@@ -31,7 +31,7 @@ use crate::adapters::gen3::field_codec::{
     validate_writable_overlaps, FieldSpecRef, ProfileBitFlag,
 };
 use crate::adapters::gen3::locate::{locate_events, locate_map_fields, locate_record_fields};
-use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
+use crate::adapters::gen3::map::{list_maps, map_schema, parse_map_id, read_map, MapTableConfig};
 use crate::adapters::gen3::map_look::{map_look, People};
 use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3::map_people::{
@@ -1000,7 +1000,11 @@ impl GameAdapter for Gen3Adapter {
         };
         let people = self.map_events_ctx().ok();
         let people = people.map(|(_, cfg, n)| People::open(rom, &self.profile, cfg, n));
-        map_look(rom, maps, people.as_ref(), &self.map_names(rom, maps), map)
+        let is_alone = parse_map_id(map, maps).and_then(|place| sharing_block(rom, maps, place));
+        let can_edit_doors =
+            self.can_author_maps() && is_alone.is_ok_and(|others| others.is_empty());
+        let names = self.map_names(rom, maps);
+        map_look(rom, maps, people.as_ref(), &names, can_edit_doors, map)
     }
 
     fn list_entities(

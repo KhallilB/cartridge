@@ -66,6 +66,7 @@ pub(crate) fn map_look(
     maps: &MapTableConfig,
     people: Option<&People<'_>>,
     names: &MapNames,
+    can_edit_doors: bool,
     id: &EntityId,
 ) -> Result<MapLook, AdapterError> {
     let (bank, index) = parse_map_id(id, maps)?;
@@ -80,7 +81,11 @@ pub(crate) fn map_look(
     // Nothing else reads these two lists, so damage in one hides only what it holds.
     let list = |list| resolve_event_list(rom, maps, bank, index, list).unwrap_or_default();
     let doors = list(&DOORS).1.as_chunks::<DOOR_SIZE>().0;
-    marks.extend(doors.iter().map(|door| door_mark(door, maps, names)));
+    marks.extend(
+        doors
+            .iter()
+            .map(|door| door_mark(door, maps, names, can_edit_doors)),
+    );
     let signs = list(&SIGNS).1.as_chunks::<SIGN_SIZE>().0;
     marks.extend(signs.iter().filter_map(sign_mark));
     marks.retain(|mark| mark.x < width && mark.y < height);
@@ -186,20 +191,24 @@ fn fixed_mark(kind: MarkKind, name: &str, [x0, x1, y0, y1]: [u8; 4], note: Strin
     }
 }
 
-fn door_mark(door: &[u8; DOOR_SIZE], maps: &MapTableConfig, names: &MapNames) -> MapMark {
+fn door_mark(
+    door: &[u8; DOOR_SIZE],
+    maps: &MapTableConfig,
+    names: &MapNames,
+    can_edit: bool,
+) -> MapMark {
     let &[x0, x1, y0, y1, _, _, index, bank] = door;
     let (bank, index) = (usize::from(bank), usize::from(index));
     // Some doors get their map while the game runs, and hold a number no map has.
     let known = maps.bank_sizes.get(bank).is_some_and(|&n| index < n);
-    let goes_to = if known {
-        format!("Goes to {}. ", names.map_name(bank, index))
-    } else {
-        String::new()
-    };
-    let note = format!("{goes_to}Doors can't be changed yet.");
+    let goes_to = known.then(|| format!("Goes to {}.", names.map_name(bank, index)));
+    let fixed = (!can_edit).then(|| "Doors can't be changed yet.".to_owned());
+    let words: Vec<_> = goes_to.into_iter().chain(fixed).collect();
+    let mark = fixed_mark(MarkKind::Door, "Door", [x0, x1, y0, y1], words.join(" "));
     MapMark {
         leads_to: known.then(|| format!("{bank}:{index}").into()),
-        ..fixed_mark(MarkKind::Door, "Door", [x0, x1, y0, y1], note)
+        note: mark.note.filter(|note| !note.is_empty()),
+        ..mark
     }
 }
 

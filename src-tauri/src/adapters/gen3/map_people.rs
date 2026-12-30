@@ -387,7 +387,15 @@ impl<'a> MapPeople<'a> {
         let map = format!("{bank}:{index}");
         let id = EntityId::from(map.as_str());
         let look = self.looks.entry(map).or_insert_with(|| {
-            map_look(self.rom, self.maps, Some(&self.people), &self.names, &id).ok()
+            map_look(
+                self.rom,
+                self.maps,
+                Some(&self.people),
+                &self.names,
+                false,
+                &id,
+            )
+            .ok()
         });
         let look = look.as_ref()?;
         let square = look

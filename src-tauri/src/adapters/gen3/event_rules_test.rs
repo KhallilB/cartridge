@@ -377,3 +377,50 @@ async fn a_door_the_game_aims_while_running_holds_no_other_door_in_place() {
         .await;
     assert_eq!(project.ids("map_warps", "0:0").await, Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn a_door_only_says_it_cant_change_where_it_cant() {
+    let mut project = Project::new().await;
+    let note = |rom: Vec<u8>, map: &str| {
+        let look = project.adapter.map_look(&rom, &map.into()).expect("look");
+        let door = look
+            .marks
+            .into_iter()
+            .find(|m| m.kind == MarkKind::Door)
+            .expect("door");
+        assert_eq!(door.record, None);
+        door.note
+    };
+    assert_eq!(
+        note(project.rom().await, "0:1").as_deref(),
+        Some("Goes to Courtyard (0:0).")
+    );
+    let away = json!({"dest_map": link("127:127"), "dest_warp": u8_(127)});
+    project
+        .save(json!([update("e", "map_warps", json!("0:1:0"), away)]))
+        .await;
+    let rom = project.rom().await;
+    let look = project.adapter.map_look(&rom, &"0:1".into()).expect("look");
+    let door = look
+        .marks
+        .iter()
+        .find(|m| m.kind == MarkKind::Door)
+        .expect("door");
+    assert_eq!(door.note, None);
+
+    // Two maps share this door, so it can't be changed.
+    let (rom, adapter) = build_practice_game_for_authoring_with(|rom, _| {
+        rom[0x20C1] = 1;
+        rom.copy_within(0x2028..0x202C, 0x20C8);
+    });
+    let look = adapter.map_look(&rom, &"0:2".into()).expect("look");
+    let door = look
+        .marks
+        .iter()
+        .find(|m| m.kind == MarkKind::Door)
+        .expect("door");
+    assert_eq!(
+        door.note.as_deref(),
+        Some("Goes to Courtyard (0:0). Doors can't be changed yet.")
+    );
+}

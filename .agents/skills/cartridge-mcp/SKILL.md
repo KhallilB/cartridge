@@ -34,9 +34,12 @@ Use this workflow when piloting **Cartridge** from `agy`, `Claude Code`, or `Cod
 | Check on a suggestion | `proposal_get`, or `proposal_list` for all of them |
 | Show the person a record, or a square of a map, with a note on why | `agent_focus` |
 | Show the person a pane | `ui_navigate` |
+| Build a locally approved source workspace and hot-reload the `.gba` | `workspace_build` |
 | Approve or reject | No tool. Only the person can, in Cartridge |
 
 A `schema_id` is a kind of record, such as `trainers`. `entity_schemas` lists them. `agent_focus` and `ui_navigate` call the same thing `entity_type`.
+
+`workspace_build` only runs a build profile the person has already approved locally in Cartridge (never arbitrary shell commands). If the build fails, read the returned `diagnostics` (`file`, `line`, `column`, `message`) to fix the source before running it again; on success, Cartridge verifies the `.gba` SHA-256, commits a revision, and reloads the running emulator.
 
 `agent_focus` shows a map, or someone on one, on the map, and anything else in Records. For a square, name the map and give `x` and `y` together. If the map has no such square, only the map is shown. It never changes who the person picked, so while someone is picked it opens no other map. The open map then only points to it.
 

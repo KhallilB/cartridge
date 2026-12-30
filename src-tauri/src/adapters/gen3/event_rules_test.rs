@@ -298,3 +298,39 @@ async fn showing_a_person_names_the_kind_the_app_knows() {
         .expect("as given");
     assert_eq!(event["payload"]["entity_type"], "nothing");
 }
+
+async fn view(project: &Project, schema: &str, id: &str) -> Value {
+    let get = json!({"project_id": "p", "schema_id": schema, "entity_id": id});
+    project
+        .reg
+        .dispatch("entity_get", get, &project.ctx)
+        .await
+        .expect("get")
+}
+
+#[tokio::test]
+async fn a_record_says_what_a_shared_map_keeps_from_changing() {
+    let project = Project::new().await;
+    let shared = view(&project, "map_events", "0:2:0").await;
+    for name in ["elevation", "movement_type", "trainer_type", "flag_id"] {
+        let (limit, held) = (
+            &shared["limits"][name],
+            &shared["record"]["fields"][name]["value"],
+        );
+        assert_eq!((&limit["min"], &limit["max"]), (held, held), "{name}");
+        assert!(
+            limit["reason"]
+                .as_str()
+                .is_some_and(|why| why.contains("shares")),
+            "{name}"
+        );
+    }
+    for name in ["sprite", "script"] {
+        let why = shared["availability"][name]["reason"].as_str();
+        assert!(why.is_some_and(|why| why.contains("shares")), "{name}");
+    }
+    // These change for every map that shares the person, and the record says so.
+    assert_eq!(shared["limits"]["x"]["reason"], Value::Null);
+    let own = view(&project, "map_events", "0:0:0").await;
+    assert_eq!(own["limits"].get("elevation"), None);
+}

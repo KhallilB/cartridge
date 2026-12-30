@@ -859,6 +859,44 @@ pub(crate) fn shared_words(names: &MapNames, place: Place, others: &[Place]) -> 
     })
 }
 
+/// Maps that share everything on them. Open it once per call: it reads every map.
+pub(crate) struct SharedMaps<'a> {
+    maps: &'a MapTableConfig,
+    names: MapNames,
+    by_block: BTreeMap<usize, Vec<Place>>,
+}
+
+impl<'a> SharedMaps<'a> {
+    pub(crate) fn open(
+        rom: &[u8],
+        maps: &'a MapTableConfig,
+        names: MapNames,
+    ) -> Result<Self, AdapterError> {
+        let mut by_block: BTreeMap<usize, Vec<Place>> = BTreeMap::new();
+        for place in maps.places() {
+            if let Some(block) = events_block(rom, maps, place)? {
+                by_block.entry(block).or_default().push(place);
+            }
+        }
+        by_block.retain(|_, places| places.len() > 1);
+        Ok(Self {
+            maps,
+            names,
+            by_block,
+        })
+    }
+
+    /// Why this record can't change alone, or `None` when it can.
+    pub(crate) fn why(&self, id: &EntityId) -> Option<String> {
+        let (bank, index, _) = parse_map_event_id(id, self.maps).ok()?;
+        let place = (bank, index);
+        let mut groups = self.by_block.values();
+        let mut others = groups.find(|places| places.contains(&place))?.clone();
+        others.retain(|other| *other != place);
+        shared_words(&self.names, place, &others)
+    }
+}
+
 /// Which of these edits can't be made together, by their place in `edits`: one gives a map its own
 /// copy of a list it shares, and another still means the shared one.
 pub(crate) fn split_lists(

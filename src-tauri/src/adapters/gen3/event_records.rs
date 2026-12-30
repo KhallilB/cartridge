@@ -281,6 +281,35 @@ pub(crate) fn read_event(
     })
 }
 
+/// What `why` keeps from changing on one record: numbers get a limit, links can only be locked.
+pub(crate) fn lock_shared(
+    record: &EntityRecord,
+    why: &str,
+    limits: &mut BTreeMap<String, FieldLimit>,
+    locked: &mut BTreeMap<String, FieldAvailability>,
+) {
+    let is_person = record.fields.contains_key("graphics_id");
+    for (name, value) in &record.fields {
+        let is_place = matches!(name.as_str(), "bank" | "map_index" | "local_id" | "map_id");
+        if is_place || (is_person && IN_PLACE.contains(&name.as_str())) {
+            continue;
+        }
+        let only = match *value {
+            FieldValue::U8(v) => Some(i64::from(v)),
+            FieldValue::U16(v) => Some(i64::from(v)),
+            FieldValue::EntityRef(_) if name != "linked_trainer" => None,
+            _ => continue,
+        };
+        let reason = why.to_owned();
+        if only.is_some() {
+            let (min, max, reason) = (only, only, Some(reason));
+            limits.insert(name.clone(), FieldLimit { min, max, reason });
+        } else {
+            locked.insert(name.clone(), FieldAvailability::NotStored { reason });
+        }
+    }
+}
+
 /// `None` for a pointer to no place in the game, such as nobody's script.
 pub(crate) fn script_ref(rom: &[u8], ptr: u32) -> Option<FieldValue> {
     let offset = crate::adapters::gen3_engine::gba_ptr_to_offset(ptr, rom.len()).ok()?;

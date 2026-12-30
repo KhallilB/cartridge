@@ -14,14 +14,14 @@ use crate::adapters::gen3::derived::{
     declared_name_count, derive_bitset_divisions, validate_bitset_divisions, validate_derived,
     BitsetDivisionConfig, DerivedReader, LearnsetsReader, TableDerivedConfig,
 };
-use crate::adapters::gen3::event_edit::{split_lists, EventChange, EventEditor};
+use crate::adapters::gen3::event_edit::{split_lists, EventChange, EventEditor, SharedMaps};
 use crate::adapters::gen3::event_lists::{
     live_event_space, problem, script_id, verify_event_lists, why_not_as_bytes, EventSpace,
     MAP_SCRIPTS,
 };
 use crate::adapters::gen3::event_records::{
-    added_schemas, is_in_place, list_events, list_scripts, list_sprites, open_people, parse_sprite,
-    read_event, read_script, script_ref, EventKind,
+    added_schemas, is_in_place, list_events, list_scripts, list_sprites, lock_shared, open_people,
+    parse_sprite, read_event, read_script, script_ref, EventKind,
 };
 use crate::adapters::gen3::events::{
     list_map_events, parse_map_event_id, read_map_event, validate_map_configs, verify_map_groups,
@@ -346,6 +346,11 @@ impl Gen3Adapter {
     /// Whether things can be added to maps, which takes free space to put them in.
     fn can_author_maps(&self) -> bool {
         self.map_events_ctx().is_ok() && !self.profile.free_space.is_empty()
+    }
+
+    fn shared_maps<'a>(&'a self, rom: &'a [u8]) -> Option<SharedMaps<'a>> {
+        let maps = self.maps_cfg().ok()?;
+        SharedMaps::open(rom, maps, self.map_names(rom, maps)).ok()
     }
 
     fn last_look(&self) -> Option<u8> {
@@ -1312,6 +1317,8 @@ struct Links<'a> {
     people: Option<MapPeople<'a>>,
     /// Only for the records that those people link to.
     fighters: Option<Fighters>,
+    /// Only where people, doors and triggers can be changed.
+    shared_maps: Option<SharedMaps<'a>>,
     reverse_usage: Option<ReverseUsageReader<'a>>,
     related_targets: BTreeSet<&'a str>,
     derived: Option<DerivedReader<'a>>,
@@ -1468,6 +1475,9 @@ impl Gen3Adapter {
             pictures: FieldPictures::open(rom, &self.profile.picture_sets, fields),
             people: is_people.then(|| self.map_people(rom)).flatten(),
             fighters: self.fighters(rom, schema_id),
+            shared_maps: (EventKind::of(schema_id).is_some() && self.can_author_maps())
+                .then(|| self.shared_maps(rom))
+                .flatten(),
             reverse_usage,
             related_targets,
             derived,
@@ -1574,12 +1584,12 @@ impl Gen3Adapter {
         let members = table.and_then(|t| t.members.as_ref());
         let (limits, availability, derived, member_caps) = if EventKind::of(schema_id).is_some() {
             let (maps, events, _) = self.map_events_ctx()?;
-            (
-                person_limits(rom, maps, events, &record),
-                BTreeMap::new(),
-                Vec::new(),
-                None,
-            )
+            let mut limits = person_limits(rom, maps, events, &record);
+            let mut locked = BTreeMap::new();
+            if let Some(why) = links.shared_maps.as_ref().and_then(|maps| maps.why(id)) {
+                lock_shared(&record, &why, &mut limits, &mut locked);
+            }
+            (limits, locked, Vec::new(), None)
         } else if let Some(table) = table {
             let idx = parse_entity_index(schema_id, id, table.count)?;
             let (start, end) = record_span(rom.len(), table, schema_id, idx)?;

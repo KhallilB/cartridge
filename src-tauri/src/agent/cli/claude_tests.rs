@@ -956,6 +956,9 @@ async fn reads_the_plans_limits_without_reading_the_persons_chats() {
     let window = |used: Value, resets: Value| json!({ "utilization": used, "resets_at": resets });
     let mut scoped = window(json!(61), json!("2001-02-03T04:05:06Z"));
     scoped["display_name"] = json!("Made-up Model");
+    // Without a name it would pass for the whole plan's.
+    let mut nameless = scoped.clone();
+    nameless["display_name"] = json!(" ");
     let answer = json!({
         "session": { "total_cost_usd": 1 },
         "subscription_type": "made-up plan",
@@ -964,7 +967,7 @@ async fn reads_the_plans_limits_without_reading_the_persons_chats() {
             "five_hour": window(json!(12.6), json!("2001-02-03T04:05:06.123456+00:00")),
             "seven_day": window(json!(0), Value::Null),
             "seven_day_opus": null,
-            "model_scoped": [scoped],
+            "model_scoped": [nameless, scoped],
             "extra_usage": { "is_enabled": true, "used_credits": 5, "utilization": 6 },
         },
         "behaviors": null,
@@ -1115,6 +1118,7 @@ fn the_size_is_the_answering_models() {
         // Without a match, only a single model leaves no doubt.
         (&[("elsewhere", 200)], Some(200)),
         (&[("made-up-4-5", 200), ("helper", 1)], None),
+        (&[("made-up", 200), ("helper", 1)], None),
         (&[("made-up-4", 200), ("made-up-4[1m]", 1_000)], None),
         (&[], None),
     ] {

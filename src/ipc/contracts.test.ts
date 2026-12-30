@@ -653,7 +653,7 @@ describe("usage", () => {
       expect(parsePlanUsage({ status })).toEqual({ ok: true, value: { status } });
     }
     for (const wrong of [
-      { status: "made_up" },
+      { status: "made_up", limits: [limit] },
       { status: "limits" },
       ...broken.map((one) => ({ status: "limits", limits: [one] })),
     ]) {

@@ -5,6 +5,7 @@ pub mod platform;
 pub mod schema;
 pub mod script;
 pub mod view;
+pub mod workspace;
 
 pub use asset::{AssetInput, AssetSpec, EncodedGbaAsset, PaletteMode};
 pub use game::{
@@ -27,6 +28,10 @@ pub use view::{
     DerivedListItem, DerivedValue, EnableStorageAction, FieldAvailability, FieldLimit, FieldOffer,
     MemberCapabilities, NameEntry, Outcome, OutcomeNote, OutcomePart, OutcomePicture, OutcomePiece,
     OutcomePlace, Picture, RecordView, Shared, ValueOrigin,
+};
+pub use workspace::{
+    BuildProfile, FilePatch, SourceWorkspaceAdapter, WorkspaceBuildResult,
+    DEFAULT_BUILD_TIMEOUT_SECS,
 };
 
 #[cfg(test)]

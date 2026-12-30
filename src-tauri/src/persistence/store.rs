@@ -520,6 +520,21 @@ impl ProjectStore {
         Ok(rev)
     }
 
+    pub fn commit_built_artifact(
+        &mut self,
+        pid: &str,
+        rom: &[u8],
+        summary: &str,
+        now: i64,
+    ) -> StoreResult<Revision> {
+        let vault = self.vault();
+        let tx = self.tx()?;
+        let head = head_rev(&tx, pid)?;
+        let rev = push_rev(&tx, &vault, pid, head, rom, summary.to_owned(), now)?;
+        tx.commit()?;
+        Ok(rev)
+    }
+
     pub fn reject_proposal(
         &mut self,
         pid: &str,

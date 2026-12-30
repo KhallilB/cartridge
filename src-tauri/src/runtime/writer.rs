@@ -917,6 +917,27 @@ impl ProjectWriter {
         .await
     }
 
+    /// Commits a verified source-workspace build artifact as a new revision.
+    pub async fn commit_built_artifact(
+        &self,
+        pid: &str,
+        rom: Vec<u8>,
+        summary: String,
+    ) -> Result<Revision, RuntimeError> {
+        let (pid, clock) = (pid.to_owned(), Arc::clone(&self.clock));
+        self.exec(move |s, events| {
+            let rev = s.commit_built_artifact(&pid, &rom, &summary, clock())?;
+            publish_after_commit(
+                events,
+                &rev.project_id,
+                StudioEventKind::RevisionCommitted,
+                &rev,
+            );
+            Ok(rev)
+        })
+        .await
+    }
+
     pub async fn get_project(&self, pid: &str) -> Result<Project, RuntimeError> {
         let pid = pid.to_owned();
         self.exec(move |s, _| s.get_project(&pid)).await

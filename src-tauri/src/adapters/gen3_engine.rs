@@ -48,11 +48,12 @@ use crate::adapters::gen3::shape_check::{
 use crate::adapters::gen3::upgrades::{
     build_member_buffer, finalize_member_buffer, parse_order_request, parse_upgrade_request,
 };
+use crate::adapters::gen3_script::gen3_script_verbs;
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
     FieldLocation, FieldValue, GameAdapter, MapLook, NameEntry, OutcomeNote, Picture, ProfileMatch,
-    RecordView, RomHeader, StagedEdit, UNKNOWN_GAME,
+    RecordView, RomHeader, ScriptVerbDescriptor, StagedEdit, UNKNOWN_GAME,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -843,6 +844,10 @@ impl GameAdapter for Gen3Adapter {
             results.push(self.stage_on_verified_rom(rom, edit, session.as_mut(), &ptr_counts));
         }
         Ok(results)
+    }
+
+    fn script_verbs(&self) -> Vec<ScriptVerbDescriptor> {
+        gen3_script_verbs()
     }
 }
 

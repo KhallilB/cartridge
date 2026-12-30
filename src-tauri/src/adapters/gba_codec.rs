@@ -357,11 +357,7 @@ impl DecodedImage {
                 for idx in indices {
                     let i = usize::from(idx);
                     let rgb = palette_rgb.get(i).copied().unwrap_or([0, 0, 0]);
-                    let alpha = match &trns {
-                        Some(t) => t.get(i).copied().unwrap_or(255),
-                        None if i == 0 => 0,
-                        None => 255,
-                    };
+                    let alpha = trns.as_ref().and_then(|t| t.get(i).copied()).unwrap_or(255);
                     rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
                 }
                 rgba
@@ -757,48 +753,43 @@ fn map_indexed_exact(
             indices,
             ..
         } => {
-            let slot0_transparent = trns
-                .as_ref()
-                .is_none_or(|t| t.first().copied().unwrap_or(255) < ALPHA_OPAQUE_THRESHOLD);
-            if slot0_transparent && palette_rgb.len() <= COLORS_PER_PALETTE {
+            let is_transparent = |i: usize| {
+                trns.as_ref()
+                    .is_some_and(|t| t.get(i).copied().unwrap_or(255) < ALPHA_OPAQUE_THRESHOLD)
+            };
+            if is_transparent(0) && palette_rgb.len() <= COLORS_PER_PALETTE {
                 let mut pal = [0u16; COLORS_PER_PALETTE];
                 for (i, rgb) in palette_rgb.iter().enumerate() {
                     pal[i] = rgb8_to_bgr555(rgb[0], rgb[1], rgb[2]);
                 }
-                let mapped = if let Some(alpha) = &trns {
-                    indices
-                        .into_iter()
-                        .map(|idx| {
-                            if alpha.get(usize::from(idx)).copied().unwrap_or(255)
-                                < ALPHA_OPAQUE_THRESHOLD
-                            {
-                                0
-                            } else {
-                                idx
-                            }
-                        })
-                        .collect()
-                } else {
-                    indices
-                };
+                let mapped = indices
+                    .into_iter()
+                    .map(|idx| {
+                        if is_transparent(usize::from(idx)) {
+                            0
+                        } else {
+                            idx
+                        }
+                    })
+                    .collect();
                 return Ok((pal, mapped));
             }
 
-            // Preserve relative PLTE order for opaque entries when slot 0 is opaque or PLTE > 16.
+            // Reserve slot 0 as transparent and map only referenced opaque entries in PLTE order.
+            let mut referenced = vec![false; palette_rgb.len()];
+            for &idx in &indices {
+                referenced[usize::from(idx)] = true;
+            }
             let mut pal = [0u16; COLORS_PER_PALETTE];
             let mut remap = vec![0u8; palette_rgb.len()];
             let mut opaque_slots = 0usize;
             for (i, rgb) in palette_rgb.iter().enumerate() {
-                let is_transparent = match &trns {
-                    Some(t) => t.get(i).copied().unwrap_or(255) < ALPHA_OPAQUE_THRESHOLD,
-                    None => i == 0,
-                };
-                if is_transparent {
+                if is_transparent(i) {
                     if i == 0 {
                         pal[0] = rgb8_to_bgr555(rgb[0], rgb[1], rgb[2]);
                     }
                     remap[i] = 0;
-                } else {
+                } else if referenced[i] {
                     opaque_slots += 1;
                     if opaque_slots <= MAX_OPAQUE_COLORS {
                         pal[opaque_slots] = rgb8_to_bgr555(rgb[0], rgb[1], rgb[2]);
@@ -1358,5 +1349,70 @@ mod tests {
         assert_eq!(diags[0].code, "PALETTE_COLOR_LIMIT_EXCEEDED");
         assert_eq!(diags[0].severity, DiagnosticSeverity::Error);
         assert!(diags[0].suggested_fix.is_some());
+    }
+
+    #[test]
+    fn indexed_png_without_trns_keeps_index_zero_opaque() {
+        use crate::sdk::{AssetInput, AssetSpec, PaletteMode};
+
+        let plte = [
+            [0xF8, 0x00, 0x00], // index 0: opaque red
+            [0x00, 0xF8, 0x00], // index 1: opaque green
+        ];
+        let idx_pixels: Vec<u8> = (0..64).map(|i| (i % 2) as u8).collect();
+        let png_bytes = make_indexed_png(8, 8, &plte, None, &idx_pixels);
+        let spec = AssetSpec {
+            input: AssetInput::PngBase64(base64_encode_test(&png_bytes)),
+            palette_mode: PaletteMode::IndexedExact,
+            vram_safe_lz77: true,
+        };
+        let encoded = encode_gba_asset(&spec).expect("encode opaque indexed png");
+        let pal_rgba = decode_bgr555_palette(&encoded.palette_bgr555).expect("decode pal");
+        let decoded = decode_4bpp(&encoded.tiles_4bpp, &pal_rgba, 1).expect("decode 4bpp");
+        for (i, &src_idx) in idx_pixels.iter().enumerate() {
+            let got = &decoded[i * 4..i * 4 + 4];
+            let expected = if src_idx == 0 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 255, 0, 255]
+            };
+            assert_eq!(got, expected, "pixel {i} must remain opaque");
+        }
+    }
+
+    #[test]
+    fn indexed_png_with_padded_256_plte_counts_only_referenced_entries() {
+        use crate::sdk::{AssetInput, AssetSpec, PaletteMode};
+
+        let mut plte = vec![[0x10u8, 0x20, 0x30]; 256];
+        plte[10] = [0xF8, 0x00, 0x00]; // referenced opaque red
+        plte[200] = [0x00, 0x00, 0xF8]; // referenced opaque blue
+        let idx_pixels: Vec<u8> = (0..64).map(|i| if i % 2 == 0 { 10 } else { 200 }).collect();
+        let png_bytes = make_indexed_png(8, 8, &plte, None, &idx_pixels);
+        let spec = AssetSpec {
+            input: AssetInput::PngBase64(base64_encode_test(&png_bytes)),
+            palette_mode: PaletteMode::IndexedExact,
+            vram_safe_lz77: true,
+        };
+        let encoded = encode_gba_asset(&spec).expect("padded 256-entry PLTE with 2 used colors");
+        // Relative PLTE order preserved: slot 1 = plte[10] (red), slot 2 = plte[200] (blue).
+        assert_eq!(
+            u16::from_le_bytes([encoded.palette_bgr555[2], encoded.palette_bgr555[3]]),
+            0x001F
+        );
+        assert_eq!(
+            u16::from_le_bytes([encoded.palette_bgr555[4], encoded.palette_bgr555[5]]),
+            0x7C00
+        );
+        let pal_rgba = decode_bgr555_palette(&encoded.palette_bgr555).expect("decode pal");
+        let decoded = decode_4bpp(&encoded.tiles_4bpp, &pal_rgba, 1).expect("decode 4bpp");
+        for i in 0..64 {
+            let expected = if i % 2 == 0 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            };
+            assert_eq!(&decoded[i * 4..i * 4 + 4], expected);
+        }
     }
 }

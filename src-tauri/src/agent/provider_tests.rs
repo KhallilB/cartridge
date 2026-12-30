@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -7,12 +8,15 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use reqwest::Client;
 use serde_json::{json, Value};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::{AgentConfig, AgentError, ProviderKind, SecretString};
 use crate::agent::guidance::GUIDANCE;
-use crate::agent::providers::{http_client, stream_turn, test_connection, ChatMessage};
+use crate::agent::providers::{
+    http_client, list_models, list_models_within, stream_turn, test_connection, ChatMessage,
+};
 use crate::runtime::registry::{CommandMeta, RiskLevel};
 
 async fn spawn_mock(router: Router) -> String {
@@ -600,4 +604,201 @@ async fn stop_works_during_the_try_without_the_token_count() {
     let reply = tokio::time::timeout(limit, turn(&cfg, &[], &cancel)).await;
 
     assert_eq!(reply.expect("in time"), Err(AgentError::Cancelled));
+}
+
+fn page_of(uri: axum::http::Uri, name: &str) -> String {
+    let url = url::Url::parse(&format!("http://mock{uri}")).expect("url");
+    let found = url.query_pairs().find(|(key, _)| key == name);
+    found
+        .map(|(_, value)| value.into_owned())
+        .unwrap_or_default()
+}
+
+async fn listed(provider: ProviderKind, base: &str, key: Option<&str>) -> Vec<(String, String)> {
+    let client = http_client().expect("client");
+    let key = key.map(SecretString::new);
+    let models = list_models(&client, &cfg(provider, base), key.as_ref())
+        .await
+        .expect("listed");
+    models.into_iter().map(|m| (m.id, m.name)).collect()
+}
+
+fn pairs(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |(id, name): &(&str, &str)| (id.to_string(), name.to_string());
+    rows.iter().map(owned).collect()
+}
+
+#[tokio::test]
+async fn lists_models_from_each_provider() {
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|headers: HeaderMap, uri: axum::http::Uri| async move {
+                assert_eq!(headers["x-api-key"], "made-up-key");
+                assert!(!uri.to_string().contains("made-up-key"));
+                Json(match page_of(uri, "after_id").as_str() {
+                    "" => json!({"data": [{"id": "made-up-one", "display_name": "Made Up One"}],
+                                 "has_more": true, "last_id": "made-up-one"}),
+                    "made-up-one" => json!({"data": [{"id": "made-up-two"}],
+                                            "has_more": false, "last_id": "made-up-two"}),
+                    other => panic!("after {other}"),
+                })
+            }),
+        )
+        .route(
+            "/v1beta/models",
+            get(|headers: HeaderMap, uri: axum::http::Uri| async move {
+                assert_eq!(headers["x-goog-api-key"], "made-up-key");
+                assert!(!uri.to_string().contains("made-up-key"));
+                Json(match page_of(uri, "pageToken").as_str() {
+                    "" => json!({"models": [
+                        {"name": "models/made-up-chat", "displayName": "Made Up Chat",
+                         "supportedGenerationMethods": ["generateContent", "countTokens"]},
+                        {"name": "models/made-up-vectors",
+                         "supportedGenerationMethods": ["embedContent"]}
+                    ], "nextPageToken": "p 2&"}),
+                    // Says nothing about what it can do, so it stays.
+                    "p 2&" => json!({"models": [{"name": "models/made-up-quiet"}]}),
+                    other => panic!("token {other}"),
+                })
+            }),
+        )
+        .route(
+            "/models",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer made-up-key");
+                Json(json!({"object": "list", "data": [
+                    {"id": "made-up-embed"}, {"id": "made-up-chat"}, {"id": "made-up-chat"}, {"id": " "}
+                ]}))
+            }),
+        )
+        // Ollama's answer with nothing installed.
+        .route("/none/models", get(|| async { Json(json!({"object": "list", "data": null})) }));
+    let base = spawn_mock(app).await;
+    let key = Some("made-up-key");
+
+    assert_eq!(
+        listed(ProviderKind::Anthropic, &base, key).await,
+        pairs(&[
+            ("made-up-one", "Made Up One"),
+            ("made-up-two", "made-up-two")
+        ])
+    );
+    assert_eq!(
+        listed(ProviderKind::Gemini, &base, key).await,
+        pairs(&[
+            ("made-up-chat", "Made Up Chat"),
+            ("made-up-quiet", "made-up-quiet")
+        ])
+    );
+    for provider in [ProviderKind::OpenAi, ProviderKind::OpenAiCompatible] {
+        assert_eq!(
+            listed(provider, &base, key).await,
+            pairs(&[
+                ("made-up-embed", "made-up-embed"),
+                ("made-up-chat", "made-up-chat")
+            ])
+        );
+    }
+    let none = format!("{base}/none");
+    assert_eq!(
+        listed(ProviderKind::OpenAiCompatible, &none, None).await,
+        pairs(&[])
+    );
+}
+
+#[tokio::test]
+async fn a_model_list_that_cannot_be_read_says_why_without_the_reply() {
+    let elsewhere = spawn_mock(Router::new().route(
+        "/models",
+        get(|| async { panic!("the key followed a redirect") as &str }),
+    ))
+    .await;
+    let reply = |status: StatusCode, body: String| get(move || async move { (status, body) });
+    let big = json!({"data": [{"id": "x".repeat(1024 * 1024)}]}).to_string();
+    let app = Router::new()
+        .route(
+            "/denied/models",
+            reply(StatusCode::UNAUTHORIZED, "no made-up-key".into()),
+        )
+        .route(
+            "/missing/models",
+            reply(StatusCode::NOT_FOUND, "made-up-key".into()),
+        )
+        .route(
+            "/broken/models",
+            reply(StatusCode::INTERNAL_SERVER_ERROR, "made-up-key".into()),
+        )
+        .route(
+            "/page/models",
+            reply(StatusCode::OK, "<p>made-up-key</p>".into()),
+        )
+        .route(
+            "/other/models",
+            reply(StatusCode::OK, "{\"made-up-key\": []}".into()),
+        )
+        .route("/big/models", reply(StatusCode::OK, big))
+        .route(
+            "/moved/models",
+            get(move || async move {
+                (
+                    StatusCode::FOUND,
+                    [("location", format!("{elsewhere}/models"))],
+                )
+            }),
+        );
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    let key = SecretString::new("made-up-key");
+    for (at, why) in [
+        ("denied", "didn't accept the API key"),
+        ("missing", "no model list"),
+        ("broken", "HTTP 500"),
+        ("page", "wasn't a model list"),
+        ("other", "wasn't a model list"),
+        ("big", "too large"),
+        ("moved", "redirects"),
+    ] {
+        let cfg = cfg(ProviderKind::OpenAiCompatible, &format!("{base}/{at}"));
+        let err = list_models(&client, &cfg, Some(&key)).await.expect_err(at);
+        assert_eq!(err.code(), "PROVIDER_ERROR", "{at}");
+        assert!(err.to_string().contains(why), "{at}: {err}");
+        assert!(!err.to_string().contains("made-up-key"), "{at}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_list_stops_at_its_page_and_time_limits() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(move || {
+                let page = count.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let last = format!("made-up-{page}");
+                    Json(json!({"data": [{"id": last}], "has_more": true, "last_id": last}))
+                }
+            }),
+        )
+        .route(
+            "/slow/models",
+            get(|| async { std::future::pending::<&str>().await }),
+        );
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    let endless = cfg(ProviderKind::Anthropic, &base);
+    let key = SecretString::new("made-up-key");
+    let models = list_models(&client, &endless, Some(&key))
+        .await
+        .expect("listed");
+    assert_eq!((asked.load(Ordering::SeqCst), models.len()), (10, 10));
+
+    let slow = cfg(ProviderKind::OpenAiCompatible, &format!("{base}/slow"));
+    let limit = Duration::from_millis(50);
+    let err = list_models_within(limit, &client, &slow, None)
+        .await
+        .expect_err("slow");
+    assert!(err.to_string().contains("too long"), "{err}");
 }

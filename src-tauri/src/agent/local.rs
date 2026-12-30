@@ -3,7 +3,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use futures_util::StreamExt;
 use reqwest::redirect::Policy;
-use reqwest::Client;
+use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 
 /// Model servers that listen on a fixed port on this computer.
@@ -55,16 +55,23 @@ pub async fn find_models(client: &Client, servers: &[(&str, &str)]) -> Vec<Local
     join_all(searches).await.into_iter().flatten().collect()
 }
 
-async fn list_models(client: &Client, base_url: &str) -> Option<Vec<String>> {
-    let reply = client.get(format!("{base_url}/models")).send().await.ok()?;
-    let mut chunks = reply.error_for_status().ok()?.bytes_stream();
+/// `None` if the reply holds more than `max` bytes; reading stops there.
+pub(super) async fn body_within(reply: Response, max: usize) -> reqwest::Result<Option<Vec<u8>>> {
+    let mut chunks = reply.bytes_stream();
     let mut body = Vec::new();
     while let Some(chunk) = chunks.next().await {
-        body.extend_from_slice(&chunk.ok()?);
-        if body.len() > MAX_REPLY_BYTES {
-            return None;
+        body.extend_from_slice(&chunk?);
+        if body.len() > max {
+            return Ok(None);
         }
     }
+    Ok(Some(body))
+}
+
+async fn list_models(client: &Client, base_url: &str) -> Option<Vec<String>> {
+    let reply = client.get(format!("{base_url}/models")).send().await.ok()?;
+    let reply = reply.error_for_status().ok()?;
+    let body = body_within(reply, MAX_REPLY_BYTES).await.ok()??;
     let list: ModelList = serde_json::from_slice(&body).ok()?;
     let ids = list.data.into_iter().map(|entry| entry.id);
     Some(ids.filter(|id| !id.trim().is_empty()).collect())

@@ -1201,6 +1201,39 @@ const fn is_valid_gen3_var_id(id: u16) -> bool {
     matches!(id, 0x4000..=0x40FF | 0x8000..=0x8015)
 }
 
+const fn is_valid_gen3_flag_id(id: u16) -> bool {
+    matches!(id, 0x0001..=0x095F | 0x4000..=0x407F)
+}
+
+fn parse_valid_gen3_flag(raw: &str, field_path: String) -> Result<u16, Box<AuthoringDiagnostic>> {
+    let Some(id) = parse_u16_ref(raw) else {
+        return Err(Box::new(invalid_operand_diag(
+            field_path,
+            "flag",
+            raw,
+            "Use a Gen 3 flag ID such as 'flags:0x0800' or 'flags:0x4000'.",
+        )));
+    };
+    if !is_valid_gen3_flag_id(id) {
+        return Err(Box::new(diag(
+            "INVALID_SCRIPT_FLAG",
+            Some(field_path),
+            format!(
+                "flag ID 0x{id:04X} is outside Gen 3 save (0x0001..=0x095F) and special (0x4000..=0x407F) ranges"
+            ),
+            BTreeMap::from([
+                ("flag".to_string(), format!("0x{id:04X}")),
+                (
+                    "allowed_ranges".to_string(),
+                    "0x0001..=0x095F, 0x4000..=0x407F".to_string(),
+                ),
+            ]),
+            "Use a Gen 3 save flag (0x0001..=0x095F) or special flag (0x4000..=0x407F).",
+        )));
+    }
+    Ok(id)
+}
+
 fn parse_u16_ref(raw: &str) -> Option<u16> {
     let after_colon = raw.rsplit_once(':').map_or(raw, |(_, tail)| tail);
     let token = after_colon
@@ -1431,30 +1464,24 @@ pub fn compile_script(
                 ScriptOp::FacePlayer => lowered.push(LoweredOp::Bytes(vec![OP_FACEPLAYER])),
                 ScriptOp::Return => lowered.push(LoweredOp::Bytes(vec![OP_RETURN])),
                 ScriptOp::End => lowered.push(LoweredOp::Bytes(vec![OP_END])),
-                ScriptOp::SetFlag { flag } => match parse_u16_ref(flag) {
-                    Some(id) => {
-                        let [lo, hi] = id.to_le_bytes();
-                        lowered.push(LoweredOp::Bytes(vec![OP_SETFLAG, lo, hi]));
+                ScriptOp::SetFlag { flag } => {
+                    match parse_valid_gen3_flag(flag, format!("{op_path}/flag")) {
+                        Ok(id) => {
+                            let [lo, hi] = id.to_le_bytes();
+                            lowered.push(LoweredOp::Bytes(vec![OP_SETFLAG, lo, hi]));
+                        }
+                        Err(err) => diagnostics.push(*err),
                     }
-                    None => diagnostics.push(invalid_operand_diag(
-                        format!("{op_path}/flag"),
-                        "flag",
-                        flag,
-                        "Use a u16 flag ID such as 'flags:0x0800' or '2048'.",
-                    )),
-                },
-                ScriptOp::ClearFlag { flag } => match parse_u16_ref(flag) {
-                    Some(id) => {
-                        let [lo, hi] = id.to_le_bytes();
-                        lowered.push(LoweredOp::Bytes(vec![OP_CLEARFLAG, lo, hi]));
+                }
+                ScriptOp::ClearFlag { flag } => {
+                    match parse_valid_gen3_flag(flag, format!("{op_path}/flag")) {
+                        Ok(id) => {
+                            let [lo, hi] = id.to_le_bytes();
+                            lowered.push(LoweredOp::Bytes(vec![OP_CLEARFLAG, lo, hi]));
+                        }
+                        Err(err) => diagnostics.push(*err),
                     }
-                    None => diagnostics.push(invalid_operand_diag(
-                        format!("{op_path}/flag"),
-                        "flag",
-                        flag,
-                        "Use a u16 flag ID such as 'flags:0x0800' or '2048'.",
-                    )),
-                },
+                }
                 ScriptOp::Jump { target } => lowered.push(LoweredOp::JumpLabel {
                     opcode: OP_GOTO,
                     target: target.clone(),
@@ -1464,32 +1491,26 @@ pub fn compile_script(
                     target: target.clone(),
                 }),
                 ScriptOp::BranchIf { condition, target } => match condition {
-                    BranchCondition::FlagSet { flag } => match parse_u16_ref(flag) {
-                        Some(id) => lowered.push(LoweredOp::BranchFlag {
-                            flag: id,
-                            cond: COND_EQ,
-                            target: target.clone(),
-                        }),
-                        None => diagnostics.push(invalid_operand_diag(
-                            format!("{op_path}/condition/flag"),
-                            "flag",
-                            flag,
-                            "Use a u16 flag ID such as 'flags:0x0800'.",
-                        )),
-                    },
-                    BranchCondition::FlagClear { flag } => match parse_u16_ref(flag) {
-                        Some(id) => lowered.push(LoweredOp::BranchFlag {
-                            flag: id,
-                            cond: COND_LT,
-                            target: target.clone(),
-                        }),
-                        None => diagnostics.push(invalid_operand_diag(
-                            format!("{op_path}/condition/flag"),
-                            "flag",
-                            flag,
-                            "Use a u16 flag ID such as 'flags:0x0800'.",
-                        )),
-                    },
+                    BranchCondition::FlagSet { flag } => {
+                        match parse_valid_gen3_flag(flag, format!("{op_path}/condition/flag")) {
+                            Ok(id) => lowered.push(LoweredOp::BranchFlag {
+                                flag: id,
+                                cond: COND_EQ,
+                                target: target.clone(),
+                            }),
+                            Err(err) => diagnostics.push(*err),
+                        }
+                    }
+                    BranchCondition::FlagClear { flag } => {
+                        match parse_valid_gen3_flag(flag, format!("{op_path}/condition/flag")) {
+                            Ok(id) => lowered.push(LoweredOp::BranchFlag {
+                                flag: id,
+                                cond: COND_LT,
+                                target: target.clone(),
+                            }),
+                            Err(err) => diagnostics.push(*err),
+                        }
+                    }
                     BranchCondition::VarEquals { var, value }
                     | BranchCondition::VarNotEquals { var, value }
                     | BranchCondition::VarLessThan { var, value }
@@ -2580,6 +2601,58 @@ mod tests {
         let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
         compile_script(&ok_var_program, &mut session, &cfg)
             .expect("accept valid Gen 3 save var 0x4000 and special var 0x800D");
+
+        // Flag ID outside Gen 3 save (0x0001..=0x095F) / special (0x4000..=0x407F) ranges fails closed
+        let bad_flag_program = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::SetFlag {
+                        flag: "flags:0xFFFF".to_string(),
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let flag_errs = compile_script(&bad_flag_program, &mut session, &cfg)
+            .expect_err("reject out-of-range Gen 3 flag ID flags:0xFFFF");
+        assert_eq!(flag_errs[0].code, "INVALID_SCRIPT_FLAG");
+        assert_eq!(
+            flag_errs[0].field_path.as_deref(),
+            Some("/blocks/0/ops/0/flag")
+        );
+        assert!(flag_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
+
+        // Valid Gen 3 save flag (0x0800) and special flag (0x4000) compile cleanly
+        let ok_flag_program = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::SetFlag {
+                        flag: "flags:0x0800".to_string(),
+                    },
+                    ScriptOp::ClearFlag {
+                        flag: "flags:0x4000".to_string(),
+                    },
+                    ScriptOp::BranchIf {
+                        condition: BranchCondition::FlagSet {
+                            flag: "flags:0x4000".to_string(),
+                        },
+                        target: "main".to_string(),
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        compile_script(&ok_flag_program, &mut session, &cfg)
+            .expect("accept valid Gen 3 save flag 0x0800 and special flag 0x4000");
     }
 
     #[test]

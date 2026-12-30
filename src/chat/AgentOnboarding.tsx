@@ -78,6 +78,8 @@ export function AgentOnboarding({
   const providerRef = useRef(provider);
   const searchSeqRef = useRef(0);
   const editsRef = useRef(0);
+  /** Settles when the last save has ended, well or not. */
+  const savingRef = useRef<Promise<unknown>>(Promise.resolve());
   providerRef.current = provider;
 
   useEffect(() => {
@@ -119,6 +121,8 @@ export function AgentOnboarding({
     if (urlError) throw urlError;
     const key = apiKeyRef.current?.value.trim() || null;
     try {
+      // A key being saved isn't in the keychain yet.
+      await savingRef.current;
       const base_url = baseUrl.trim() || null;
       return await agent.listModels({ provider, model, base_url, api_key: key });
     } catch (err) {
@@ -161,7 +165,9 @@ export function AgentOnboarding({
       if (!input) return;
       clearSecretInput();
       const edits = editsRef.current;
-      onConfigured(await agent.configure(input));
+      const save = agent.configure(input);
+      savingRef.current = save.catch(() => {});
+      onConfigured(await save);
       // An edit made meanwhile isn't saved.
       setSaved(editsRef.current === edits);
     } catch (err) {

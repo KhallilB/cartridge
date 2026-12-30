@@ -607,6 +607,28 @@ describe("AgentOnboarding model list", () => {
     await listed();
   });
 
+  it("reads once a running save has finished", async () => {
+    let finish = () => {};
+    const configure = vi.fn(
+      () =>
+        new Promise<AgentStatus>((done) => {
+          finish = () => done({ ...proxy, has_key: true });
+        }),
+    );
+    const listModels = vi.fn(async () => found(named("made-up-one")));
+    render(<AgentOnboarding agent={makeAgent({ configure, listModels })} onConfigured={vi.fn()} />);
+    typeKey("made-up-key");
+    fireEvent.change(modelBox(), { target: { value: "made-up-one" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.focus(modelBox());
+    await said(/listing models/i);
+    expect(listModels).not.toHaveBeenCalled();
+
+    await act(async () => finish());
+    await listed();
+    expect(listModels).toHaveBeenCalledWith(expect.objectContaining({ api_key: null }));
+  });
+
   it("says when not every model is listed", async () => {
     const listModels = vi.fn(async () => ({ models: [named("made-up-one")], partial: true }));
     render(

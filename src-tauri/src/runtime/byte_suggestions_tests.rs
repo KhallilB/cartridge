@@ -9,7 +9,8 @@ use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::adapters::gen3_engine::tests::{
     is_protected, retail_emerald, synthetic_emerald_fixture,
 };
-use crate::adapters::gen3_engine::Gen3Adapter;
+use crate::adapters::gen3_engine::{Gen3Adapter, GBA_ROM_BASE_ADDR};
+use crate::practice_fixture::build_practice_game_for_authoring;
 use crate::runtime::edit_reasons::{listed_names, record_names};
 use crate::runtime::entities::tests::{build_runtime, TempDir};
 use crate::runtime::registry::{CommandContext, CommandRegistry, RuntimeError};
@@ -439,6 +440,46 @@ async fn bytes_that_make_the_game_unrecognised_are_refused() {
             .await,
         "This changes Held items on MAY. Suggest it with entity_propose, so the person sees it before and after."
     );
+}
+
+/// What a list on a map holds once `more` is behind what it had, moved to empty space.
+fn longer_list(rom: &[u8], events: usize, (count, pointer): (usize, usize), more: &[u8]) -> Value {
+    let (count, pointer) = (events + count, events + pointer);
+    let held = usize::from(rom[count]) * more.len();
+    let at = u32::from_le_bytes(rom[pointer..pointer + 4].try_into().expect("four bytes"));
+    let at = at.saturating_sub(GBA_ROM_BASE_ADDR) as usize;
+    let list = [&rom[at..at + held], more].concat();
+    let free = GBA_ROM_BASE_ADDR + 0x5020;
+    json!({"patches": [
+        part("How many", count, &[rom[count] + 1]),
+        part("Where", pointer, &free.to_le_bytes()),
+        part("The list", 0x5020, &list),
+    ]})
+}
+
+#[tokio::test]
+async fn bytes_cant_add_anything_to_a_map() {
+    let (rom, adapter) = build_practice_game_for_authoring();
+    let studio = Studio::with_game("bytes-add-to-map", &rom, adapter).await;
+    // Across at 999, and a number someone there already has.
+    let mut person = rom[0x1218..0x1230].to_vec();
+    person[4..6].copy_from_slice(&999u16.to_le_bytes());
+    let to_nowhere = [1, 0, 1, 0, 0, 77, 1, 0];
+    let trigger = rom[0x2068..0x2078].to_vec();
+    let sign = [1, 0, 1, 0, 0, 0, 0, 0, 0x78, 0x20, 0, 8];
+    for (what, events, list, more) in [
+        ("person", 0x1060, (0, 4), &person[..]),
+        ("door", 0x1060, (1, 8), &to_nowhere),
+        ("trigger", 0x2020, (2, 12), &trigger),
+        ("sign", 0x2020, (3, 16), &sign),
+    ] {
+        let why = studio.refusal(longer_list(&rom, events, list, more)).await;
+        assert!(why.starts_with("This adds "), "{what}: {why}");
+        // Nothing can be added in another way yet.
+        assert!(!why.contains("authoring_reconcile"), "{what}: {why}");
+    }
+    let stored = studio.ctx.writer.list_proposals("p1").await.expect("list");
+    assert!(stored.is_empty());
 }
 
 /// Another value this field can hold, or `None` when it has none here.

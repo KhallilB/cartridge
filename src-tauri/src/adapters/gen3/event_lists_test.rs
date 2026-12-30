@@ -586,3 +586,44 @@ fn a_list_with_nothing_in_it_may_point_nowhere() {
         assert!(!game.is_known(), "one entry nowhere, {size}-byte entries");
     }
 }
+
+#[test]
+fn bytes_may_not_leave_a_door_that_leads_nowhere() {
+    const FIRST_DOOR_COUNT: usize = FIRST_EVENTS + 1;
+    // The door on `0:1`: which door it arrives at, then its map and bank.
+    const ENDS: usize = 0x2060 + 5;
+    let refused = |changes: &[(usize, u8)]| {
+        let game = Game::new();
+        let mut after = game.rom.clone();
+        for &(at, byte) in changes {
+            after[at] = byte;
+        }
+        game.adapter.why_not_as_bytes(&game.rom, &after)
+    };
+    for (what, changes) in [
+        ("no such door", &[(ENDS, 7)][..]),
+        ("no such map", &[(ENDS + 2, 9)]),
+        ("a map without doors", &[(ENDS + 2, 1)]),
+        (
+            "the door it arrives at is taken away",
+            &[(FIRST_DOOR_COUNT, 0)],
+        ),
+    ] {
+        let why = refused(changes).unwrap_or_else(|| panic!("{what}"));
+        assert!(why.contains("a door that isn't there"), "{what}: {why}");
+    }
+    for changes in [
+        &[(ENDS, 127)][..],
+        &[(ENDS + 1, 127), (ENDS + 2, 127)],
+        &[(ENDS - 5, 4)],
+    ] {
+        assert_eq!(refused(changes), None, "{changes:?}");
+    }
+    let led_nowhere = Game::with(|rom, _| rom[ENDS] = 7);
+    let mut after = led_nowhere.rom.clone();
+    after[ENDS - 5] = 4;
+    let why = led_nowhere
+        .adapter
+        .why_not_as_bytes(&led_nowhere.rom, &after);
+    assert_eq!(why, None, "it was like that before");
+}

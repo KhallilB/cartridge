@@ -15,7 +15,8 @@ use crate::adapters::gen3::derived::{
     BitsetDivisionConfig, DerivedReader, LearnsetsReader, TableDerivedConfig,
 };
 use crate::adapters::gen3::event_lists::{
-    live_event_space, problem, script_id, verify_event_lists, EventSpace, MAP_SCRIPTS,
+    live_event_space, problem, script_id, verify_event_lists, why_not_as_bytes, EventSpace,
+    MAP_SCRIPTS,
 };
 use crate::adapters::gen3::events::{
     list_map_events, read_map_event, validate_map_configs, verify_map_groups, MapEventsConfig,
@@ -953,6 +954,13 @@ impl GameAdapter for Gen3Adapter {
 
     fn script_verbs(&self) -> Vec<ScriptVerbDescriptor> {
         gen3_script_verbs()
+    }
+
+    fn why_not_as_bytes(&self, before: &[u8], after: &[u8]) -> Option<String> {
+        let (maps, cfg, _) = self.map_events_ctx().ok()?;
+        let name = |(bank, index)| self.map_names(before, maps).map_name(bank, index);
+        // A game whose maps can't be read any more is refused for that.
+        why_not_as_bytes(before, after, (maps, cfg), name).ok()?
     }
 
     fn stage_script(

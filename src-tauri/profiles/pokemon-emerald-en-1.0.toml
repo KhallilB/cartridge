@@ -484,6 +484,9 @@ directions = [
   # Look around or turn, walk in a loop (29 to 52), or copy the player (53 to 56, 59 to 62).
   { moves = [1, 23, 24, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 59, 60, 61, 62], look = ["up", "down", "left", "right"] },
 ]
+# A door to one of these goes wherever the game says while it runs.
+special_warp_maps = [[127, 127]]
+special_warp_ids = [126, 127]
 
 [tables.map_events.place_notes]
 solid = "This square is solid."

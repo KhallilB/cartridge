@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::adapters::gba_platform::FreeSpaceRange;
+use crate::adapters::gen3::events::MapEventsConfig;
 use crate::adapters::gen3::map::*;
 use crate::adapters::gen3::script_spans::{ScriptWalk, Unread};
 use crate::adapters::gen3::sprite_import::verify_descendant_span;
@@ -254,6 +255,72 @@ fn why_unread(unread: Unread, who: &str) -> String {
         Unread::Script => format!("{who} runs a script Cartridge can't read to its end"),
         Unread::TooMany => "The scripts in this game are too long to check".into(),
     }
+}
+
+/// Why bytes may not make `after` from `before`: they add to a map's list, or leave a door that
+/// leads nowhere. Neither shows in the values of a record that was there.
+pub(crate) fn why_not_as_bytes(
+    before: &[u8],
+    after: &[u8],
+    (maps, cfg): (&MapTableConfig, &MapEventsConfig),
+    name: impl Fn((usize, usize)) -> String,
+) -> Result<Option<String>, AdapterError> {
+    for (block, place) in events_blocks(before, maps)? {
+        let was = rom_slice(before, block, MAP_EVENTS_SIZE)?;
+        let now = rom_slice(after, block, MAP_EVENTS_SIZE)?;
+        for list in LISTS {
+            if list.read(now)?.count <= list.read(was)?.count {
+                continue;
+            }
+            let (one, map) = (list.one.to_lowercase(), name(place));
+            let instead = if list.count_at == SIGNS.count_at {
+                "Signs can't be added yet."
+            } else {
+                "Raw bytes can't do that."
+            };
+            return Ok(Some(format!("This adds a {one} to {map}. {instead}")));
+        }
+    }
+    let lost = doors_to_nowhere(before, maps, cfg)?;
+    let new = doors_to_nowhere(after, maps, cfg)?;
+    let new = new.into_iter().find(|door| !lost.contains(door));
+    Ok(new.map(|(place, nth)| {
+        let (nth, map) = (nth.saturating_add(1), name(place));
+        format!("After this, door {nth} on {map} would lead to a door that isn't there. Pick one that is, or leave this out.")
+    }))
+}
+
+/// The first map that has a door, and the door's number.
+type DoorAt = ((usize, usize), usize);
+
+/// Doors to a map or a door that isn't there.
+fn doors_to_nowhere(
+    rom: &[u8],
+    maps: &MapTableConfig,
+    cfg: &MapEventsConfig,
+) -> Result<BTreeSet<DoorAt>, AdapterError> {
+    let mut lost = BTreeSet::new();
+    for (block, place) in events_blocks(rom, maps)? {
+        let doors = DOORS.read(rom_slice(rom, block, MAP_EVENTS_SIZE)?)?;
+        let doors = DOORS.span(doors, rom.len()).and_then(|span| rom.get(span));
+        let doors = doors.unwrap_or_default().as_chunks::<DOOR_SIZE>().0;
+        for (nth, &[_, _, _, _, _, door, index, bank]) in doors.iter().enumerate() {
+            let is_special = cfg.special_warp_maps.contains(&(bank, index))
+                || cfg.special_warp_ids.contains(&door);
+            let to = (usize::from(bank), usize::from(index));
+            let is_map = maps.bank_sizes.get(to.0).is_some_and(|&n| to.1 < n);
+            let there = match events_block(rom, maps, to) {
+                Ok(Some(block)) if is_map => {
+                    DOORS.read(rom_slice(rom, block, MAP_EVENTS_SIZE)?)?.count
+                }
+                _ => 0,
+            };
+            if !is_special && usize::from(door) >= there {
+                lost.insert((place, nth));
+            }
+        }
+    }
+    Ok(lost)
 }
 
 /// Each list must be where rev-0 has it with no more entries, or on its own in empty free space.

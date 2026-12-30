@@ -36,6 +36,12 @@ pub struct MapEventsConfig {
     #[serde(default)]
     pub directions: Vec<LookConfig>,
     pub place_notes: Option<PlaceNotesConfig>,
+    /// (bank, map) numbers that mean a place the game picks while it runs.
+    #[serde(default)]
+    pub special_warp_maps: Vec<(u8, u8)>,
+    /// Door numbers that mean one the game picks while it runs.
+    #[serde(default)]
+    pub special_warp_ids: Vec<u8>,
 }
 
 /// What to say about where someone ends up, or how they look. A profile without it says nothing.

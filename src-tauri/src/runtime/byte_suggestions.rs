@@ -1,5 +1,6 @@
 //! `changes_propose`: new bytes, for what no record covers, with words for what they change.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -14,7 +15,7 @@ use crate::runtime::writer::{
 };
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, EntityRecord, EntitySchema, EntitySummary,
-    FieldDescriptor, GameAdapter, PlatformAdapter, StagedEdit,
+    FieldDescriptor, GameAdapter, PlatformAdapter, SchemaOperation, StagedEdit,
 };
 
 pub(super) const MAX_WORDS: usize = 200;
@@ -281,13 +282,14 @@ async fn check_bytes(
     }
     let mut patched = rom.clone();
     apply_patches(&mut patched, patches)?;
-    if let Some(why) = why_use_records(&*adapter, &rom, &patched, base) {
+    let why = why_use_records(&*adapter, &rom, &patched, base);
+    if let Some(why) = why.or_else(|| adapter.why_not_as_bytes(&rom, &patched)) {
         return Err(RuntimeError::EditRefused(why));
     }
     refuse_unrecognised(&**platform, catalog, &patched, base)
 }
 
-/// Says which record values differ in `patched`, or `None` when none do.
+/// Says which record is new or which record values differ in `patched`, or `None` when none do.
 fn why_use_records(
     adapter: &dyn GameAdapter,
     rom: &[u8],
@@ -296,6 +298,21 @@ fn why_use_records(
 ) -> Option<String> {
     let game = Game { adapter, rom, base };
     let before = read_editable(adapter, rom);
+    let mut kinds = before.iter();
+    let added = kinds.find_map(|kind| Some((kind.schema, kind.added(adapter, patched)?)));
+    if let Some((schema, new)) = added {
+        let label = if new.label.trim().is_empty() {
+            new.id.as_str()
+        } else {
+            &new.label
+        };
+        let instead = if schema.operations.contains(&SchemaOperation::Create) {
+            "Suggest it with authoring_reconcile, so its values are checked and the person sees it before approving."
+        } else {
+            "Raw bytes can't do that."
+        };
+        return Some(format!("This adds {label}. {instead}"));
+    }
     let name = |c: &Changed| name_of(adapter.schemas(), &before, c.record);
     let kinds = before.iter();
     let read = kinds.flat_map(|kind| kind.changed(adapter, patched));
@@ -452,6 +469,13 @@ fn read_editable<'a>(adapter: &'a dyn GameAdapter, rom: &[u8]) -> Vec<Kind<'a>> 
 }
 
 impl Kind<'_> {
+    /// The first record that `patched` lists and the version before it doesn't.
+    fn added(&self, adapter: &dyn GameAdapter, patched: &[u8]) -> Option<EntitySummary> {
+        let had: BTreeSet<_> = self.listed.iter().map(|record| &record.id).collect();
+        let now = adapter.list_entities(patched, &self.schema.id).ok()?;
+        now.into_iter().find(|record| !had.contains(&record.id))
+    }
+
     fn changed<'a>(
         &'a self,
         adapter: &'a dyn GameAdapter,

@@ -319,6 +319,56 @@ pub(crate) fn script_ref(rom: &[u8], ptr: u32) -> Option<FieldValue> {
     Some(FieldValue::EntityRef(script_id(offset)))
 }
 
+/// What to call the maps and scripts a record links to. Open it once per call: it reads every map.
+pub(crate) struct LinkNames<'a> {
+    maps: &'a MapTableConfig,
+    cfg: &'a MapEventsConfig,
+    names: MapNames,
+    scripts: BTreeMap<EntityId, String>,
+}
+
+impl<'a> LinkNames<'a> {
+    pub(crate) fn open(
+        rom: &[u8],
+        maps: &'a MapTableConfig,
+        cfg: &'a MapEventsConfig,
+        names: MapNames,
+    ) -> Result<Self, AdapterError> {
+        let scripts = list_scripts(rom, maps, &names)?.into_iter();
+        Ok(Self {
+            maps,
+            cfg,
+            names,
+            scripts: scripts.map(|script| (script.id, script.label)).collect(),
+        })
+    }
+
+    pub(crate) fn add_to(&self, record: &EntityRecord, names: &mut BTreeMap<String, String>) {
+        for (field, value) in &record.fields {
+            let FieldValue::EntityRef(id) = value else {
+                continue;
+            };
+            let name = match field.as_str() {
+                "map_id" | "dest_map" => self.map(id),
+                "script" => self.scripts.get(&EntityId::from(id.as_str())).cloned(),
+                _ => None,
+            };
+            if let Some(name) = name {
+                names.insert(field.clone(), name);
+            }
+        }
+    }
+
+    fn map(&self, id: &str) -> Option<String> {
+        let special = |(bank, index): &(u8, u8)| id == format!("{bank}:{index}");
+        if self.cfg.special_warp_maps.iter().any(special) {
+            return Some("A place the game picks".into());
+        }
+        let (bank, index) = parse_map_id(&id.into(), self.maps).ok()?;
+        Some(self.names.map_name(bank, index))
+    }
+}
+
 /// Each script once, named after the first who runs it.
 pub(crate) fn list_scripts(
     rom: &[u8],

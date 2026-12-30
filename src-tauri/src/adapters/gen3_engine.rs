@@ -23,7 +23,7 @@ use crate::adapters::gen3::event_lists::{
 };
 use crate::adapters::gen3::event_records::{
     added_schemas, is_in_place, list_events, list_scripts, list_sprites, lock_shared, open_people,
-    parse_sprite, read_event, read_script, script_ref, EventKind, CANT_MOVE_MAPS,
+    parse_sprite, read_event, read_script, script_ref, EventKind, LinkNames, CANT_MOVE_MAPS,
 };
 use crate::adapters::gen3::events::{
     list_map_events, parse_map_event_id, read_map_event, validate_map_configs, verify_map_groups,
@@ -529,6 +529,11 @@ impl Gen3Adapter {
         let people = tables.map_events.as_ref();
         let trainers = people.and_then(|p| tables.records.get(&p.linked_trainer_schema));
         MapNames::open(rom, maps, &self.profile.name_lists, trainers)
+    }
+
+    fn link_names(&self, rom: &[u8]) -> Option<LinkNames<'_>> {
+        let (maps, cfg, _) = self.map_events_ctx().ok()?;
+        LinkNames::open(rom, maps, cfg, self.map_names(rom, maps)).ok()
     }
 
     fn map_people<'a>(&'a self, rom: &'a [u8]) -> Option<MapPeople<'a>> {
@@ -1344,6 +1349,7 @@ struct Links<'a> {
     fighters: Option<Fighters>,
     /// Only where people, doors and triggers can be changed.
     shared_maps: Option<SharedMaps<'a>>,
+    link_names: Option<LinkNames<'a>>,
     reverse_usage: Option<ReverseUsageReader<'a>>,
     related_targets: BTreeSet<&'a str>,
     derived: Option<DerivedReader<'a>>,
@@ -1502,6 +1508,9 @@ impl Gen3Adapter {
             fighters: self.fighters(rom, schema_id),
             shared_maps: (EventKind::of(schema_id).is_some() && self.can_author_maps())
                 .then(|| self.shared_maps(rom))
+                .flatten(),
+            link_names: (EventKind::of(schema_id).is_some() && self.can_author_maps())
+                .then(|| self.link_names(rom))
                 .flatten(),
             reverse_usage,
             related_targets,
@@ -1691,8 +1700,12 @@ impl Gen3Adapter {
                     .or_else(|| links.reverse_usage.as_ref().and_then(|u| u.shared(&record))),
             ),
         };
+        let mut names = links.names.of(&record);
+        if let Some(links) = &links.link_names {
+            links.add_to(&record, &mut names);
+        }
         Ok(RecordView {
-            names: links.names.of(&record),
+            names,
             limits,
             outcome,
             record,

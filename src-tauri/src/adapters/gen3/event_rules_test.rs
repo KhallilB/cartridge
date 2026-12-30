@@ -727,3 +727,37 @@ async fn a_ref_only_means_a_record_of_the_kind_asked_for() {
         .await;
     assert!(out.ok, "{:?}", out.diagnostics);
 }
+
+#[tokio::test]
+async fn links_on_a_map_come_with_names() {
+    let project = Project::new().await;
+    let edits = json!([
+        edit("map_triggers", "0:1:0", json!({"script": link("0x001280")})),
+        edit("map_events", "0:1:0", json!({"script": link("0x001280")})),
+        edit(
+            "map_warps",
+            "0:1:0",
+            json!({"dest_map": link("127:127"), "dest_warp": u8_(127)})
+        ),
+    ]);
+    let preview = json!({"project_id": "p", "edits": edits});
+    let preview = project
+        .reg
+        .dispatch("change_preview", preview, &project.ctx)
+        .await
+        .expect("preview");
+    let names = |nth: usize, when: &str| preview["records"][nth][when]["names"].clone();
+    for nth in [0, 1] {
+        assert_eq!(
+            names(nth, "before")["script"],
+            "Person 1's script, Courtyard (0:1)"
+        );
+        assert_eq!(
+            names(nth, "after")["script"],
+            "Person 1's script, Courtyard (0:0)"
+        );
+        assert_eq!(names(nth, "after")["map_id"], "Courtyard (0:1)");
+    }
+    assert_eq!(names(2, "before")["dest_map"], "Courtyard (0:0)");
+    assert_eq!(names(2, "after")["dest_map"], "A place the game picks");
+}

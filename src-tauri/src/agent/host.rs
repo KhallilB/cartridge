@@ -12,7 +12,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::cli::chat::{ProgramChat, Question, Running};
-use crate::agent::cli::{self, CliAgent, CliKind, StartOptions};
+use crate::agent::cli::{self, CliAgent, CliKind, Effort, StartOptions};
 use crate::agent::config::{
     AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, SavedAgent,
     SecretString,
@@ -193,15 +193,16 @@ impl AgentHost {
         Ok(status)
     }
 
-    /// Saves an agent program as the chat's agent. `None` keeps the program's own default model.
+    /// Saves an agent program as the chat's agent. `None` keeps the program's own default.
     pub fn choose_cli(
         &self,
         cli: CliKind,
         model: Option<String>,
+        effort: Option<Effort>,
     ) -> Result<AgentStatus, AgentError> {
         let cli = cli::choosable(cli)?;
         let _saving = self.saving();
-        self.config.save(&SavedAgent::Cli { cli, model })?;
+        self.config.save(&SavedAgent::Cli { cli, model, effort })?;
         self.drop_other_chat()?;
         self.status()
     }
@@ -211,7 +212,11 @@ impl AgentHost {
         let cli = cli::choosable(cli)?;
         let _saving = self.saving();
         if self.config.saved()?.is_none() {
-            self.config.save(&SavedAgent::Cli { cli, model: None })?;
+            self.config.save(&SavedAgent::Cli {
+                cli,
+                model: None,
+                effort: None,
+            })?;
         }
         self.status()
     }
@@ -375,13 +380,14 @@ impl AgentHost {
                 )
                 .await
             }
-            SavedAgent::Cli { cli, model } => {
+            SavedAgent::Cli { cli, model, effort } => {
                 let question = Question {
                     turn_id: &turn_id,
                     prompt: &prompt,
                     cancel: &turn.cancel,
                 };
-                let start = self.start_program(*cli, model.clone(), &project_id, &turn.program);
+                let start =
+                    self.start_program(*cli, model.clone(), *effort, &project_id, &turn.program);
                 let on_text = |text: &str| self.emit_text(&project_id, &turn_id, text);
                 let (answer, ended) = turn.program.ask(start, question, on_text).await;
                 chat_ended = ended;
@@ -432,6 +438,7 @@ impl AgentHost {
         &self,
         cli: CliKind,
         model: Option<String>,
+        effort: Option<Effort>,
         project_id: &str,
         chat: &ProgramChat,
     ) -> Result<Running, AgentError> {
@@ -452,6 +459,7 @@ impl AgentHost {
             helper,
             manifest: key.manifest_path().to_owned(),
             model,
+            effort,
         };
         let chat = cli::start(cli, options).await?;
         Ok(Running { chat, key, hold })

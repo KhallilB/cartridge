@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
+use tauri::test::{mock_builder, mock_context, noop_assets};
+use tauri::Manager;
 
 #[cfg(unix)]
 use futures_util::FutureExt;
@@ -15,7 +17,7 @@ use futures_util::FutureExt;
 use super::as_linked;
 #[cfg(unix)]
 use super::process_tests::{assert_ends, Lifeline, Script};
-use super::{find, look, startable, AgentModel, AgentState, Billing, CliAgent, CliKind};
+use super::{find, look, startable, AgentModel, AgentState, Billing, CliAgent, CliKind, Effort};
 use crate::agent::config::{AgentConfigStore, AgentError};
 use crate::agent::config_tests::MemorySecretStore;
 #[cfg(unix)]
@@ -24,6 +26,7 @@ use crate::agent::host_tests::setup_host;
 #[cfg(unix)]
 use crate::mcp::chat_key::ChatKeys;
 use crate::mcp::outside_agents::AgentPlaces;
+use crate::runtime::bridge::agent_choose_cli;
 
 /// A file that can be started, as far as finding it goes.
 fn put(folder: &tempfile::TempDir, name: &str) -> PathBuf {
@@ -137,6 +140,8 @@ fn model() -> AgentModel {
         id: "made-up".into(),
         name: "Made Up".into(),
         is_default: true,
+        efforts: vec![Effort::Low, Effort::Xhigh],
+        default_effort: Some(Effort::Low),
     }
 }
 
@@ -307,7 +312,7 @@ fn each_agent_command_takes_exactly_its_known_arguments() {
 
     let known: [(&str, &[&str]); 11] = [
         ("agent_cancel_turn", &[]),
-        ("agent_choose_cli", &["kind", "model"]),
+        ("agent_choose_cli", &["kind", "model", "effort"]),
         ("agent_choose_first_cli", &["kind"]),
         ("agent_cli_check", &["kind"]),
         ("agent_configure", &["input"]),
@@ -320,6 +325,20 @@ fn each_agent_command_takes_exactly_its_known_arguments() {
     ];
     let known = known.map(|(name, names)| (name, names.to_vec()));
     assert_eq!(taken, BTreeMap::from(known));
+}
+
+#[tokio::test]
+async fn the_window_saves_the_effort_with_the_agent() {
+    let (dir, host, ..) = setup_host("effort-chosen").await;
+    let app = mock_builder()
+        .manage(host)
+        .build(mock_context(noop_assets()))
+        .expect("app");
+    let model = Some("made-up-model".to_owned());
+    let effort = Some(Effort::High);
+    let saved = agent_choose_cli(CliKind::Codex, model, effort, app.state()).expect("saved");
+    assert_eq!(saved.effort, effort);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -362,7 +381,10 @@ fn an_agent_reaches_the_window_in_the_shape_it_reads() {
             state,
             models: vec![model()],
         };
-        let models = json!([{ "id": "made-up", "name": "Made Up", "is_default": true }]);
+        let models = json!([{
+            "id": "made-up", "name": "Made Up", "is_default": true,
+            "efforts": ["low", "xhigh"], "default_effort": "low",
+        }]);
         let shape = json!({ "kind": "claude_code", "state": shape, "models": models });
         assert_eq!(serde_json::to_value(agent).expect("json"), shape);
     }
@@ -429,31 +451,38 @@ fn ready_stand_in() -> CliAgent {
             id: "made-up".into(),
             name: "Made Up".into(),
             is_default: false,
+            efforts: Vec::new(),
+            default_effort: None,
         }],
     }
 }
 
-/// Whether a chat started the stand-in. It ends without a reply.
+/// How a chat started the stand-in, if it did. It ends without a reply.
 #[cfg(unix)]
-async fn chat_starts_it(
+async fn chat_start(
     host: Arc<AgentHost>,
+    effort: Option<Effort>,
     folder: &tempfile::TempDir,
     helper: PathBuf,
     log: &Path,
-) -> bool {
+) -> Option<String> {
     let (keys, key_folder) = (ChatKeys::default(), folder.path().to_owned());
     let host = Arc::into_inner(host).expect("the only one");
     let host = host.with_programs(move |project, agent| {
         Ok((keys.open(&key_folder, 1, project, agent)?, helper.clone()))
     });
-    host.choose_cli(CliKind::ClaudeCode, None).expect("chosen");
+    host.choose_cli(CliKind::ClaudeCode, None, effort)
+        .expect("chosen");
     let question = AgentSendInput {
         project_id: "proj-1".into(),
         prompt: "made up".into(),
     };
     host.send_message(question).await.expect_err("no reply");
     let asked = std::fs::read_to_string(log).expect("log");
-    asked.lines().any(|line| line.contains("--mcp-config="))
+    let mut starts = asked.lines();
+    starts
+        .find(|line| line.contains("--mcp-config="))
+        .map(str::to_owned)
 }
 
 #[cfg(unix)]
@@ -469,7 +498,8 @@ async fn the_chosen_program_serves_the_check_the_models_and_the_chat() {
     let looked = host.check_cli(CliKind::ClaudeCode, &helper).await;
 
     assert_eq!(looked, Ok(ready_stand_in()));
-    assert!(chat_starts_it(host, &folder, helper, &log).await);
+    let start = chat_start(host, None, &folder, helper, &log).await;
+    assert!(start.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -493,7 +523,8 @@ async fn a_damaged_list_of_programs_leaves_the_usual_search_working() {
     let looked = host.check_cli(CliKind::ClaudeCode, &helper).await;
 
     assert_eq!(looked, Ok(ready_stand_in()));
-    assert!(chat_starts_it(host, &folder, helper, &log).await);
+    let start = chat_start(host, None, &folder, helper, &log).await;
+    assert!(start.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -663,6 +694,38 @@ fn the_pick_is_kept_when_the_link_beside_it_leads_elsewhere() {
     assert_eq!(as_linked(CliKind::Codex, &picked), picked);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chat_passes_the_saved_effort_and_nothing_without_one() {
+    for effort in [Some(Effort::Xhigh), None] {
+        let (dir, host, ..) = setup_host("effort-used").await;
+        let folder = tempfile::tempdir().expect("folder");
+        let (program, log) = stand_in_claude(&folder, "claude");
+        host.set_program(CliKind::ClaudeCode, &program)
+            .expect("picked");
+        let helper = put(&folder, "helper");
+
+        let start = chat_start(host, effort, &folder, helper, &log).await;
+
+        let start = start.expect("started");
+        let passed = start.split(' ').find(|word| word.contains("effort"));
+        assert_eq!(passed, effort.map(|_| "--effort=xhigh"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// `ultra` hands work to other agents, which a chat may not do.
+#[test]
+fn a_level_cartridge_does_not_know_is_refused() {
+    let read = |level: &str| serde_json::from_value::<Effort>(json!(level)).ok();
+    for level in ["none", "minimal", "low", "medium", "high", "xhigh", "max"] {
+        assert_eq!(json!(read(level)), json!(level));
+    }
+    for level in ["ultra", "persistent", "made-up", "", "High"] {
+        assert_eq!(read(level), None, "{level}");
+    }
+}
+
 /// A blank id or name would make the window refuse everything about the agent.
 #[tokio::test]
 async fn a_model_with_a_blank_id_or_name_is_left_out() {
@@ -670,6 +733,8 @@ async fn a_model_with_a_blank_id_or_name_is_left_out() {
         id: id.into(),
         name: name.into(),
         is_default: false,
+        efforts: Vec::new(),
+        default_effort: None,
     };
     let listed = vec![blank("", "No id"), blank("no-name", " "), model()];
 

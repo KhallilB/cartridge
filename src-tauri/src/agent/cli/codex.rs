@@ -10,7 +10,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use super::process::{run, AgentProcess, Launch};
-use super::{AgentModel, AgentState, Billing, CliKind, StartOptions, SERVER_NAME};
+use super::{AgentModel, AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::Codex);
@@ -92,14 +92,28 @@ pub(super) async fn models_with(codex: Command<'_>) -> Result<Vec<AgentModel>, A
         models.retain(|model| bundled.iter().any(|own| own["slug"] == model["id"]));
     }
     let chosen = &settings["model"];
+    let own_effort = &settings["model_reasoning_effort"];
     let models = models.iter().map(|model| {
         Some(AgentModel {
             id: model["id"].as_str()?.into(),
             name: model["displayName"].as_str()?.into(),
             is_default: *chosen == model["id"] || (chosen.is_null() && model["isDefault"] == true),
+            efforts: efforts(model),
+            default_effort: Effort::known(match own_effort {
+                Value::Null => &model["defaultReasoningEffort"],
+                own => own,
+            }),
         })
     });
     models.collect::<Option<_>>().ok_or_else(unreadable)
+}
+
+fn efforts(model: &Value) -> Vec<Effort> {
+    let levels = model["supportedReasoningEfforts"].as_array();
+    let levels = levels.into_iter().flatten();
+    levels
+        .filter_map(|level| Effort::known(&level["reasoningEffort"]))
+        .collect()
 }
 
 pub async fn start(options: StartOptions) -> Result<Chat, AgentError> {
@@ -153,7 +167,22 @@ pub(super) async fn start_with(
     if !servers.iter().any(|s| is_ours(s) && has_tools(s)) {
         return Err(stopped("Codex could not reach Cartridge's tools."));
     }
-    Ok(Chat { server, thread })
+    let effort = match options.effort {
+        Some(effort) => listed_effort(&mut server, &started["model"], effort).await,
+        None => None,
+    };
+    Ok(Chat {
+        server,
+        thread,
+        effort,
+    })
+}
+
+/// `None` leaves Codex its own default, as a level the model lacks could fail every message.
+async fn listed_effort(server: &mut Server, model: &Value, effort: Effort) -> Option<Effort> {
+    let models = server.ask_list("model/list", json!({})).await.ok()?;
+    let model = models.iter().find(|listed| listed["id"] == *model)?;
+    efforts(model).contains(&effort).then_some(effort)
 }
 
 /// Codex ignores some requests to turn a feature off, without saying so.
@@ -305,6 +334,7 @@ impl Server {
 pub struct Chat {
     server: Server,
     thread: Value,
+    effort: Option<Effort>,
 }
 
 impl Chat {
@@ -317,7 +347,10 @@ impl Chat {
         // Codex adds the person's skill file for a `$name`, unless a space nobody sees is in it.
         let prompt = prompt.replace('$', "$\u{200B}");
         let input = json!({ "type": "text", "text": prompt });
-        let message = json!({ "threadId": self.thread, "input": [input] });
+        let mut message = json!({ "threadId": self.thread, "input": [input] });
+        if let Some(effort) = self.effort {
+            message["effort"] = json!(effort);
+        }
         let asked = self.server.send("turn/start", message)?;
         let mut reply = Reply::default();
         // `Null` until Codex has named the turn that answers this message.

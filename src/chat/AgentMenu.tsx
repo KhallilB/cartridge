@@ -4,7 +4,7 @@ import type { CliAgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, CliAgent, CliKind } from "../ipc/types";
 import { OWN_DEFAULT, modelChoices } from "./AgentPicker";
-import { BILLED, CLI_KINDS, CLI_NAMES, agentLabel } from "./agents";
+import { BILLED, CLI_KINDS, CLI_NAMES, agentLabel, effortFor } from "./agents";
 
 type Looks = Partial<Record<CliKind, CliAgent>>;
 
@@ -86,7 +86,9 @@ export function AgentMenu(props: AgentMenuProps) {
 
   const choose = async (kind: CliKind, model: string) => {
     try {
-      onStatus(await agents.choose(kind, model === OWN_DEFAULT ? null : model));
+      onStatus(
+        await agents.choose(kind, model === OWN_DEFAULT ? null : model, effortFor(status, kind)),
+      );
     } catch (err) {
       onError(parseErrorPayload(err).message);
     }

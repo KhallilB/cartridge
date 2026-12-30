@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
@@ -88,11 +89,35 @@ pub enum AgentState {
     HelperMissing,
 }
 
+/// How hard a model thinks. Agents name others too: Codex's `ultra` hands work to other agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effort {
+    #[serde(rename = "none")]
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl Effort {
+    /// `None` for a level Cartridge doesn't know, so that it is never offered.
+    fn known(level: &Value) -> Option<Self> {
+        Self::deserialize(level).ok()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentModel {
     pub id: String,
     pub name: String,
     pub is_default: bool,
+    pub efforts: Vec<Effort>,
+    /// `None` if the agent names none that Cartridge knows.
+    pub default_effort: Option<Effort>,
 }
 
 /// agy can't be kept to Cartridge's tools yet, so no screen or command may pick it.
@@ -144,6 +169,7 @@ pub struct StartOptions {
     /// Holds the chat's key. Pass its path on, never what is in it.
     pub manifest: PathBuf,
     pub model: Option<String>,
+    pub effort: Option<Effort>,
 }
 
 /// One running agent program and its conversation.

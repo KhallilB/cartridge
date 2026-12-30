@@ -28,11 +28,13 @@ const NOTHING_SAVED: AgentStatus = {
   base_url: null,
   has_key: false,
   cli: null,
+  effort: null,
 };
 const codexSaved: AgentStatus = {
   ...NOTHING_SAVED,
   configured: true,
   cli: "codex",
+  effort: null,
   model: "made-up-model",
 };
 
@@ -76,8 +78,8 @@ function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup 
       state: states[kind] ?? READY,
       models: [],
     })),
-    choose: vi.fn<CliAgentAccess["choose"]>(async (cli, model) => {
-      status = { ...NOTHING_SAVED, configured: true, cli, model };
+    choose: vi.fn<CliAgentAccess["choose"]>(async (cli, model, effort) => {
+      status = { ...NOTHING_SAVED, configured: true, cli, model, effort };
       return status;
     }),
     // As the host does: only over nothing, and always with the agent's default model.
@@ -189,7 +191,15 @@ describe("first use", () => {
 
   it("asks the agent it picks only once, until the menu is opened", async () => {
     const { cliAgents } = agentApp();
-    const models = [{ id: "made-large", name: "Made-up Large", isDefault: true }];
+    const models = [
+      {
+        id: "made-large",
+        name: "Made-up Large",
+        isDefault: true,
+        efforts: [],
+        defaultEffort: null,
+      },
+    ];
     cliAgents.check.mockImplementation(async (kind) => ({ kind, state: READY, models }));
     const used = await button("Change agent or model: Claude Code · Made-up Large");
     await settle();

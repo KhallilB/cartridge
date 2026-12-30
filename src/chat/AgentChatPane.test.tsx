@@ -21,6 +21,7 @@ function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
       base_url: input.base_url ?? null,
       has_key: true,
       cli: null,
+      effort: null,
     })),
     status: vi.fn(async () => ({
       configured: true,
@@ -29,6 +30,7 @@ function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
       base_url: null,
       has_key: true,
       cli: null,
+      effort: null,
     })),
     testConnection: vi.fn(async () => ({
       ok: true,
@@ -60,6 +62,7 @@ const SET_UP: AgentStatus = {
   base_url: null,
   has_key: true,
   cli: null,
+  effort: null,
 };
 
 const makeProp = (id: string, entityId: string, val: number): ProposalSummary => ({
@@ -483,6 +486,7 @@ describe("AgentChatPane", () => {
           base_url: null,
           has_key: false,
           cli: null,
+          effort: null,
         }}
         onSetUpAgent={onSetUpAgent}
       />,

@@ -1,5 +1,5 @@
 import type { CliAgentAccess } from "../ipc/client";
-import type { AgentStatus, CliAgent, CliKind } from "../ipc/types";
+import type { AgentStatus, CliAgent, CliKind, Effort } from "../ipc/types";
 
 export const CLI_NAMES = { claude_code: "Claude Code", codex: "Codex" } as const;
 /** What the person runs, since Cartridge never signs in for them. */
@@ -20,6 +20,10 @@ export function agentLabel(status: AgentStatus | null): string | null {
   const name = status?.cli && CLI_NAMES[status.cli];
   return [name, status?.model].filter(Boolean).join(" · ") || null;
 }
+
+/** The saved effort, if it was chosen for this agent. */
+export const effortFor = (status: AgentStatus | null, kind: CliKind): Effort | null =>
+  status?.cli === kind ? status.effort : null;
 
 export interface SharedChecks extends CliAgentAccess {
   /** The next check of this agent takes this answer and starts nothing. */
@@ -47,9 +51,9 @@ export function shareChecks(agents: CliAgentAccess): SharedChecks {
   let pickedByHand = false;
   return {
     ...agents,
-    choose(kind, model) {
+    choose(kind, model, effort) {
       pickedByHand = true;
-      return agents.choose(kind, model);
+      return agents.choose(kind, model, effort);
     },
     // Whoever picked by hand had a menu already, so a kept answer would be heard late.
     answerNext: (found) => void (pickedByHand || next.set(found.kind, found)),

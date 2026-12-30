@@ -225,6 +225,7 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     base_url: "http://127.0.0.1:11434/v1",
     has_key: false,
     cli: null,
+    effort: null,
   };
 
   const head = () => worlds.length - 1;
@@ -553,6 +554,7 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
         base_url: input.base_url ?? null,
         has_key: Boolean(input.api_key),
         cli: null,
+        effort: null,
       };
       return agentStatus;
     },

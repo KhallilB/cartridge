@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::agent::cli::CliKind;
+use crate::agent::cli::{CliKind, Effort};
 use crate::runtime::registry::ErrorPayload;
 
 pub const AGENT_CONFIG_FILENAME: &str = "agent-config.json";
@@ -215,6 +215,9 @@ pub enum SavedAgent {
         /// `None` means the agent's own default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// `None` means the agent's own default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Effort>,
     },
     Api(AgentConfig),
 }
@@ -251,6 +254,8 @@ pub struct AgentStatus {
     /// The agent program the chat uses, instead of a provider.
     #[serde(default)]
     pub cli: Option<CliKind>,
+    #[serde(default)]
+    pub effort: Option<Effort>,
 }
 
 #[derive(Clone)]
@@ -356,11 +361,12 @@ impl AgentConfigStore {
     pub fn status(&self) -> Result<AgentStatus, AgentError> {
         let cfg = match self.saved()? {
             None => return Ok(AgentStatus::default()),
-            Some(SavedAgent::Cli { cli, model }) => {
+            Some(SavedAgent::Cli { cli, model, effort }) => {
                 return Ok(AgentStatus {
                     configured: true,
                     model,
                     cli: Some(cli),
+                    effort,
                     ..AgentStatus::default()
                 });
             }
@@ -420,6 +426,7 @@ fn status_from(cfg: AgentConfig, has_key: bool) -> AgentStatus {
         base_url: cfg.base_url,
         has_key,
         cli: None,
+        effort: None,
     }
 }
 

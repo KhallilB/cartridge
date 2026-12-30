@@ -175,7 +175,7 @@ impl App {
             .to_string_lossy()
             .into_owned();
         self.host
-            .choose_cli(CliKind::Scripted, Some(model))
+            .choose_cli(CliKind::Scripted, Some(model), None)
             .expect("choose");
     }
 
@@ -577,7 +577,7 @@ async fn a_message_already_on_its_way_starts_nothing_after_quitting() {
     let chat = ProgramChat::default();
     let start = app
         .host
-        .start_program(CliKind::Scripted, Some(model), "p1", &chat);
+        .start_program(CliKind::Scripted, Some(model), None, "p1", &chat);
 
     assert_eq!(start.await.err(), Some(AgentError::Cancelled));
     assert!(app.key_files().is_empty());
@@ -591,7 +591,7 @@ async fn nothing_starts_after_quitting_gave_up_waiting_for_a_program() {
     let chat = ProgramChat::default();
     let start = || {
         app.host
-            .start_program(CliKind::Scripted, model.clone(), "p1", &chat)
+            .start_program(CliKind::Scripted, model.clone(), None, "p1", &chat)
     };
     let stuck = start().await.unwrap_or_else(|e| panic!("start: {e}"));
 

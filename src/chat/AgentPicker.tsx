@@ -14,7 +14,7 @@ import type { AgentStatus, CliAgent, CliKind, CliModel } from "../ipc/types";
 import { ByHand, TerminalAgents } from "../mcp/TerminalAgents";
 import { SlimAlert } from "../ui/SlimAlert";
 import { AgentOnboarding } from "./AgentOnboarding";
-import { BILLED, CLI_NAMES, SIGN_IN } from "./agents";
+import { BILLED, CLI_NAMES, SIGN_IN, effortFor } from "./agents";
 import "./chat.css";
 
 const CHOICES = [
@@ -109,7 +109,7 @@ export function AgentPicker(props: AgentPickerProps) {
   const choose = async (kind: CliKind, model: string | null) => {
     setError(null);
     try {
-      onStatus(await agents.choose(kind, model));
+      onStatus(await agents.choose(kind, model, effortFor(status, kind)));
     } catch (err) {
       setError(parseErrorPayload(err).message);
     }

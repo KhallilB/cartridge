@@ -8,7 +8,7 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::oneshot;
 
-use crate::agent::cli::{choosable, CliAgent, CliKind};
+use crate::agent::cli::{choosable, CliAgent, CliKind, Effort};
 use crate::agent::config::{AgentConfigureInput, AgentStatus};
 use crate::agent::host::{AgentHost, AgentSendInput, AgentTurnReply};
 use crate::agent::local::{find_models, local_client, LocalModel, LOCAL_SERVERS};
@@ -125,9 +125,12 @@ pub async fn agent_cli_check(
 pub fn agent_choose_cli(
     kind: CliKind,
     model: Option<String>,
+    effort: Option<Effort>,
     agent: State<'_, Arc<AgentHost>>,
 ) -> Result<AgentStatus, ErrorPayload> {
-    agent.choose_cli(kind, model).map_err(|e| e.to_payload())
+    agent
+        .choose_cli(kind, model, effort)
+        .map_err(|e| e.to_payload())
 }
 
 /// First use's pick: it never replaces what is saved, and takes the agent's default model.

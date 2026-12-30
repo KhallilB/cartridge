@@ -17,6 +17,7 @@ import type {
   CommandMeta,
   DerivedListItem,
   DerivedValue,
+  Effort,
   EnableStorageAction,
   EntitySchema,
   EntitySchemasResponse,
@@ -1037,8 +1038,22 @@ export function parseAgentStatus(raw: unknown): ParseResult<AgentStatus> {
   if (!isNullableStr(model) || !isNullableStr(base_url)) return fail("invalid AgentStatus fields");
   const cli = raw.cli ?? null;
   if (cli !== null && !isCliKind(cli)) return fail("invalid AgentStatus.cli");
-  return ok({ configured: raw.configured, provider, model, base_url, has_key: raw.has_key, cli });
+  const effort = raw.effort ?? null;
+  if (effort !== null && !isEffort(effort)) return fail("invalid AgentStatus.effort");
+  const { configured, has_key } = raw;
+  return ok({ configured, provider, model, base_url, has_key, cli, effort });
 }
+
+const EFFORTS: ReadonlySet<unknown> = new Set<Effort>([
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+const isEffort = (v: unknown): v is Effort => EFFORTS.has(v);
 
 const isCliKind = (v: unknown): v is CliKind => v === "claude_code" || v === "codex";
 
@@ -1058,12 +1073,15 @@ function parseCliState(raw: unknown): ParseResult<CliState> {
 }
 
 function parseCliModel(raw: unknown): ParseResult<CliModel> {
-  return isRecord(raw) &&
-    isNonEmpty(raw.id) &&
-    isNonEmpty(raw.name) &&
-    typeof raw.is_default === "boolean"
-    ? ok({ id: raw.id, name: raw.name, isDefault: raw.is_default })
-    : fail("invalid agent model");
+  if (!isRecord(raw)) return fail("invalid agent model");
+  const { id, name, is_default: isDefault, default_effort: defaultEffort } = raw;
+  if (!isNonEmpty(id) || !isNonEmpty(name) || typeof isDefault !== "boolean")
+    return fail("invalid agent model");
+  if (defaultEffort !== null && !isEffort(defaultEffort)) return fail("invalid default effort");
+  const efforts = parseArray(raw.efforts, "efforts", (level) =>
+    isEffort(level) ? ok(level) : fail("invalid effort"),
+  );
+  return efforts.ok ? ok({ id, name, isDefault, efforts: efforts.value, defaultEffort }) : efforts;
 }
 
 export function parseCliAgent(raw: unknown): ParseResult<CliAgent> {

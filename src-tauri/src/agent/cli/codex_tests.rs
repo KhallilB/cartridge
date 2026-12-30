@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use super::codex::{check_with, models_with, start_with, Chat};
 use super::process::Launch;
 use super::process_tests::{Script, DEADLINE};
-use super::{AgentState, Billing, CliKind, StartOptions, SERVER_NAME};
+use super::{AgentState, Billing, CliKind, Effort, StartOptions, SERVER_NAME};
 use crate::agent::config::AgentError;
 
 const NOT_LIMITED: AgentError = AgentError::NotLimited(CliKind::Codex);
@@ -55,11 +55,20 @@ impl Codex {
     }
 
     async fn start(&self) -> Result<Chat, AgentError> {
+        self.start_with(Some("made-up-model"), None).await
+    }
+
+    async fn start_with(
+        &self,
+        model: Option<&str>,
+        effort: Option<Effort>,
+    ) -> Result<Chat, AgentError> {
         let options = StartOptions {
             program: PathBuf::new(),
             helper: "made up/helper".into(),
             manifest: "made up/chat.json".into(),
-            model: Some("made-up-model".into()),
+            model: model.map(str::to_owned),
+            effort,
         };
         let launch = |args| self.launch(args);
         let started = start_with(&launch, options);
@@ -100,6 +109,8 @@ fn ours() -> Value {
 
 /// What Codex answers before the first message. By default every limit holds.
 struct Answers {
+    /// The model it expects to be asked for.
+    model: Value,
     thread: Value,
     features: Value,
     servers: Value,
@@ -116,8 +127,10 @@ impl Default for Answers {
             feature("old_feature", "removed"),
         ];
         Self {
+            model: json!("made-up-model"),
             thread: json!({
                 "thread": { "id": "t1", "environments": [] },
+                "model": "made-up-model",
                 "approvalPolicy": "never",
                 "sandbox": { "type": "readOnly" },
             }),
@@ -141,7 +154,7 @@ impl Answers {
             "ephemeral": true,
             "environments": [],
             "sandbox": "read-only",
-            "model": "made-up-model",
+            "model": self.model,
         });
         let mut thread = answers(2, "thread/start", self.thread);
         thread[0] = json!({ "expect": limits.to_string() });
@@ -281,6 +294,142 @@ async fn lists_models_without_a_message() {
     // Models that a settings file adds belong to another service.
     let models = list(json!({ "model": "large", "model_catalog_json": "/made/up.json" })).await;
     assert_eq!(models, named(&[("small", false), ("large", true)]));
+}
+
+#[tokio::test]
+async fn lists_the_efforts_cartridge_knows() {
+    let level = |level: &str| json!({ "reasoningEffort": level, "description": "Made up" });
+    let model = |id: &str, default: &str, levels: &[&str]| {
+        json!({
+            "id": id, "displayName": id, "hidden": false, "isDefault": false,
+            "defaultReasoningEffort": default,
+            "supportedReasoningEfforts": levels.iter().map(|&l| level(l)).collect::<Vec<_>>(),
+        })
+    };
+    let listed = json!([
+        model("some", "low", &["none", "low", "ultra", "persistent"]),
+        model("handing-on", "ultra", &["ultra"]),
+        { "id": "silent", "displayName": "silent", "hidden": false },
+    ]);
+    let list = async |settings: Value| {
+        let account = json!({ "account": { "type": "chatgpt" } });
+        let steps = [
+            answers(1, "initialize", json!({})),
+            answers(2, "model/list", json!({ "data": listed })),
+            answers(3, "config/read", json!({ "config": settings })),
+            answers(4, "account/read", account),
+        ];
+        let codex = Codex::new(steps.concat());
+        let models = models_with(&|args| codex.launch(args)).await;
+        let models = models.expect("models").into_iter();
+        models
+            .map(|m| (m.efforts, m.default_effort))
+            .collect::<Vec<_>>()
+    };
+
+    let known = vec![Effort::Off, Effort::Low];
+    assert_eq!(
+        list(json!({})).await,
+        [
+            (known.clone(), Some(Effort::Low)),
+            (vec![], None),
+            (vec![], None)
+        ]
+    );
+    // With nothing passed, Codex uses the person's own setting before the model's.
+    for (own, default) in [("none", Some(Effort::Off)), ("ultra", None)] {
+        let models = list(json!({ "model_reasoning_effort": own })).await;
+        assert_eq!(models[0], (known.clone(), default));
+    }
+}
+
+/// How a message is sent at this effort, once Codex has answered `model/list` with this.
+async fn sent_at(
+    model: Option<&str>,
+    effort: Effort,
+    listed: Value,
+    sent: Value,
+) -> Result<String, AgentError> {
+    let mut message = begins(7, "one");
+    let mut params = json!({
+        "threadId": "t1", "input": [{ "type": "text", "text": "made-up question" }],
+    });
+    if !sent.is_null() {
+        params["effort"] = sent;
+    }
+    // Whole, so that a level nobody expects fails it too.
+    let request = json!({ "id": 7, "method": "turn/start", "params": params });
+    message[0] = json!({ "expect": request.to_string() });
+    message.push(json!({ "print": [whole("a", "Done"), completed("one")] }));
+    let asked = Answers {
+        model: json!(model),
+        ..Answers::default()
+    };
+    let steps = [asked.steps(), answers(6, "model/list", listed), message];
+    let codex = Codex::new(steps.concat());
+    let mut chat = codex.start_with(model, Some(effort)).await.expect("start");
+    send(&mut chat, |_| {}).await
+}
+
+#[tokio::test]
+async fn passes_an_effort_only_while_the_model_lists_it() {
+    let lists = |id: &str| {
+        let levels = json!([{ "reasoningEffort": "high" }, { "reasoningEffort": "low" }]);
+        json!({ "data": [{ "id": id, "supportedReasoningEfforts": levels }] })
+    };
+    let named = Some("made-up-model");
+    for (model, effort, listed, sent) in [
+        (named, Effort::High, lists("made-up-model"), json!("high")),
+        // Codex says which model its default is.
+        (None, Effort::High, lists("made-up-model"), json!("high")),
+        (named, Effort::Max, lists("made-up-model"), Value::Null),
+        (named, Effort::High, lists("another-model"), Value::Null),
+        // What an error looks like: the chat goes on at Codex's own default.
+        (named, Effort::High, Value::Null, Value::Null),
+    ] {
+        let reply = sent_at(model, effort, listed.clone(), sent).await;
+        assert_eq!(
+            reply.as_deref(),
+            Ok("Done"),
+            "{model:?} {effort:?} {listed}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_message_carries_the_effort() {
+    let levels = json!([{ "reasoningEffort": "high" }]);
+    let listed =
+        json!({ "data": [{ "id": "made-up-model", "supportedReasoningEfforts": levels }] });
+    let mut steps = [Answers::default().steps(), answers(6, "model/list", listed)].concat();
+    for (id, turn) in [(7, "one"), (8, "two")] {
+        let mut message = begins(id, turn);
+        message[0] = json!({ "expect": "\"effort\":\"high\"" });
+        steps.extend(message);
+        let reply = json!({ "type": "agentMessage", "id": turn, "text": turn });
+        steps.push(json!({ "print": [item("item/completed", turn, reply), completed(turn)] }));
+    }
+    let codex = Codex::new(steps);
+    let chat = codex.start_with(Some("made-up-model"), Some(Effort::High));
+    let mut chat = chat.await.expect("start");
+
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok("one"));
+    assert_eq!(send(&mut chat, |_| {}).await.as_deref(), Ok("two"));
+}
+
+#[tokio::test]
+async fn a_chat_that_is_not_limited_asks_for_no_models() {
+    let folder = tempfile::tempdir().expect("folder");
+    let asked = folder.path().join("asked");
+    let mut open = Answers::default();
+    open.settings["web_search"] = json!("live");
+    let mut list = answers(6, "model/list", json!({ "data": [] }));
+    list.insert(1, json!({ "record": { "to": asked, "env": [] } }));
+    let codex = Codex::new([open.steps(), list].concat());
+
+    let started = codex.start_with(Some("made-up-model"), Some(Effort::High));
+    assert_eq!(started.await.err(), Some(NOT_LIMITED));
+    assert!(!asked.exists(), "asked for the models first");
 }
 
 #[tokio::test]

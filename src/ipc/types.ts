@@ -409,10 +409,17 @@ export type CliState =
   | { readonly status: "signed_out" | "not_found" | "helper_missing" }
   | { readonly status: "unusable"; readonly reason: string };
 
+/** How hard a model thinks, from least to most. */
+export type Effort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
 export interface CliModel {
   readonly id: string;
   readonly name: string;
   readonly isDefault: boolean;
+  /** Empty offers no choice. */
+  readonly efforts: readonly Effort[];
+  /** Null when the agent doesn't name one. */
+  readonly defaultEffort: Effort | null;
 }
 
 export interface CliAgent {
@@ -430,6 +437,8 @@ export interface AgentStatus {
   readonly has_key: boolean;
   /** The agent program the chat uses, instead of a provider. */
   readonly cli: CliKind | null;
+  /** Null means the agent's own default. */
+  readonly effort: Effort | null;
 }
 
 /** A model served by an app on this computer. */

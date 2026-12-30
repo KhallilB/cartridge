@@ -663,6 +663,8 @@ describe("AgentOnboarding model list", () => {
     fireEvent.focus(modelBox());
     await before.answer(found(named("made-up-stale")));
     noList();
+    // The new read still counts as running.
+    expect(screen.getByText(/listing models/i)).toBeTruthy();
     await after.answer(found(named("made-up-fresh")));
     expect((await openList()).map((row) => row.textContent)).toEqual(["made-up-fresh"]);
   });

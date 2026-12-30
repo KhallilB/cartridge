@@ -196,10 +196,27 @@ pub fn encode_4bpp(indices: &[u8], width: usize, height: usize) -> Result<Vec<u8
     for ty in 0..tiles_high {
         for tx in 0..tiles_wide {
             for line in 0..TILE_SIDE {
-                let row_start = (ty * TILE_SIDE + line) * width + tx * TILE_SIDE;
+                let y = ty
+                    .checked_mul(TILE_SIDE)
+                    .and_then(|v| v.checked_add(line))
+                    .ok_or_else(|| codec("4bpp row offset overflow"))?;
+                let row_start = y
+                    .checked_mul(width)
+                    .and_then(|v| tx.checked_mul(TILE_SIDE).and_then(|x| v.checked_add(x)))
+                    .ok_or_else(|| codec("4bpp pixel offset overflow"))?;
                 for pair in 0..4 {
-                    let left = indices[row_start + pair * 2];
-                    let right = indices[row_start + pair * 2 + 1];
+                    let left_idx = row_start
+                        .checked_add(pair * 2)
+                        .ok_or_else(|| codec("4bpp index overflow"))?;
+                    let right_idx = left_idx
+                        .checked_add(1)
+                        .ok_or_else(|| codec("4bpp index overflow"))?;
+                    let left = *indices
+                        .get(left_idx)
+                        .ok_or_else(|| codec("4bpp index out of bounds"))?;
+                    let right = *indices
+                        .get(right_idx)
+                        .ok_or_else(|| codec("4bpp index out of bounds"))?;
                     if left >= COLORS_PER_PALETTE as u8 || right >= COLORS_PER_PALETTE as u8 {
                         return Err(codec("4bpp palette index exceeds 15"));
                     }
@@ -243,7 +260,23 @@ pub fn compress_lz77(data: &[u8], vram_safe: bool) -> Result<Vec<u8>, AdapterErr
                 let max_disp = pos.min(LZ77_MAX_DISP);
                 for disp in min_disp..=max_disp {
                     let mut mlen = 0usize;
-                    while mlen < max_match && data[pos + mlen] == data[pos - disp + mlen] {
+                    while mlen < max_match {
+                        let cur_idx = pos
+                            .checked_add(mlen)
+                            .ok_or_else(|| codec("LZ77 cursor overflow"))?;
+                        let ref_idx = pos
+                            .checked_sub(disp)
+                            .and_then(|base| base.checked_add(mlen))
+                            .ok_or_else(|| codec("LZ77 back-ref overflow"))?;
+                        let Some(&cur) = data.get(cur_idx) else {
+                            break;
+                        };
+                        let Some(&prev) = data.get(ref_idx) else {
+                            break;
+                        };
+                        if cur != prev {
+                            break;
+                        }
                         mlen += 1;
                     }
                     if mlen >= LZ77_MIN_MATCH && mlen > best_len {
@@ -262,10 +295,17 @@ pub fn compress_lz77(data: &[u8], vram_safe: bool) -> Result<Vec<u8>, AdapterErr
                 let b1 = (encoded_disp & 0xFF) as u8;
                 group.push(b0);
                 group.push(b1);
-                pos += best_len;
+                pos = pos
+                    .checked_add(best_len)
+                    .ok_or_else(|| codec("LZ77 cursor overflow"))?;
             } else {
-                group.push(data[pos]);
-                pos += 1;
+                let byte = *data
+                    .get(pos)
+                    .ok_or_else(|| codec("LZ77 literal out of bounds"))?;
+                group.push(byte);
+                pos = pos
+                    .checked_add(1)
+                    .ok_or_else(|| codec("LZ77 cursor overflow"))?;
             }
         }
         out.push(flags);

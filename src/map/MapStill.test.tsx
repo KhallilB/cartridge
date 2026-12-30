@@ -12,6 +12,7 @@ let frames: string[][] = [];
 /** What was copied onto a canvas since this was emptied. */
 let copied: unknown[] = [];
 let density = 1;
+/** Only the picture's own. Its button watches other queries. */
 let turnDensity: (() => void)[] = [];
 
 beforeEach(() => {
@@ -33,8 +34,10 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(((kind: string) =>
     kind === "2d" ? drawing : null) as never);
   vi.stubGlobal("devicePixelRatio", density);
-  vi.stubGlobal("matchMedia", () => ({
-    addEventListener: (_: string, changed: () => void) => turnDensity.push(changed),
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    addEventListener: (_: string, changed: () => void) => {
+      if (query.includes("resolution")) turnDensity.push(changed);
+    },
     removeEventListener: () => {},
   }));
 });
@@ -98,8 +101,7 @@ describe("A still picture of a map", () => {
     await rest();
     expect(frames.length).toBe(before);
     rerender(still(await moved(9), { onOpen: undefined }));
-    await rest();
-    expect(frames.at(-1)).not.toEqual(first);
+    await waitFor(() => expect(frames.at(-1)).not.toEqual(first));
     await rest();
     const drawn = frames.length;
     await rest();
@@ -182,9 +184,9 @@ describe("A still picture of a map", () => {
     await rest();
     const asked = reads.length;
     rerender(still(await moved(9)));
+    await waitFor(() => expect(frames.at(-1)).not.toEqual(first));
     await rest();
     expect(reads.slice(asked)).toEqual(["entity_get", "map_look"]);
-    expect(frames.at(-1)).not.toEqual(first);
   });
 
   it("reads each map once for a version, however many cards show it", async () => {
@@ -242,9 +244,10 @@ describe("A still picture of a map", () => {
     await waitFor(() => expect(frames.at(-1)?.length).toBeGreaterThan(0));
     const canvas = container.querySelector("canvas");
     expect(canvas?.width).toBe(160);
+    // It is drawn before it watches the screen.
+    await waitFor(() => expect(turnDensity).not.toHaveLength(0));
     vi.stubGlobal("devicePixelRatio", 2);
     for (const changed of turnDensity.splice(0)) changed();
-    await rest();
-    expect([canvas?.width, canvas?.height]).toEqual([320, 192]);
+    await waitFor(() => expect([canvas?.width, canvas?.height]).toEqual([320, 192]));
   });
 });

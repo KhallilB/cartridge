@@ -2,6 +2,7 @@ pub mod game;
 pub mod map_look;
 pub mod platform;
 pub mod schema;
+pub mod script;
 pub mod view;
 
 pub use game::{
@@ -15,6 +16,10 @@ pub use schema::{
     BitFlagSpec, CapabilityDescriptor, CapabilityKind, EntitySchema, FieldConstraints,
     FieldDescriptor, FieldDisplay, FieldType, FieldValue, IntStorage, ListFieldSpec, MemberSchema,
     ScaledIntSpec, ScaledIntValue, SchemaOperation,
+};
+pub use script::{
+    validate_script_program, BranchCondition, MovementStep, ScriptArgValue, ScriptBlock, ScriptOp,
+    ScriptParamDescriptor, ScriptParamType, ScriptProgram, ScriptVerbDescriptor,
 };
 pub use view::{
     DerivedListItem, DerivedValue, EnableStorageAction, FieldAvailability, FieldLimit, FieldOffer,

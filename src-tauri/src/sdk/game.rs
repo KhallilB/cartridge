@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::map_look::MapLook;
 use super::platform::RomHeader;
 use super::schema::{CapabilityDescriptor, CapabilityKind, EntitySchema, FieldValue};
+use super::script::ScriptVerbDescriptor;
 use super::view::{NameEntry, OutcomeNote, Picture, RecordView};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -510,5 +511,10 @@ pub trait GameAdapter: Send + Sync {
                 mutation.schema_id(),
             )),
         })
+    }
+
+    /// Script verbs supported by this adapter; empty by default (fail-closed).
+    fn script_verbs(&self) -> Vec<ScriptVerbDescriptor> {
+        Vec::new()
     }
 }

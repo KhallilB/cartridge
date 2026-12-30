@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt};
+#[cfg(not(windows))]
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
@@ -619,17 +620,14 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
     {
-        true
+        meta.is_file()
     }
 }
 
@@ -1315,6 +1313,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::sync::Arc;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     use serde_json::json;
@@ -1323,12 +1322,18 @@ mod tests {
 
     use super::*;
     use crate::adapters::gba_platform::GbaPlatformAdapter;
-    use crate::emulator::service::{EmulatorService, RomImage, SaveStore};
-    use crate::homebrew_fixture::{build_homebrew_rom, compute_header_checksum, rom_sha256_hex};
+    #[cfg(unix)]
+    use crate::emulator::service::RomImage;
+    use crate::emulator::service::{EmulatorService, SaveStore};
+    use crate::homebrew_fixture::build_homebrew_rom;
+    #[cfg(unix)]
+    use crate::homebrew_fixture::{compute_header_checksum, rom_sha256_hex};
     use crate::persistence::battery_saves::StoredSave;
     use crate::persistence::blobs::sha256_hex;
     use crate::persistence::store::{ProjectStore, StoreResult};
-    use crate::runtime::events::{EventBus, StudioEventKind};
+    use crate::runtime::events::EventBus;
+    #[cfg(unix)]
+    use crate::runtime::events::StudioEventKind;
     use crate::runtime::registry::{CallerKind, CommandContext, CommandRegistry, RuntimeError};
     use crate::runtime::writer::{MustOpen, ProjectWriter};
     use crate::sdk::{CapabilityKind, DiagnosticSeverity, FilePatch};
@@ -1357,6 +1362,7 @@ mod tests {
         assert!(!alive, "{context}: process {pid} survived cleanup");
     }
 
+    #[cfg(unix)]
     fn make_variant_homebrew_rom(title_12: &[u8; 12]) -> Vec<u8> {
         let mut rom = build_homebrew_rom();
         rom[0xA0..0xAC].copy_from_slice(title_12);

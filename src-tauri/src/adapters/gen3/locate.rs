@@ -2,8 +2,9 @@
 
 use std::ops::Range;
 
+use crate::adapters::gen3::event_lists::OBJECT_EVENT_SIZE;
 use crate::adapters::gen3::events::{
-    resolve_object_events, resolve_trainer_from_script, MapEventsConfig, OBJECT_EVENT_SIZE,
+    resolve_object_events, resolve_trainer_from_script, MapEventsConfig,
 };
 use crate::adapters::gen3::map::{resolve_map_header_offset, u32_at, MapTableConfig};
 use crate::adapters::gen3::map_names::MapNames;

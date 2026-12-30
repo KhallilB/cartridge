@@ -878,7 +878,8 @@ fn sort_and_verify_patches(patches: &mut [BytePatch]) -> Result<(), AdapterError
     Ok(())
 }
 
-fn verify_descendant_span(
+/// A moved table must be aligned, inside declared free space, and over bytes rev-0 left empty.
+pub(super) fn verify_descendant_span(
     base_rom: &[u8],
     free_space: &[FreeSpaceRange],
     offset: usize,

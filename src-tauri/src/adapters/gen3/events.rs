@@ -2,39 +2,12 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
+use crate::adapters::gen3::event_lists::{EventList, MAP_EVENTS_SIZE, OBJECT_EVENT_SIZE, PEOPLE};
 use crate::adapters::gen3::map::*;
 use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3::outcome::NAME_SLOT;
 use crate::adapters::gen3_engine::{gba_ptr_to_offset, ProfileLoadError, GBA_HEADER_LEN};
 use crate::sdk::*;
-
-const MAP_EVENTS_SIZE: usize = 20;
-pub(super) const OBJECT_EVENT_SIZE: usize = 24;
-pub(super) const DOOR_SIZE: usize = 8;
-pub(super) const SIGN_SIZE: usize = 12;
-
-/// One of the lists of things on a map: where its count and address are, and an entry's size.
-pub(super) struct EventList {
-    count_at: usize,
-    pointer_at: usize,
-    entry_size: usize,
-}
-
-const PEOPLE: EventList = EventList {
-    count_at: 0,
-    pointer_at: 4,
-    entry_size: OBJECT_EVENT_SIZE,
-};
-pub(super) const DOORS: EventList = EventList {
-    count_at: 1,
-    pointer_at: 8,
-    entry_size: DOOR_SIZE,
-};
-pub(super) const SIGNS: EventList = EventList {
-    count_at: 3,
-    pointer_at: 16,
-    entry_size: SIGN_SIZE,
-};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -209,14 +182,9 @@ pub fn verify_map_groups(
             if ev_ptr != 0 {
                 let ev_off = gba_ptr_to_offset(ev_ptr, rom.len()).map_err(str_err)?;
                 let ev = rom_slice(rom, ev_off, MAP_EVENTS_SIZE).map_err(str_err)?;
+                // `verify_event_lists` proves the counts and pointers, which edits may change.
                 let count_ev = ev[0];
-                if let Some(base) = base_rom {
-                    let base_ev = rom_slice(base, ev_off, MAP_EVENTS_SIZE).map_err(str_err)?;
-                    if count_ev != base_ev[0] {
-                        return Err("map object event count diverged from base ROM".into());
-                    }
-                }
-                let obj_ptr = check_u32_eq(rom, base_rom, ev_off + 4, "object events")?;
+                let obj_ptr = u32_at(ev, 4).map_err(str_err)?;
                 if count_ev > 0 || obj_ptr != 0 {
                     let obj_off = gba_ptr_to_offset(obj_ptr, rom.len()).map_err(str_err)?;
                     rom_slice(
@@ -368,13 +336,12 @@ pub(super) fn resolve_event_list<'a>(
         gba_ptr_to_offset(events_ptr, rom.len())?,
         MAP_EVENTS_SIZE,
     )?;
-    let count = ev.get(list.count_at).copied().unwrap_or_default();
-    let list_ptr = u32_at(ev, list.pointer_at)?;
-    if count == 0 && list_ptr == 0 {
+    let at = list.read(ev)?;
+    if at.count == 0 && at.ptr == 0 {
         return Ok((0, &[]));
     }
-    let start = gba_ptr_to_offset(list_ptr, rom.len())?;
-    let len = usize::from(count).saturating_mul(list.entry_size);
+    let start = gba_ptr_to_offset(at.ptr, rom.len())?;
+    let len = at.count.saturating_mul(list.entry_size);
     Ok((start, rom_slice(rom, start, len)?))
 }
 

@@ -14,8 +14,8 @@ use tokio::net::TcpListener;
 
 use crate::agent::cli::{CliKind, Effort};
 use crate::agent::config::{
-    AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, ProviderKind, SecretStore,
-    AGENT_CONFIG_FILENAME,
+    AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, ModelListInput, ProviderKind,
+    SecretStore, AGENT_CONFIG_FILENAME,
 };
 use crate::agent::config_tests::MemorySecretStore;
 use crate::agent::host::{AgentHost, AgentSendInput};
@@ -465,6 +465,44 @@ async fn testing_a_connection_never_changes_the_saved_settings() {
     host.test_connection(settings("saved", None))
         .await
         .expect("a blank key tests the one already saved, which is unchanged");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_model_list_uses_the_key_saved_for_that_address_only() {
+    let (dir, host, _writer, events) = setup_host("list-models").await;
+    let app = Router::new().route(
+        "/v1/models",
+        get(|headers: HeaderMap| async move {
+            assert!(headers.get("x-api-key").is_some_and(|k| k == "made-up-key"));
+            Json(json!({"data": [{"id": "made-up-model"}]}))
+        }),
+    );
+    let base_url = spawn_mock(app).await;
+    let saved = host
+        .configure(AgentConfigureInput {
+            provider: ProviderKind::Anthropic,
+            model: "my-own-model".into(),
+            base_url: Some(base_url.clone()),
+            api_key: Some("made-up-key".into()),
+        })
+        .expect("configure");
+    let mut rx = events.subscribe();
+    let ask = |base_url: &str| {
+        host.list_models(ModelListInput {
+            provider: ProviderKind::Anthropic,
+            base_url: Some(base_url.into()),
+            api_key: None,
+        })
+    };
+
+    let models = ask(&base_url).await.expect("listed");
+    assert_eq!(models[0].id, "made-up-model");
+    // Another address has no saved key, so nothing is sent to it.
+    let err = ask(&format!("{base_url}/other")).await.expect_err("no key");
+    assert_eq!(err.code(), "INVALID_PARAMS");
+    assert_eq!(host.status().expect("status"), saved);
+    assert!(rx.try_recv().is_err(), "listing tells nobody");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

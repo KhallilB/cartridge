@@ -315,13 +315,14 @@ fn each_agent_command_takes_exactly_its_known_arguments() {
         })
         .collect();
 
-    let known: [(&str, &[&str]); 12] = [
+    let known: [(&str, &[&str]); 13] = [
         ("agent_cancel_turn", &[]),
         ("agent_choose_cli", &["kind", "model", "effort"]),
         ("agent_choose_first_cli", &["kind"]),
         ("agent_cli_check", &["kind"]),
         ("agent_configure", &["input"]),
         ("agent_find_local_models", &[]),
+        ("agent_list_models", &["input"]),
         ("agent_new_chat", &["project_id"]),
         ("agent_pick_program", &["kind"]),
         ("agent_plan_usage", &["kind"]),

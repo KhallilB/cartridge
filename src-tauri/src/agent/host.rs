@@ -12,10 +12,10 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::cli::chat::{ProgramChat, Question, Running};
-use crate::agent::cli::{self, CliAgent, CliKind, Effort, StartOptions};
+use crate::agent::cli::{self, AgentModel, CliAgent, CliKind, Effort, StartOptions};
 use crate::agent::config::{
-    AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, SavedAgent,
-    SecretString,
+    AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, ModelListInput,
+    SavedAgent, SecretString,
 };
 use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::providers::{self, ChatMessage};
@@ -349,6 +349,12 @@ impl AgentHost {
         let (cfg, secret) = self.config.load_draft(&input)?;
         providers::test_connection(&self.client, &cfg, secret.as_ref()).await?;
         Ok(json!({ "ok": true, "provider": cfg.provider, "model": cfg.model }))
+    }
+
+    /// The models at these settings' address. Saves nothing and tells nobody.
+    pub async fn list_models(&self, input: ModelListInput) -> Result<Vec<AgentModel>, AgentError> {
+        let (cfg, secret) = self.config.load_endpoint(&input)?;
+        providers::list_models(&self.client, &cfg, secret.as_ref()).await
     }
 
     pub fn cancel_turn(&self) -> bool {

@@ -8,8 +8,8 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::oneshot;
 
-use crate::agent::cli::{choosable, CliAgent, CliKind, Effort};
-use crate::agent::config::{AgentConfigureInput, AgentStatus};
+use crate::agent::cli::{choosable, AgentModel, CliAgent, CliKind, Effort};
+use crate::agent::config::{AgentConfigureInput, AgentStatus, ModelListInput};
 use crate::agent::host::{AgentHost, AgentSendInput, AgentTurnReply};
 use crate::agent::local::{find_models, local_client, LocalModel, LOCAL_SERVERS};
 use crate::agent::usage::PlanUsage;
@@ -191,6 +191,14 @@ pub async fn agent_test_connection(
         .test_connection(input)
         .await
         .map_err(|e| e.to_payload())
+}
+
+#[tauri::command]
+pub async fn agent_list_models(
+    input: ModelListInput,
+    agent: State<'_, Arc<AgentHost>>,
+) -> Result<Vec<AgentModel>, ErrorPayload> {
+    agent.list_models(input).await.map_err(|e| e.to_payload())
 }
 
 #[tauri::command]

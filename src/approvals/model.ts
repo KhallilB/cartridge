@@ -161,12 +161,13 @@ function parseDescription(
     : undefined;
 }
 
-/** As the runtime's `authoring.rs` sums one up, with the `ref` each part was sent as. */
-const BUNDLE = /^Authoring bundle \((\d+) resource\(s\): (.+)\)$/s;
+/** As `authoring.rs` sums one up, with the `ref` of each part. A version's name can be cut short. */
+const BUNDLE = /^Authoring bundle \((\d+) resource\(s\): (?:(.+)\)|(.+…))$/s;
 
 /** What a bundle's own summary says it changes, or null when `summary` isn't one. */
 export function bundleWords(summary: unknown): string | null {
-  const [, parts, refs = ""] = (typeof summary === "string" && BUNDLE.exec(summary)) || [];
+  const [, parts, whole, cut] = (typeof summary === "string" && BUNDLE.exec(summary)) || [];
+  const refs = whole ?? cut ?? "";
   if (parts === undefined) return null;
   if (!canBeSeen(refs)) return "Linked changes";
   return parts === "1" ? refs : `${parts} linked changes: ${refs}`;

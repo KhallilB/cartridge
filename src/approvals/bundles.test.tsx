@@ -6,7 +6,7 @@ import type { StudioClient } from "../ipc/client";
 import type { ProposalSummary } from "../ipc/types";
 import { ProposalReviewBar } from "./ProposalReviewBar";
 import { VersionLine } from "./VersionLine";
-import { evaluateProposal, parseProposalPayload, whatChangesIn } from "./model";
+import { bundleWords, evaluateProposal, parseProposalPayload, whatChangesIn } from "./model";
 import { useVersionNames } from "./useVersionNames";
 
 afterEach(cleanup);
@@ -47,6 +47,14 @@ describe("suggestions from authoring_reconcile", () => {
     expect(whatChangesIn(parseProposalPayload(bundle().patch_json))).toBe(LAMP);
     const three = stored("Authoring bundle (3 resource(s): lamp, script, room)");
     expect(whatChangesIn(parseProposalPayload(three))).toBe("3 linked changes: lamp, script, room");
+  });
+
+  it("reads one that the runtime cut short", () => {
+    const long = `Authoring bundle (1 resource(s): Change ${"Pier".padEnd(180, "x")})`;
+    // `tidy` in `version_names.rs` keeps 199 characters.
+    const cut = `${long.slice(0, 199)}…`;
+    expect(bundleWords(cut)).toBe(cut.slice(cut.indexOf("Change")));
+    expect(bundleWords("Authoring bundle (1 resource(s): Change Pier")).toBeNull();
   });
 
   it("doesn't take other words without parts for one", () => {

@@ -15,6 +15,8 @@ use crate::sdk::{
 pub const DEFAULT_MAX_SCRIPT_OPS: usize = 512;
 pub const DEFAULT_MAX_SCRIPT_DEPTH: usize = 32;
 pub const DEFAULT_MSGBOX_CALLSTD: u8 = 0x06;
+pub const DEFAULT_MAX_GEN3_SPECIES_ID: u16 = 411;
+pub const DEFAULT_MAX_GEN3_TRAINER_ID: u16 = 854;
 pub const GEN3_TEXT_TERMINATOR: u8 = 0xFF;
 pub const GEN3_MOVEMENT_TERMINATOR: u8 = 0xFE;
 
@@ -358,6 +360,8 @@ pub struct Gen3ScriptConfig {
     pub charset_overrides: Vec<(char, u8)>,
     pub max_ops: usize,
     pub max_depth: usize,
+    pub max_species_id: u16,
+    pub max_trainer_id: u16,
 }
 
 impl Default for Gen3ScriptConfig {
@@ -367,7 +371,18 @@ impl Default for Gen3ScriptConfig {
             charset_overrides: Vec::new(),
             max_ops: DEFAULT_MAX_SCRIPT_OPS,
             max_depth: DEFAULT_MAX_SCRIPT_DEPTH,
+            max_species_id: DEFAULT_MAX_GEN3_SPECIES_ID,
+            max_trainer_id: DEFAULT_MAX_GEN3_TRAINER_ID,
         }
+    }
+}
+
+impl Gen3ScriptConfig {
+    /// Overrides species and trainer upper bounds from the active profile's table counts.
+    pub fn with_entity_bounds(mut self, max_species_id: u16, max_trainer_id: u16) -> Self {
+        self.max_species_id = max_species_id;
+        self.max_trainer_id = max_trainer_id;
+        self
     }
 }
 
@@ -1703,7 +1718,9 @@ pub fn compile_script(
                     }
                 }
                 ScriptOp::StartTrainerBattle { trainer_ref } => match parse_u16_ref(trainer_ref) {
-                    Some(trainer_id) => {
+                    Some(trainer_id)
+                        if trainer_id >= 1 && trainer_id <= config.max_trainer_id =>
+                    {
                         let empty_string_idx =
                             intern_pool(&mut string_pool, vec![GEN3_TEXT_TERMINATOR]);
                         lowered.push(LoweredOp::TrainerBattle {
@@ -1711,6 +1728,22 @@ pub fn compile_script(
                             empty_string_idx,
                         });
                     }
+                    Some(trainer_id) => diagnostics.push(diag(
+                        "INVALID_ENTITY_REF",
+                        Some(format!("{op_path}/trainer_ref")),
+                        format!(
+                            "trainer ID {trainer_id} is outside the active profile's trainer table bounds (1..={})",
+                            config.max_trainer_id
+                        ),
+                        BTreeMap::from([
+                            ("trainer_id".to_string(), trainer_id.to_string()),
+                            ("max_trainer_id".to_string(), config.max_trainer_id.to_string()),
+                        ]),
+                        format!(
+                            "Use a valid trainer reference between 'trainers:1' and 'trainers:{}'.",
+                            config.max_trainer_id
+                        ),
+                    )),
                     None => diagnostics.push(invalid_operand_diag(
                         format!("{op_path}/trainer_ref"),
                         "trainer_ref",
@@ -1723,31 +1756,56 @@ pub fn compile_script(
                     let lvl = u8::try_from(*level)
                         .ok()
                         .filter(|&l| (1..=100).contains(&l));
-                    match (species, lvl) {
-                        (Some(sp), Some(l)) => {
-                            let [sp_lo, sp_hi] = sp.to_le_bytes();
-                            lowered.push(LoweredOp::Bytes(vec![
-                                OP_SETWILDBATTLE,
-                                sp_lo,
-                                sp_hi,
-                                l,
-                                0x00,
-                                0x00,
-                                OP_DOWILDBATTLE,
-                            ]));
+                    let valid_species = match species {
+                        Some(sp) if sp >= 1 && sp <= config.max_species_id => Some(sp),
+                        Some(sp) => {
+                            diagnostics.push(diag(
+                                "INVALID_ENTITY_REF",
+                                Some(format!("{op_path}/species_ref")),
+                                format!(
+                                    "species ID {sp} is outside the active profile's species table bounds (1..={})",
+                                    config.max_species_id
+                                ),
+                                BTreeMap::from([
+                                    ("species_id".to_string(), sp.to_string()),
+                                    ("max_species_id".to_string(), config.max_species_id.to_string()),
+                                ]),
+                                format!(
+                                    "Use a valid species reference between 'species:1' and 'species:{}'.",
+                                    config.max_species_id
+                                ),
+                            ));
+                            None
                         }
-                        (None, _) => diagnostics.push(invalid_operand_diag(
-                            format!("{op_path}/species_ref"),
-                            "species_ref",
-                            species_ref,
-                            "Use a u16 species reference such as 'species:1'.",
-                        )),
-                        (_, None) => diagnostics.push(invalid_operand_diag(
+                        None => {
+                            diagnostics.push(invalid_operand_diag(
+                                format!("{op_path}/species_ref"),
+                                "species_ref",
+                                species_ref,
+                                "Use a u16 species reference such as 'species:1'.",
+                            ));
+                            None
+                        }
+                    };
+                    if lvl.is_none() {
+                        diagnostics.push(invalid_operand_diag(
                             format!("{op_path}/level"),
                             "level",
                             &level.to_string(),
                             "Provide a wild encounter level between 1 and 100.",
-                        )),
+                        ));
+                    }
+                    if let (Some(sp), Some(l)) = (valid_species, lvl) {
+                        let [sp_lo, sp_hi] = sp.to_le_bytes();
+                        lowered.push(LoweredOp::Bytes(vec![
+                            OP_SETWILDBATTLE,
+                            sp_lo,
+                            sp_hi,
+                            l,
+                            0x00,
+                            0x00,
+                            OP_DOWILDBATTLE,
+                        ]));
                     }
                 }
                 ScriptOp::RawOp { opcode, args } => match u8::try_from(*opcode) {
@@ -2788,6 +2846,75 @@ mod tests {
         );
         assert!(move_errs[0].suggested_fix.is_some());
         assert!(session.allocations().is_empty());
+
+        // Out-of-range species ID (65535) and level (0) fail closed before allocation
+        let bad_wild = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::StartWildEncounter {
+                        species_ref: "species:65535".to_string(),
+                        level: 5,
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let wild_errs = compile_script(&bad_wild, &mut session, &cfg)
+            .expect_err("reject out-of-range species:65535");
+        assert_eq!(wild_errs[0].code, "INVALID_ENTITY_REF");
+        assert_eq!(
+            wild_errs[0].field_path.as_deref(),
+            Some("/blocks/0/ops/0/species_ref")
+        );
+        assert!(wild_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
+
+        // Out-of-range trainer ID (65535) fails closed before allocation
+        let bad_trainer = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::StartTrainerBattle {
+                        trainer_ref: "trainers:65535".to_string(),
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let trainer_errs = compile_script(&bad_trainer, &mut session, &cfg)
+            .expect_err("reject out-of-range trainers:65535");
+        assert_eq!(trainer_errs[0].code, "INVALID_ENTITY_REF");
+        assert_eq!(
+            trainer_errs[0].field_path.as_deref(),
+            Some("/blocks/0/ops/0/trainer_ref")
+        );
+        assert!(trainer_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
+
+        // Valid wild species ID + level compiles cleanly
+        let ok_wild = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::StartWildEncounter {
+                        species_ref: "species:25".to_string(),
+                        level: 12,
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        compile_script(&ok_wild, &mut session, &cfg).expect("accept valid species:25 at level 12");
     }
 
     #[test]

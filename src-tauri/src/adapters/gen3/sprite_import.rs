@@ -213,13 +213,33 @@ fn import_object_sprite(
         if layout.entry_offset != base_layout.entry_offset {
             verify_descendant_span(base_rom, free_space, layout.entry_offset, SPRITE_SIZE)?;
         }
-        if layout.frames_offset != base_layout.frames_offset {
-            let frames_len = verified_frame_table_len(rom, set, &layout)
-                .map_err(|reason| frame_table_diag(set_id, id, reason))?;
-            verify_descendant_span(base_rom, free_space, layout.frames_offset, frames_len)?;
+        let cur_frames_len = verified_frame_table_len(rom, set, &layout)
+            .map_err(|reason| frame_table_diag(set_id, id, reason))?;
+        let base_frames_len = verified_frame_table_len(base_rom, set, &base_layout)
+            .map_err(|reason| frame_table_diag(set_id, id, reason))?;
+        if cur_frames_len != base_frames_len {
+            return Err(AdapterError::CodecError(format!(
+                "sprite {set_id}:{id} frame table length diverged from base ROM"
+            ))
+            .into());
         }
-        if layout.tiles_offset != base_layout.tiles_offset {
-            verify_descendant_span(base_rom, free_space, layout.tiles_offset, layout.tiles_len)?;
+        if layout.frames_offset != base_layout.frames_offset {
+            verify_descendant_span(base_rom, free_space, layout.frames_offset, cur_frames_len)?;
+        }
+        let cur_frames = frame_tile_spans(rom, layout.frames_offset, cur_frames_len)?;
+        let base_frames = frame_tile_spans(base_rom, base_layout.frames_offset, base_frames_len)?;
+        for (&(cur_off, cur_size), &(base_off, base_size)) in
+            cur_frames.iter().zip(base_frames.iter())
+        {
+            if cur_size != base_size {
+                return Err(AdapterError::CodecError(format!(
+                    "sprite {set_id}:{id} frame descriptor size diverged from base ROM"
+                ))
+                .into());
+            }
+            if cur_off != base_off {
+                verify_descendant_span(base_rom, free_space, cur_off, cur_size)?;
+            }
         }
         if layout.palette_offset != base_layout.palette_offset {
             verify_descendant_span(
@@ -240,6 +260,17 @@ fn import_object_sprite(
         encoded.width,
         encoded.height,
     )?;
+
+    let frame0 = rom_slice(rom, layout.frames_offset, ENTRY_SIZE)?;
+    let declared_frame_bytes = usize::from(u16_at(frame0, 4)?);
+    if declared_frame_bytes != encoded.tiles_4bpp.len() {
+        return Err(frame_size_mismatch_diag(
+            set_id,
+            id,
+            declared_frame_bytes,
+            encoded.tiles_4bpp.len(),
+        ));
+    }
 
     let sharing = object_sprite_sharing(rom, set, index, &layout);
     let existing_pal = rom_slice(rom, layout.palette_offset, BYTES_PER_PALETTE)?;
@@ -505,6 +536,55 @@ fn verified_frame_table_len(
         .ok_or_else(|| "frame table byte length overflow".to_string())
 }
 
+fn frame_tile_spans(
+    rom: &[u8],
+    frames_offset: usize,
+    frames_len: usize,
+) -> Result<Vec<(usize, usize)>, AdapterError> {
+    let table = rom_slice(rom, frames_offset, frames_len)?;
+    let mut spans = Vec::with_capacity(frames_len / ENTRY_SIZE);
+    for chunk in table.as_chunks::<ENTRY_SIZE>().0 {
+        let ptr = u32_at(chunk, 0)?;
+        let size = usize::from(u16_at(chunk, 4)?);
+        let tile_off = gba_ptr_to_offset(ptr, rom.len())?;
+        rom_slice(rom, tile_off, size)?;
+        spans.push((tile_off, size));
+    }
+    Ok(spans)
+}
+
+fn frame_size_mismatch_diag(
+    set_id: &str,
+    id: u32,
+    declared_bytes: usize,
+    expected_bytes: usize,
+) -> SpriteImportError {
+    let mut constraints = BTreeMap::new();
+    constraints.insert("picture_set".to_string(), set_id.to_string());
+    constraints.insert("sprite_id".to_string(), id.to_string());
+    constraints.insert(
+        "declared_frame_bytes".to_string(),
+        declared_bytes.to_string(),
+    );
+    constraints.insert(
+        "expected_frame_bytes".to_string(),
+        expected_bytes.to_string(),
+    );
+    SpriteImportError::Diagnostics(vec![AuthoringDiagnostic {
+        code: "SPRITE_FRAME_SIZE_MISMATCH".to_string(),
+        severity: DiagnosticSeverity::Error,
+        resource_ref: Some(format!("{set_id}:{id}")),
+        field_path: Some("/input".to_string()),
+        message: format!(
+            "sprite {set_id}:{id} frame 0 declares {declared_bytes} bytes, but 4bpp replacement is {expected_bytes} bytes"
+        ),
+        constraints,
+        suggested_fix: Some(format!(
+            "Slot {set_id}:{id} declares a {declared_bytes}-byte frame descriptor that does not match its {expected_bytes}-byte 4bpp dimensions; choose a slot whose frame descriptor matches width * height / 2."
+        )),
+    }])
+}
+
 fn build_frame_table_copy(
     rom: &[u8],
     old_frames_offset: usize,
@@ -760,7 +840,15 @@ pub(crate) fn live_picture_free_space_spans(
                             verified_frame_table_len(rom, set, &layout).unwrap_or(ENTRY_SIZE);
                         maybe_push(layout.entry_offset, SPRITE_SIZE);
                         maybe_push(layout.frames_offset, frames_len);
-                        maybe_push(layout.tiles_offset, layout.tiles_len);
+                        if let Ok(frame_spans) =
+                            frame_tile_spans(rom, layout.frames_offset, frames_len)
+                        {
+                            for (tile_off, tile_size) in frame_spans {
+                                maybe_push(tile_off, tile_size);
+                            }
+                        } else {
+                            maybe_push(layout.tiles_offset, layout.tiles_len);
+                        }
                     }
                 }
                 for p_idx in 0..set.palette_count {
@@ -791,6 +879,9 @@ pub(crate) fn verify_picture_free_space_integrity(
     free_space: &[FreeSpaceRange],
     free_space_ledger: &mut Vec<Range<usize>>,
 ) -> Result<(), String> {
+    if rom == base {
+        return Ok(());
+    }
     let mut verified_spans: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut check_span = |set_id: &str, offset: usize, len: usize| -> Result<(), String> {
         let end = offset
@@ -860,13 +951,44 @@ pub(crate) fn verify_picture_free_space_integrity(
                     if cur.entry_offset != orig.entry_offset {
                         check_span(set_id, cur.entry_offset, SPRITE_SIZE)?;
                     }
-                    if cur.frames_offset != orig.frames_offset {
-                        let frames_len = verified_frame_table_len(rom, set, &cur)
-                            .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
-                        check_span(set_id, cur.frames_offset, frames_len)?;
+                    let orig_frames_len = match verified_frame_table_len(base, set, &orig) {
+                        Ok(len) => len,
+                        Err(e) if cur.frames_offset != orig.frames_offset => {
+                            return Err(format!("picture set '{set_id}' base {index}: {e}"));
+                        }
+                        Err(_) => {
+                            if cur.tiles_offset != orig.tiles_offset {
+                                check_span(set_id, cur.tiles_offset, cur.tiles_len)?;
+                            }
+                            continue;
+                        }
+                    };
+                    let cur_frames_len = verified_frame_table_len(rom, set, &cur)
+                        .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                    if cur_frames_len != orig_frames_len {
+                        return Err(format!(
+                            "picture set '{set_id}' {index}: frame table length diverged from base ROM"
+                        ));
                     }
-                    if cur.tiles_offset != orig.tiles_offset {
-                        check_span(set_id, cur.tiles_offset, cur.tiles_len)?;
+                    if cur.frames_offset != orig.frames_offset {
+                        check_span(set_id, cur.frames_offset, cur_frames_len)?;
+                    }
+                    let cur_frames = frame_tile_spans(rom, cur.frames_offset, cur_frames_len)
+                        .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                    let orig_frames =
+                        frame_tile_spans(base, orig.frames_offset, orig_frames_len)
+                            .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
+                    for (&(cur_off, cur_size), &(orig_off, orig_size)) in
+                        cur_frames.iter().zip(orig_frames.iter())
+                    {
+                        if cur_size != orig_size {
+                            return Err(format!(
+                                "picture set '{set_id}' {index}: frame descriptor size diverged from base ROM"
+                            ));
+                        }
+                        if cur_off != orig_off {
+                            check_span(set_id, cur_off, cur_size)?;
+                        }
                     }
                 }
                 for p_idx in 0..set.palette_count {
@@ -1782,5 +1904,104 @@ mod tests {
             decompress_lz77(&patched, plan.tiles_offset).expect("decompress repointed tiles");
         assert_eq!(decompressed.len(), frame0_orig.len() + frame1_orig.len());
         assert_eq!(&decompressed[frame0_orig.len()..], frame1_orig.as_slice());
+    }
+
+    #[test]
+    fn import_object_sprite_fails_closed_when_trailing_frame_pointer_is_tampered() {
+        let (mut base_rom, mut adapter, _) = sprite_fixture(true);
+        let frame1_tiles = 0x2800usize;
+        base_rom[frame1_tiles..frame1_tiles + 256].fill(0x22);
+        point_to(&mut base_rom, OW_FRAMES_SHARED_AT + 8, frame1_tiles);
+        put16(&mut base_rom, OW_FRAMES_SHARED_AT + 12, 256);
+
+        let base_sha = GbaPlatformAdapter::new()
+            .probe_header(&base_rom)
+            .expect("probe")
+            .sha256;
+        let mut profile = adapter.profile().clone();
+        profile.base_sha256 = base_sha.clone();
+        adapter = Gen3Adapter::from_profile(profile).expect("rebuild adapter");
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        // Tamper frame 1's tile pointer to an unrelated rev-0 offset outside free_space.
+        let mut tampered = base_rom.clone();
+        let rogue_tiles = 0x2E00usize;
+        tampered[rogue_tiles..rogue_tiles + 256].fill(0x11);
+        point_to(&mut tampered, OW_FRAMES_SHARED_AT + 8, rogue_tiles);
+
+        let header = GbaPlatformAdapter::new()
+            .probe_header(&tampered)
+            .expect("probe tampered");
+        assert!(!adapter
+            .match_rom_with_base(&header, &tampered, Some(prov))
+            .is_matched());
+
+        let existing_pal = adapter
+            .picture_palette(&base_rom, "map_people", 0)
+            .expect("palette");
+        let spec = AssetSpec {
+            input: AssetInput::Rgba {
+                width: 16,
+                height: 32,
+                bytes: vec![0u8; 16 * 32 * 4],
+            },
+            palette_mode: PaletteMode::PreservePalette {
+                palette_bgr555: existing_pal,
+            },
+            vram_safe_lz77: true,
+        };
+        let err = adapter
+            .import_sprite(&tampered, "map_people", 0, &spec, Some(prov))
+            .expect_err("reject tampered trailing frame pointer");
+        assert!(matches!(
+            err,
+            SpriteImportError::Adapter(AdapterError::DowngradedToLayer1(_))
+        ));
+    }
+
+    #[test]
+    fn import_object_sprite_rejects_frame_descriptor_size_mismatch() {
+        let (mut base_rom, mut adapter, _) = sprite_fixture(true);
+        // Declare 512 bytes in frame 0 descriptor for a 16x32 (256-byte) sprite.
+        put16(&mut base_rom, OW_FRAMES_UNIQUE_AT + 4, 512);
+
+        let base_sha = GbaPlatformAdapter::new()
+            .probe_header(&base_rom)
+            .expect("probe")
+            .sha256;
+        let mut profile = adapter.profile().clone();
+        profile.base_sha256 = base_sha.clone();
+        adapter = Gen3Adapter::from_profile(profile).expect("rebuild adapter");
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        let existing_pal = adapter
+            .picture_palette(&base_rom, "map_people", 2)
+            .expect("palette");
+        let spec = AssetSpec {
+            input: AssetInput::Rgba {
+                width: 16,
+                height: 32,
+                bytes: vec![0u8; 16 * 32 * 4],
+            },
+            palette_mode: PaletteMode::PreservePalette {
+                palette_bgr555: existing_pal,
+            },
+            vram_safe_lz77: true,
+        };
+        let err = adapter
+            .import_sprite(&base_rom, "map_people", 2, &spec, Some(prov))
+            .expect_err("reject declared frame size larger than 4bpp allocation");
+        let SpriteImportError::Diagnostics(diags) = err else {
+            panic!("expected Diagnostics, got {err:?}");
+        };
+        assert_eq!(diags[0].code, "SPRITE_FRAME_SIZE_MISMATCH");
+        assert_eq!(diags[0].severity, DiagnosticSeverity::Error);
+        assert!(diags[0].suggested_fix.is_some());
     }
 }

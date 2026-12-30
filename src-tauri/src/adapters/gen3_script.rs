@@ -1626,21 +1626,34 @@ pub fn compile_script(
                 }
                 ScriptOp::MoveActor { actor, steps } => match parse_u16_ref(actor) {
                     Some(actor_id) => {
-                        let mut mov = Vec::new();
-                        for step in steps {
-                            let byte = encode_direction_byte(step.direction);
-                            for _ in 0..step.count {
-                                mov.push(byte);
-                            }
-                        }
-                        if mov.len() >= MAX_MOVEMENT_BYTES {
-                            diagnostics.push(invalid_operand_diag(
-                                format!("{op_path}/steps"),
-                                "movement_steps",
-                                &mov.len().to_string(),
+                        let total_steps = steps.iter().fold(0usize, |acc, step| {
+                            acc.saturating_add(usize::from(step.count))
+                        });
+                        if total_steps >= MAX_MOVEMENT_BYTES {
+                            diagnostics.push(diag(
+                                "INVALID_MOVEMENT_STEPS",
+                                Some(format!("{op_path}/steps")),
+                                format!(
+                                    "total movement steps ({total_steps}) exceed the {}-tile limit",
+                                    MAX_MOVEMENT_BYTES - 1
+                                ),
+                                BTreeMap::from([
+                                    (
+                                        "max_steps".to_string(),
+                                        (MAX_MOVEMENT_BYTES - 1).to_string(),
+                                    ),
+                                    ("actual_steps".to_string(), total_steps.to_string()),
+                                ]),
                                 "Keep total movement steps under 256 tiles.",
                             ));
                         } else {
+                            let mut mov = Vec::with_capacity(total_steps.saturating_add(1));
+                            for step in steps {
+                                let byte = encode_direction_byte(step.direction);
+                                for _ in 0..step.count {
+                                    mov.push(byte);
+                                }
+                            }
                             mov.push(GEN3_MOVEMENT_TERMINATOR);
                             let movement_idx = intern_pool(&mut movement_pool, mov);
                             lowered.push(LoweredOp::MoveActor {
@@ -2745,6 +2758,35 @@ mod tests {
             .expect_err("reject RawOp setflag with invalid flag ID 0xFFFF");
         assert_eq!(raw_flag_errs[0].code, "INVALID_SCRIPT_FLAG");
         assert!(raw_flag_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
+
+        // Huge movement step count (u16::MAX) fails closed with INVALID_MOVEMENT_STEPS before allocation
+        let huge_move = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::MoveActor {
+                        actor: "actors:1".to_string(),
+                        steps: vec![MovementStep {
+                            direction: Direction::Down,
+                            count: u16::MAX,
+                        }],
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let move_errs = compile_script(&huge_move, &mut session, &cfg)
+            .expect_err("reject movement steps over 255 tiles");
+        assert_eq!(move_errs[0].code, "INVALID_MOVEMENT_STEPS");
+        assert_eq!(
+            move_errs[0].field_path.as_deref(),
+            Some("/blocks/0/ops/0/steps")
+        );
+        assert!(move_errs[0].suggested_fix.is_some());
         assert!(session.allocations().is_empty());
     }
 

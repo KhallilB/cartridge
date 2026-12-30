@@ -733,10 +733,16 @@ fn read_instruction(
             return Err(Box::new(truncated_diag(cursor, opcode, 1)));
         };
         let Some(arg_len) = trainerbattle_arg_len(kind) else {
-            let next = arg_start
-                .checked_add(1)
-                .ok_or_else(|| Box::new(truncated_diag(cursor, opcode, 1)))?;
-            return Ok((opcode, vec![kind], next));
+            return Err(Box::new(diag(
+                "UNSUPPORTED_TRAINERBATTLE_KIND",
+                None,
+                format!("unsupported trainerbattle kind 0x{kind:02X} at 0x{cursor:X}"),
+                BTreeMap::from([
+                    ("offset".to_string(), format!("0x{cursor:X}")),
+                    ("kind".to_string(), format!("0x{kind:02X}")),
+                ]),
+                "Only verified Gen 3 trainerbattle kinds (0..=9) can be disassembled safely.",
+            )));
         };
         let Some(args) = read_slice(rom, arg_start, arg_len) else {
             return Err(Box::new(truncated_diag(cursor, opcode, arg_len)));
@@ -756,8 +762,17 @@ fn read_instruction(
             .ok_or_else(|| Box::new(truncated_diag(cursor, opcode, arg_len)))?;
         Ok((opcode, args.to_vec(), next))
     } else {
-        // Unknown opcode not in the declarative table: preserve losslessly as 0-arg RawOp.
-        Ok((opcode, Vec::new(), arg_start))
+        // Never guess operand width for opcodes absent from the declarative table.
+        Err(Box::new(diag(
+            "UNKNOWN_SCRIPT_OPCODE",
+            None,
+            format!("unknown Gen 3 script opcode 0x{opcode:02X} at 0x{cursor:X}"),
+            BTreeMap::from([
+                ("offset".to_string(), format!("0x{cursor:X}")),
+                ("opcode".to_string(), format!("0x{opcode:02X}")),
+            ]),
+            "Add a verified operand-width spec to GEN3_OPCODE_SPECS before disassembling this script.",
+        )))
     }
 }
 
@@ -1127,6 +1142,20 @@ pub fn disassemble_script(
                     });
                     cursor = next_cursor;
                 }
+                OP_GOTO_IF => {
+                    return Err(vec![diag(
+                        "UNRELOCATABLE_RAW_POINTER",
+                        None,
+                        format!(
+                            "unmodeled or standalone goto_if (0x06) at 0x{cursor:X} cannot be preserved as RawOp without relocating its branch target"
+                        ),
+                        BTreeMap::from([
+                            ("offset".to_string(), format!("0x{cursor:X}")),
+                            ("opcode".to_string(), "0x06".to_string()),
+                        ]),
+                        "Pair goto_if with a supported checkflag/compare condition (EQ/NE/LT/GE) or add IR support for this conditional branch.",
+                    )]);
+                }
                 _ => {
                     ops.push(ScriptOp::RawOp {
                         opcode: u32::from(opcode),
@@ -1267,6 +1296,17 @@ fn free_space_diag(err: &FreeSpaceError) -> AuthoringDiagnostic {
     diag(err.code(), None, err.to_string(), BTreeMap::new(), fix)
 }
 
+fn block_terminates(ops: &[ScriptOp]) -> bool {
+    match ops.last() {
+        Some(ScriptOp::End | ScriptOp::Return | ScriptOp::Jump { .. }) => true,
+        Some(ScriptOp::RawOp { opcode, .. }) => u8::try_from(*opcode)
+            .ok()
+            .and_then(lookup_opcode_spec)
+            .is_some_and(|spec| spec.terminates_block),
+        _ => false,
+    }
+}
+
 /// Compiles a [`ScriptProgram`] into aligned Gen 3 bytecode + string/movement pools in free space.
 pub fn compile_script(
     program: &ScriptProgram,
@@ -1301,6 +1341,18 @@ pub fn compile_script(
         Vec::with_capacity(ordered_blocks.len());
 
     for (block_idx, block) in &ordered_blocks {
+        if !block_terminates(&block.ops) {
+            diagnostics.push(diag(
+                "UNTERMINATED_SCRIPT_BLOCK",
+                Some(format!("/blocks/{block_idx}/ops")),
+                format!(
+                    "block '{}' must terminate with end, return, or jump so execution cannot fall through into pooled data",
+                    block.label
+                ),
+                BTreeMap::from([("block".to_string(), block.label.clone())]),
+                "Append End, Return, or Jump as the final operation of this block.",
+            ));
+        }
         let mut lowered = Vec::with_capacity(block.ops.len());
         for (op_idx, op) in block.ops.iter().enumerate() {
             let op_path = format!("/blocks/{block_idx}/ops/{op_idx}");
@@ -1857,10 +1909,9 @@ mod tests {
         // call sub
         main_bytes.push(0x04);
         main_bytes.extend_from_slice(&sub_ptr.to_le_bytes());
-        // RawOp passthrough: playse 0x0015 (opcode 0x2F, 2 arg bytes)
+        // RawOp passthrough: playse 0x0015 (opcode 0x2F, 2 arg bytes) + closemessage (0x68, 0 args)
         main_bytes.extend_from_slice(&[0x2F, 0x15, 0x00]);
-        // Unknown opcode 0xFD (preserved losslessly as RawOp)
-        main_bytes.push(0xFD);
+        main_bytes.push(0x68);
         main_bytes.push(0x6C); // release
         main_bytes.push(0x02); // end
         base_rom[main_offset..main_offset + main_bytes.len()].copy_from_slice(&main_bytes);
@@ -1926,7 +1977,7 @@ mod tests {
             args: vec![0x15, 0x00]
         }));
         assert!(decoded.blocks[0].ops.contains(&ScriptOp::RawOp {
-            opcode: 0xFD,
+            opcode: 0x68,
             args: Vec::new()
         }));
 
@@ -2042,6 +2093,44 @@ mod tests {
         let ptr_err =
             disassemble_script(&bad_ptr_rom, 0, &cfg).expect_err("reject invalid jump pointer");
         assert_eq!(ptr_err[0].code, "INVALID_SCRIPT_POINTER");
+
+        // Unknown opcode width fails closed instead of guessing 0 operands
+        let unknown_op_rom = vec![0x6A, 0xFD, 0x02];
+        let unk_err =
+            disassemble_script(&unknown_op_rom, 0, &cfg).expect_err("reject unknown opcode width");
+        assert_eq!(unk_err[0].code, "UNKNOWN_SCRIPT_OPCODE");
+        assert!(unk_err[0].suggested_fix.is_some());
+
+        // Unknown trainerbattle kind fails closed instead of guessing operand width
+        let unknown_tb_rom = vec![0x5C, 0xFF, 0x02];
+        let tb_err = disassemble_script(&unknown_tb_rom, 0, &cfg)
+            .expect_err("reject unknown trainerbattle kind");
+        assert_eq!(tb_err[0].code, "UNSUPPORTED_TRAINERBATTLE_KIND");
+        assert!(tb_err[0].suggested_fix.is_some());
+
+        // Standalone or unmodeled OP_GOTO_IF fails closed instead of preserving stale absolute ptr
+        let mut goto_if_rom = vec![0xFFu8; 0x0200];
+        let target_ptr = encode_gba_rom_ptr(0x0100).expect("target ptr");
+        goto_if_rom[0x0100] = 0x02; // end
+                                    // Standalone goto_if 1, 0x0800_0100; end
+        goto_if_rom[0x0020] = 0x06;
+        goto_if_rom[0x0021] = 0x01;
+        goto_if_rom[0x0022..0x0026].copy_from_slice(&target_ptr.to_le_bytes());
+        goto_if_rom[0x0026] = 0x02;
+        let standalone_err = disassemble_script(&goto_if_rom, 0x0020, &cfg)
+            .expect_err("reject standalone goto_if with unrelocated pointer");
+        assert_eq!(standalone_err[0].code, "UNRELOCATABLE_RAW_POINTER");
+        assert!(standalone_err[0].suggested_fix.is_some());
+
+        // Compare + unmodeled goto_if (COND_GT = 2) fails closed too
+        goto_if_rom[0x0040..0x0045].copy_from_slice(&[0x21, 0x01, 0x40, 0x05, 0x00]);
+        goto_if_rom[0x0045] = 0x06;
+        goto_if_rom[0x0046] = 0x02; // GT (unmodeled)
+        goto_if_rom[0x0047..0x004B].copy_from_slice(&target_ptr.to_le_bytes());
+        goto_if_rom[0x004B] = 0x02;
+        let unmodeled_err = disassemble_script(&goto_if_rom, 0x0040, &cfg)
+            .expect_err("reject unmodeled goto_if condition");
+        assert_eq!(unmodeled_err[0].code, "UNRELOCATABLE_RAW_POINTER");
     }
 
     #[test]
@@ -2095,6 +2184,28 @@ mod tests {
             .expect_err("reject when free space is exhausted");
         assert_eq!(space_errs[0].code, "FREE_SPACE_EXHAUSTED");
         assert!(space_errs[0].suggested_fix.is_some());
+
+        // Unterminated Message-only block must fail closed before allocating or falling into pools
+        let unterminated_program = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![ScriptOp::Message {
+                    text: "Hi!".to_string(),
+                }],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let term_errs = compile_script(&unterminated_program, &mut session, &cfg)
+            .expect_err("reject unterminated block before string pool");
+        assert_eq!(term_errs[0].code, "UNTERMINATED_SCRIPT_BLOCK");
+        assert_eq!(term_errs[0].field_path.as_deref(), Some("/blocks/0/ops"));
+        assert!(term_errs[0].suggested_fix.is_some());
+        assert!(
+            session.allocations().is_empty(),
+            "must not allocate free space when block termination check fails"
+        );
     }
 
     #[test]

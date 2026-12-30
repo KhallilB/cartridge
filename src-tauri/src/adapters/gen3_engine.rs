@@ -54,10 +54,11 @@ use crate::adapters::gen3::upgrades::{
 };
 use crate::adapters::gen3_script::gen3_script_verbs;
 use crate::sdk::{
-    AdapterError, AssetSpec, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind,
-    EntityId, EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor,
-    FieldDisplay, FieldLocation, FieldValue, GameAdapter, MapLook, NameEntry, OutcomeNote, Picture,
-    ProfileMatch, RecordView, RomHeader, ScriptVerbDescriptor, StagedEdit, UNKNOWN_GAME,
+    AdapterError, AssetSpec, AuthoringDiagnostic, BaseProvenance, BytePatch, CapabilityDescriptor,
+    CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema, EntitySummary,
+    FieldConstraints, FieldDescriptor, FieldDisplay, FieldLocation, FieldValue, GameAdapter,
+    MapLook, NameEntry, OutcomeNote, Picture, ProfileMatch, RecordView, RomHeader,
+    ScriptVerbDescriptor, StagedAuthoring, StagedEdit, UNKNOWN_GAME,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -918,6 +919,71 @@ impl GameAdapter for Gen3Adapter {
 
     fn script_verbs(&self) -> Vec<ScriptVerbDescriptor> {
         gen3_script_verbs()
+    }
+
+    fn stage_asset(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: Option<&EntityId>,
+        spec: &AssetSpec,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<StagedAuthoring, AdapterError> {
+        if self.profile.picture_sets.is_empty() || self.profile.free_space.is_empty() {
+            let capability = CapabilityKind::AssetImport;
+            return Err(AdapterError::UnsupportedCapability {
+                capability,
+                diagnostic: Box::new(AuthoringDiagnostic::unsupported_capability(
+                    capability, schema_id,
+                )),
+            });
+        }
+        let invalid_id = |message: String, suggested_fix: String| {
+            Ok(StagedAuthoring {
+                resolved_id: String::new(),
+                patches: Vec::new(),
+                diagnostics: vec![AuthoringDiagnostic {
+                    code: "INVALID_ASSET_ID".to_string(),
+                    severity: DiagnosticSeverity::Error,
+                    resource_ref: None,
+                    field_path: Some("/id".to_string()),
+                    message,
+                    constraints: BTreeMap::new(),
+                    suggested_fix: Some(suggested_fix),
+                }],
+            })
+        };
+        let Some(raw_id) = id.map(EntityId::as_str) else {
+            return invalid_id(
+                format!("asset import into '{schema_id}' requires a numeric sprite slot id"),
+                "Specify the target numeric sprite slot id (e.g., \"0\" or \"1\").".to_string(),
+            );
+        };
+        let Ok(slot_id) = raw_id.parse::<u32>() else {
+            return invalid_id(
+                format!("sprite slot id '{raw_id}' is not a valid non-negative integer"),
+                "Provide a canonical base-10 non-negative integer slot id.".to_string(),
+            );
+        };
+        if slot_id.to_string() != raw_id {
+            return invalid_id(
+                format!("sprite slot id '{raw_id}' must not have leading zeros or signs"),
+                format!("Use canonical slot id \"{slot_id}\"."),
+            );
+        }
+        match self.import_sprite(rom, schema_id, slot_id, spec, base) {
+            Ok(plan) => Ok(StagedAuthoring {
+                resolved_id: slot_id.to_string(),
+                patches: plan.patches,
+                diagnostics: Vec::new(),
+            }),
+            Err(SpriteImportError::Diagnostics(diagnostics)) => Ok(StagedAuthoring {
+                resolved_id: slot_id.to_string(),
+                patches: Vec::new(),
+                diagnostics,
+            }),
+            Err(SpriteImportError::Adapter(err)) => Err(err),
+        }
     }
 }
 

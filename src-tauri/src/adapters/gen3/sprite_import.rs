@@ -2861,4 +2861,119 @@ mod tests {
         assert_eq!(diags[0].code, "SPRITE_FRAME_TABLE_UNVERIFIED");
         assert!(diags[0].suggested_fix.is_some());
     }
+
+    #[test]
+    fn game_adapter_stage_asset_imports_sprite_and_surfaces_structured_diagnostics() {
+        use crate::sdk::EntityId;
+
+        let (base_rom, adapter, base_sha) = sprite_fixture(true);
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        // 1. Valid 64x64 trainer sprite import through GameAdapter::stage_asset.
+        let mut rgba = vec![0u8; 64 * 64 * 4];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[240, 120, 16, 255]);
+        }
+        let spec = AssetSpec {
+            input: AssetInput::PngBase64(make_rgba_png_base64(64, 64, &rgba)),
+            palette_mode: PaletteMode::IndexedExact,
+            vram_safe_lz77: true,
+        };
+        let expected_preview = adapter
+            .import_sprite(&base_rom, "trainers", 1, &spec, Some(prov))
+            .expect("import_sprite")
+            .preview;
+
+        let staged = GameAdapter::stage_asset(
+            &adapter,
+            &base_rom,
+            "trainers",
+            Some(&EntityId::from("1")),
+            &spec,
+            Some(prov),
+        )
+        .expect("stage_asset succeeds");
+        assert_eq!(staged.resolved_id, "1");
+        assert!(staged.diagnostics.is_empty());
+        assert!(!staged.patches.is_empty());
+
+        let patched = apply_patches(&base_rom, &staged.patches);
+        let header = GbaPlatformAdapter::new()
+            .probe_header(&patched)
+            .expect("probe patched");
+        assert!(adapter
+            .match_rom_with_base(&header, &patched, Some(prov))
+            .is_matched());
+        assert_eq!(
+            adapter.picture(&patched, "trainers", 1).expect("read back"),
+            expected_preview
+        );
+
+        // 2. Dimension mismatch surfaces structured SPRITE_DIMENSION_MISMATCH in diagnostics.
+        let bad_dim = AssetSpec {
+            input: AssetInput::Rgba {
+                width: 32,
+                height: 32,
+                bytes: vec![0u8; 32 * 32 * 4],
+            },
+            palette_mode: PaletteMode::IndexedExact,
+            vram_safe_lz77: true,
+        };
+        let mismatch = GameAdapter::stage_asset(
+            &adapter,
+            &base_rom,
+            "trainers",
+            Some(&EntityId::from("1")),
+            &bad_dim,
+            Some(prov),
+        )
+        .expect("returns structured diagnostics");
+        assert!(mismatch.patches.is_empty());
+        assert_eq!(mismatch.diagnostics[0].code, "SPRITE_DIMENSION_MISMATCH");
+
+        // 3. Missing or non-canonical slot id returns INVALID_ASSET_ID diagnostic.
+        for bad_id in [
+            None,
+            Some(EntityId::from("01")),
+            Some(EntityId::from("abc")),
+        ] {
+            let res = GameAdapter::stage_asset(
+                &adapter,
+                &base_rom,
+                "trainers",
+                bad_id.as_ref(),
+                &spec,
+                Some(prov),
+            )
+            .expect("returns INVALID_ASSET_ID diagnostic");
+            assert!(res.patches.is_empty());
+            assert_eq!(res.diagnostics[0].code, "INVALID_ASSET_ID");
+        }
+
+        // 4. Adapter without free_space fails closed with UnsupportedCapability(AssetImport).
+        let (no_fs_rom, no_fs_adapter, no_fs_sha) = sprite_fixture(false);
+        let no_fs_prov = BaseProvenance {
+            sha256: &no_fs_sha,
+            rom: &no_fs_rom,
+        };
+        let err = GameAdapter::stage_asset(
+            &no_fs_adapter,
+            &no_fs_rom,
+            "trainers",
+            Some(&EntityId::from("0")),
+            &spec,
+            Some(no_fs_prov),
+        )
+        .expect_err("reject when AssetImport capability is not configured");
+        assert!(matches!(
+            err,
+            AdapterError::UnsupportedCapability {
+                capability: CapabilityKind::AssetImport,
+                ..
+            }
+        ));
+    }
 }

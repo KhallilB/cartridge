@@ -109,6 +109,8 @@
 
 .crt-model-box > .kb-button {
   align-self: flex-start;
+  /* With the box's own gap, the form's. */
+  margin-top: var(--crt-space-2);
 }
 
 .crt-chat-pane {

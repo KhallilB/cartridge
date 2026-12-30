@@ -637,3 +637,26 @@ describe("a record that is gone in a new version", () => {
     expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Oddny");
   });
 });
+
+describe("suggesting while the result is still being worked out", () => {
+  it("waits for it, as Save does", async () => {
+    let settle = () => {};
+    const { sent } = await open({
+      change_preview: (params, real) => {
+        const [edit] = params.edits as readonly { fields: object }[];
+        if (!edit || Object.keys(edit.fields).length === 0) return real();
+        return new Promise((resolve) => {
+          settle = () => resolve(real());
+        });
+      },
+    });
+    await openRecord(/^Odda/);
+    await pick("Home", "tall forge", /Tall Forge/);
+    type("Name", "Oddny");
+    press("Suggest changes");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(sent()).toEqual([]);
+    await act(async () => settle());
+    await suggestion("Change Odda: Name to Oddny, Home to Tall Forge");
+  });
+});

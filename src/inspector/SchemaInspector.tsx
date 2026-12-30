@@ -339,17 +339,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!editCap.editable || !p.client || locked || hasErrs || changes === 0) return;
-    if (hasLinkChange) {
-      // One suggestion holds the whole draft, so none of it is saved without the rest.
-      const fields = Object.fromEntries(
-        Object.entries(changedFields).filter(([name]) => isKept(name)),
-      );
-      const ref = updateWords(p.schema, title, fields, links);
-      setSaveState({ kind: "idle" });
-      void suggestion.suggest({ ...suggested, ref, op: "update", fields });
-      return;
-    }
     suggestion.reset();
+    // A suggestion makes no version yet, so no other edits can be lost.
+    if (hasLinkChange) return setSaveState({ kind: "waiting" });
     onBeforeCommit(() => setSaveState({ kind: "waiting" }), DRAFT, statusRef);
   };
 
@@ -394,8 +386,15 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   // Only what After shows is saved. If it can't be shown at all, every edit is.
   useEffect(() => {
     if (saveState.kind !== "waiting" || updating) return;
-    if (hasErrs || !p.client) setSaveState({ kind: "idle" });
-    else void save(p.client, preview.status === "ready" ? shown.edits : edited);
+    const values = preview.status === "ready" ? shown.edits : edited;
+    if (!hasErrs && p.client && !hasLinkChange) return void save(p.client, values);
+    setSaveState({ kind: "idle" });
+    if (hasErrs || !p.client) return;
+    // One suggestion holds the whole draft, so none of it is saved without the rest.
+    const linked = Object.entries(changedFields).filter(([name]) => isLink(name));
+    const fields = { ...values, ...Object.fromEntries(linked) };
+    const ref = updateWords(p.schema, title, fields, links);
+    void suggestion.suggest({ ...suggested, ref, op: "update", fields });
   });
 
   const { onShowOnMap, onJumpRecord } = p;

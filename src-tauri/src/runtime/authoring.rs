@@ -1080,6 +1080,33 @@ impl ReconcileState {
         }
     }
 
+    /// Refuses a `$ref` to anything but a record of this kind, as an id only means one within a kind.
+    fn check_ref_kind(
+        &self,
+        given: Option<&Value>,
+        schema_id: &str,
+        path: &str,
+    ) -> Result<(), Box<AuthoringDiagnostic>> {
+        let target = given.and_then(|given| given.get("$ref")?.as_str());
+        let mut planned = self.planned_operations.iter();
+        let planned = planned.find(|planned| Some(&*planned.resource_ref) == target);
+        match planned.filter(|planned| planned.schema_id != schema_id) {
+            None => Ok(()),
+            Some(PlannedOperation {
+                resource_ref,
+                schema_id: other,
+                ..
+            }) => Err(Box::new(diag_error(
+                "REF_WRONG_KIND",
+                None,
+                Some(path.into()),
+                format!("'{resource_ref}' is in '{other}', not '{schema_id}'."),
+                BTreeMap::from([("target_ref".into(), resource_ref.clone())]),
+                format!("Use the $ref of a resource whose schema_id is '{schema_id}'."),
+            ))),
+        }
+    }
+
     /// Where the record `id` meant before the bundle is now. A `$ref` is already up to date.
     fn find_given(
         &self,
@@ -1498,6 +1525,16 @@ pub fn register_authoring_commands(
                                 &mut state.diagnostics,
                             );
                             if state.diagnostics.len() > before_len {
+                                state.failed_refs.insert(res_ref);
+                                continue;
+                            }
+                            let key_id = match_key.get("id");
+                            let kinds = state
+                                .check_ref_kind(id.as_ref(), schema_id, "/id")
+                                .and_then(|()| state.check_ref_kind(key_id, schema_id, "/match_key/id"));
+                            if let Err(mut diagnostic) = kinds {
+                                diagnostic.resource_ref = Some(res_ref.clone());
+                                state.diagnostics.push(*diagnostic);
                                 state.failed_refs.insert(res_ref);
                                 continue;
                             }

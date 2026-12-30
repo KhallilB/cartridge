@@ -695,3 +695,35 @@ async fn a_key_that_only_fits_because_of_the_bundle_is_refused() {
     let out = project.dry_run(&json!([trigger("new", 2), added])).await;
     assert!(out.ok, "a $ref reaches it: {:?}", out.diagnostics);
 }
+
+#[tokio::test]
+async fn a_ref_only_means_a_record_of_the_kind_asked_for() {
+    let project = Project::new().await;
+    let door = || update("door", "map_warps", json!("0:0:0"), json!({"x": u16_(1)}));
+    let by_ref = || json!({"$ref": "door"});
+    let x = || json!({"x": u16_(5)});
+    for second in [
+        update("u", "map_events", by_ref(), x()),
+        delete("u", "map_events", by_ref()),
+        upsert("u", json!({"id": by_ref()}), x()),
+    ] {
+        let codes = project.codes(json!([door(), second])).await;
+        assert_eq!(codes[0].0, "REF_WRONG_KIND");
+        assert_eq!(codes.len(), 1);
+    }
+    // Both names for people are one kind.
+    let person = json!({"ref": "n", "kind": "entity", "op": "create", "schema_id": "map_npcs",
+        "fields": {"map_id": link("0:0"), "x": u16_(1), "y": u16_(1)}});
+    let out = project
+        .dry_run(&json!([
+            person,
+            update(
+                "u",
+                "map_events",
+                json!({"$ref": "n"}),
+                json!({"elevation": u8_(4)})
+            )
+        ]))
+        .await;
+    assert!(out.ok, "{:?}", out.diagnostics);
+}

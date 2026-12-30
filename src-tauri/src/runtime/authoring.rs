@@ -733,6 +733,24 @@ fn deleted_in_bundle(id: &str, schema_id: &str, path: &str) -> AuthoringDiagnost
     )
 }
 
+/// A link is written as one id, whether it came as text or as a link.
+fn read_links_in_key(
+    schemas: &[EntitySchema],
+    schema_id: &str,
+    match_key: &mut BTreeMap<String, FieldValue>,
+) {
+    let schema = schemas.iter().find(|schema| schema.id == schema_id);
+    for field in schema.map_or(&[][..], |schema| &schema.fields) {
+        if let (FieldType::EntityRef { .. }, Some(value)) =
+            (&field.field_type, match_key.get_mut(&field.name))
+        {
+            if let FieldValue::Text(id) = value {
+                *value = FieldValue::EntityRef(std::mem::take(id));
+            }
+        }
+    }
+}
+
 /// The first record that holds every value of `match_key`, where `id` is its own id.
 fn find_match(
     adapter: &dyn GameAdapter,
@@ -1453,7 +1471,7 @@ pub fn register_authoring_commands(
                                 idx,
                                 &mut state.diagnostics,
                             );
-                            let parsed_match = parse_field_map(
+                            let mut parsed_match = parse_field_map(
                                 match_key,
                                 &state.resolved_refs,
                                 &res_ref,
@@ -1490,6 +1508,7 @@ pub fn register_authoring_commands(
                             };
                             let mut found = None;
                             if *op == EntityOp::Upsert {
+                                read_links_in_key(adapter.schemas(), schema_id, &mut parsed_match);
                                 let is_ref = match_key.get("id").is_some_and(is_ref);
                                 let game = (adapter, &game.rom[..]);
                                 match state.find_by_key(game, schema_id, &parsed_match, is_ref) {

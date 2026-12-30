@@ -133,3 +133,23 @@ async fn a_key_still_finds_the_others_after_a_delete() {
         (&FieldValue::U8(2), &FieldValue::U16(5))
     );
 }
+
+#[tokio::test]
+async fn a_key_finds_a_link_that_was_sent_as_text() {
+    let mut project = Project::new().await;
+    let guard = || {
+        json!([upsert(
+            "g",
+            json!({"map_id": text("0:0"), "local_id": u8_(9)}),
+            json!({"x": u16_(3), "y": u16_(3)})
+        )])
+    };
+    assert_eq!(
+        project.save(guard()).await.planned_operations[0].resolved_op,
+        "create"
+    );
+    let again = project.dry_run(&guard()).await;
+    assert_eq!(again.planned_operations[0].resolved_op, "update");
+    assert_eq!((again.ok, again.patch_count), (true, 0));
+    assert_eq!(project.ids("map_events", "0:0").await.len(), 3);
+}

@@ -469,6 +469,50 @@ describe("Cross-record jump with return stack", () => {
     expect(onGone).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["while the record is on its way back", false],
+    ["while leaving the other one is asked about", true],
+  ])("drops a set aside draft when records move %s", async (_, asks) => {
+    const client = makeClient();
+    const onNotify = vi.fn();
+    const at = (rev: number, proposals: Ready["proposals"] = []) => (
+      <SelectedRecord
+        ready={{ ...readyAt(rev), proposals }}
+        schema={SQUADS_SCHEMA}
+        entityId="0"
+        client={client}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={onNotify}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Harbor Crew"
+      />
+    );
+    const { rerender } = render(at(1));
+    await settle();
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), {
+      target: { value: "Storm Crew" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Open Helmsman" }));
+    await settle();
+    if (asks)
+      fireEvent.change(screen.getByRole("textbox", { name: "Role name" }), {
+        target: { value: "First Mate" },
+      });
+    fireEvent.click(screen.getByRole("button", { name: /Back to Harbor Crew/ }));
+    // The record's own Discard comes after the question.
+    const discard = asks ? screen.getAllByRole("button", { name: "Discard" })[0] : undefined;
+    rerender(at(2, [SAVED]));
+    if (discard) fireEvent.click(discard);
+    await settle();
+    expect(screen.queryByDisplayValue("Storm Crew")).toBeNull();
+    expect(onNotify.mock.calls.map(([notice]) => notice.title)).toEqual([
+      "Unsaved changes to Harbor Crew were dropped",
+    ]);
+  });
+
   it("supports multi-hop return stacks and guards child edits on Back without false save warnings", async () => {
     const client = makeClient();
     function Harness() {

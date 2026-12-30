@@ -687,6 +687,39 @@ const approveDelete = async () => {
   fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Approve" }));
 };
 
+describe("what was set aside when a delete moves records", () => {
+  const openHome = async () => {
+    fireEvent.click(
+      (
+        await screen.findAllByRole("button", { name: /^Open .* (Mill|Barn|Cottage)$/ })
+      )[0] as HTMLElement,
+    );
+    await screen.findByRole("form", { name: "Places record" });
+  };
+
+  it("never goes onto the record that has the deleted one's id now, and says so", async () => {
+    await openTable();
+    await openRecord(/^Pell/);
+    type("Name", "Pellam");
+    await suggestDelete();
+    await openHome();
+    await approveDelete();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Back to/ })).toBeNull());
+    expect(await screen.findByText("Unsaved changes to Pell were dropped")).toBeTruthy();
+    expect(screen.getByRole("form", { name: "Places record" })).toBeTruthy();
+  });
+
+  it("nor onto another of that kind, whose id can have moved", async () => {
+    await openTable(stored);
+    await openRecord(/^Odda/);
+    type("Name", "Oddny");
+    await openHome();
+    await approveDelete();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Back to/ })).toBeNull());
+    expect(await screen.findByText("Unsaved changes to Odda were dropped")).toBeTruthy();
+  });
+});
+
 describe("two suggestions that wait", () => {
   it("closes the record when the older one deletes it", async () => {
     await openTable();

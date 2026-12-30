@@ -17,7 +17,7 @@ import {
   type SchemaInspectorProps,
 } from "./SchemaInspector";
 import { recordLabel } from "./model";
-import { type Changes, wasDeleted } from "./movedRecords";
+import { type Changes, canBeAnother, wasDeleted } from "./movedRecords";
 import { readRecord } from "./readRecords";
 import type { RestoredDraft, ReturnFrame } from "./returnStack";
 import { useListedName } from "./useListedName";
@@ -196,13 +196,41 @@ export function SelectedRecord({
     if (shown?.record !== load || shown.names !== names) setShown({ record: load, names });
   }
 
+  // What was set aside goes only onto the record it was made for.
+  const isSame = ({ schema_id, rev }: { readonly schema_id: string; readonly rev: number }) =>
+    !canBeAnother(schema_id, rev, ready.proposals, changes);
+  const [dropped, setDropped] = useState<readonly string[]>([]);
+  const frames = jumpStack.filter(isSame);
+  const isRestoreStale = restoredDraft !== null && !isSame(restoredDraft);
+  if (frames.length < jumpStack.length || isRestoreStale) {
+    const lost = jumpStack.filter((frame) => !isSame(frame) && frame.draft.dirtyFields.size > 0);
+    const titles = lost.map((frame) => frame.title);
+    // Once the record is on screen, its draft is on it and no longer waits here.
+    const isWaiting = shown?.record.entityKey !== entityKey;
+    if (isRestoreStale && isWaiting && restoredDraft.draft.dirtyFields.size > 0)
+      titles.push(activeTitle ?? activeSchema.label);
+    setJumpStack(frames);
+    if (isRestoreStale) setRestoredDraft(null);
+    if (titles.length > 0) setDropped((prev) => [...prev, ...titles]);
+  }
+  useEffect(() => {
+    if (dropped.length === 0) return;
+    setDropped([]);
+    for (const name of dropped)
+      onNotify({
+        title: `Unsaved changes to ${name} were dropped`,
+        description: "Records can have moved in the new version, so they may not belong there.",
+        type: "info",
+      });
+  }, [dropped, onNotify]);
+
   const topFrame = jumpStack.at(-1);
   const popBack = () => {
+    setPendingLeave(null);
     const top = jumpStack.at(-1);
     if (!top) return;
     const remaining = jumpStack.slice(0, -1);
     tokenRef.current += 1;
-    setPendingLeave(null);
     childDirtyRef.current.clear();
     setJumpStack(remaining);
     setJumpedTarget(
@@ -218,6 +246,9 @@ export function SelectedRecord({
       draft: top.draft,
     });
   };
+  // By the time a question is answered, a new version can have changed where Back goes.
+  const latestPop = useRef(popBack);
+  latestPop.current = popBack;
   const isDeleted = wasDeleted(
     { schema_id: activeSchema.id, id: activeEntityId },
     opened.rev,
@@ -238,11 +269,11 @@ export function SelectedRecord({
   const handleBack = () => {
     if (!topFrame) return;
     if (onLeaveCurrent) {
-      onLeaveCurrent(popBack);
+      onLeaveCurrent(() => latestPop.current());
     } else if (childDirtyRef.current.size > 0) {
       setPendingLeave({
         message: "Going back will drop unsaved changes to this record.",
-        run: popBack,
+        run: () => latestPop.current(),
       });
     } else {
       popBack();

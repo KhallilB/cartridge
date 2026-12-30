@@ -54,7 +54,7 @@ import {
 export interface InspectorNotice {
   readonly title: string;
   readonly description: string;
-  readonly type: "success";
+  readonly type: "success" | "info";
 }
 
 /** What slides when a suggestion comes or goes. The footer stays at the pane's edge. */

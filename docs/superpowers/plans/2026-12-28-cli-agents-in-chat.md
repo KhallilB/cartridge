@@ -158,7 +158,7 @@ impl CliChat { async fn send(&mut self, prompt: &str, cancel: &CancellationToken
 
 **Files:** Create `src/chat/ModelBox.tsx`. Modify `agent/{providers,config,host,local}.rs`, `runtime/bridge.rs`, `lib.rs`, the command list in `agent/cli/tests.rs`, `AgentOnboarding.tsx`, `chat.css`, `ipc/{client,contracts}.ts`.
 
-**Interfaces:** Produces `pub async fn list_models(limit, client, cfg, secret) -> Result<Vec<AgentModel>, AgentError>`, sharing the request in `test_connection`, and the command `agent_list_models`, which takes the connection test's settings and ignores their model.
+**Interfaces:** Produces `pub async fn list_models(limit, client, cfg, secret) -> Result<ModelList, AgentError>`, where `partial` says the provider has more, sharing the request in `test_connection`, and the command `agent_list_models`, which takes the connection test's settings and ignores their model.
 
 - [ ] **Step 1:** Write tests: `lists_models_from_each_provider` (one sample reply each; Gemini's `models/` prefix removed), a failed or oversized reply (over 1 MiB a page) says why, and in `AgentOnboarding.test.tsx` typing still works, also when the list fails.
 - [ ] **Step 2:** They fail. **Step 3:** Implement. **Step 4:** They pass. **Step 5:** Commit.

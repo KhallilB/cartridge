@@ -927,7 +927,7 @@ async fn a_server_that_does_not_move_on_is_not_asked_again_and_again() {
     let asked = Arc::new(AtomicUsize::new(0));
     let (deaf, stuck) = (Arc::clone(&asked), Arc::clone(&asked));
     let app = Router::new()
-        // Ignores `after`: the same full list every time.
+        // Ignores `after`: the same page every time.
         .route(
             "/deaf/models",
             get(move || {
@@ -951,7 +951,7 @@ async fn a_server_that_does_not_move_on_is_not_asked_again_and_again() {
         );
     let base = spawn_mock(app).await;
     let client = http_client().expect("client");
-    for (at, count, partial) in [("deaf", 1, false), ("stuck", 2, true)] {
+    for (at, count) in [("deaf", 1), ("stuck", 2)] {
         asked.store(0, Ordering::SeqCst);
         let cfg = cfg(ProviderKind::OpenAiCompatible, &format!("{base}/{at}"));
         let list = list_models(LIST_TIMEOUT, &client, &cfg, None)
@@ -962,6 +962,7 @@ async fn a_server_that_does_not_move_on_is_not_asked_again_and_again() {
             list.models.len(),
             list.partial,
         );
-        assert_eq!(seen, (2, count, partial), "{at}");
+        // It says there is more, so the list may not be whole.
+        assert_eq!(seen, (2, count, true), "{at}");
     }
 }

@@ -194,11 +194,9 @@ async fn read_model_pages(
         .map(str::to_owned);
         partial = has_more || next.is_some();
         // A server that ignores `after` gives it all again. A Gemini page may hold no chat model.
-        if cfg.provider != ProviderKind::Gemini && asked_with.is_some() && models.len() == had {
-            partial = false;
-            break;
-        }
-        if next.is_none() || next == asked_with {
+        let is_repeat =
+            cfg.provider != ProviderKind::Gemini && asked_with.is_some() && models.len() == had;
+        if is_repeat || next.is_none() || next == asked_with {
             break;
         }
     }

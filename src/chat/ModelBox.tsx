@@ -52,9 +52,10 @@ export function ModelBox(props: ModelBoxProps) {
         placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        onFocus={() => readsOnEntry && read()}
+        // A failed read is only tried again when asked.
+        onFocus={() => readsOnEntry && list.status === "idle" && read()}
       />
-      {list.status === "idle" && !readsOnEntry && (
+      {(list.status === "failed" || (list.status === "idle" && !readsOnEntry)) && (
         <Button
           type="button"
           variant="secondary"

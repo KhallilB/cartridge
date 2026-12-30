@@ -451,7 +451,7 @@ describe("AgentOnboarding model list", () => {
   const typeAddress = (value: string) =>
     fireEvent.change(screen.getByLabelText("Endpoint URL (optional)"), { target: { value } });
 
-  it("a failed list leaves the box usable, says why, and is tried again", async () => {
+  it("a failed list leaves the box usable, says why, and is tried again only when asked", async () => {
     const listModels = vi.fn().mockRejectedValue({
       code: "PROVIDER_ERROR",
       message: "This address has no model list.",
@@ -475,6 +475,9 @@ describe("AgentOnboarding model list", () => {
 
     listModels.mockResolvedValue(found(named("made-up-one")));
     fireEvent.focus(modelBox());
+    fireEvent.focus(modelBox());
+    expect(listModels).toHaveBeenCalledTimes(1);
+    fireEvent.click(listButton());
     await listed();
     expect(screen.queryByText(/couldn't list/i)).toBeNull();
   });

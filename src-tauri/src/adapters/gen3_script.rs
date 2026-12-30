@@ -1036,13 +1036,12 @@ pub fn disassemble_script(
                             read_instruction(rom, next_cursor)
                         {
                             if read_u8(&next_args, 0) == Some(config.msgbox_callstd) {
-                                if let Some(text_off) = decode_gba_rom_ptr(ptr) {
-                                    if let Ok(text) = decode_gen3_script_text(rom, text_off, config)
-                                    {
-                                        ops.push(ScriptOp::Message { text });
-                                        cursor = after_std;
-                                        continue;
-                                    }
+                                let text_off =
+                                    resolve_rom_ptr(rom, ptr, cursor).map_err(|d| vec![*d])?;
+                                if let Ok(text) = decode_gen3_script_text(rom, text_off, config) {
+                                    ops.push(ScriptOp::Message { text });
+                                    cursor = after_std;
+                                    continue;
                                 }
                             }
                         }
@@ -1056,13 +1055,12 @@ pub fn disassemble_script(
                 OP_APPLYMOVEMENT => {
                     let actor_id = read_u16_le(&args, 0).unwrap_or(0);
                     let ptr = read_u32_le(&args, 2).unwrap_or(0);
+                    let mov_off = resolve_rom_ptr(rom, ptr, cursor).map_err(|d| vec![*d])?;
                     if let Ok((OP_WAITMOVEMENT, next_args, after_wait)) =
                         read_instruction(rom, next_cursor)
                     {
                         if read_u16_le(&next_args, 0) == Some(actor_id) {
-                            if let Some(steps) = decode_gba_rom_ptr(ptr)
-                                .and_then(|mov_off| decode_movement_steps(rom, mov_off))
-                            {
+                            if let Some(steps) = decode_movement_steps(rom, mov_off) {
                                 ops.push(ScriptOp::MoveActor {
                                     actor: format!("actors:{actor_id}"),
                                     steps,
@@ -1294,6 +1292,64 @@ fn free_space_diag(err: &FreeSpaceError) -> AuthoringDiagnostic {
         _ => "Verify the profile's [[free_space]] ranges and ROM bounds.",
     };
     diag(err.code(), None, err.to_string(), BTreeMap::new(), fix)
+}
+
+fn validate_raw_op_args(
+    op_byte: u8,
+    args: &[u8],
+    op_path: &str,
+) -> Result<(), Box<AuthoringDiagnostic>> {
+    let expected = if op_byte == OP_TRAINERBATTLE {
+        let Some(&kind) = args.first() else {
+            return Err(Box::new(diag(
+                "INVALID_RAW_OP_ARGS",
+                Some(format!("{op_path}/args")),
+                "trainerbattle RawOp requires at least the kind byte".to_string(),
+                BTreeMap::from([
+                    ("opcode".to_string(), format!("0x{op_byte:02X}")),
+                    ("actual_len".to_string(), "0".to_string()),
+                ]),
+                "Provide a valid Gen 3 trainerbattle kind byte and its full operand payload.",
+            )));
+        };
+        let Some(len) = trainerbattle_arg_len(kind) else {
+            return Err(Box::new(diag(
+                "UNSUPPORTED_TRAINERBATTLE_KIND",
+                Some(format!("{op_path}/args")),
+                format!("unsupported trainerbattle kind 0x{kind:02X}"),
+                BTreeMap::from([("kind".to_string(), format!("0x{kind:02X}"))]),
+                "Use a verified Gen 3 trainerbattle kind (0..=9).",
+            )));
+        };
+        len
+    } else if let Some(spec) = lookup_opcode_spec(op_byte) {
+        spec.fixed_arg_len()
+    } else {
+        return Err(Box::new(diag(
+            "UNKNOWN_SCRIPT_OPCODE",
+            Some(format!("{op_path}/opcode")),
+            format!("unknown Gen 3 script opcode 0x{op_byte:02X}"),
+            BTreeMap::from([("opcode".to_string(), format!("0x{op_byte:02X}"))]),
+            "Use a verified opcode from GEN3_OPCODE_SPECS or add its operand-width spec.",
+        )));
+    };
+    if args.len() != expected {
+        return Err(Box::new(diag(
+            "INVALID_RAW_OP_ARGS",
+            Some(format!("{op_path}/args")),
+            format!(
+                "RawOp 0x{op_byte:02X} expects {expected} operand byte(s), got {}",
+                args.len()
+            ),
+            BTreeMap::from([
+                ("opcode".to_string(), format!("0x{op_byte:02X}")),
+                ("expected_len".to_string(), expected.to_string()),
+                ("actual_len".to_string(), args.len().to_string()),
+            ]),
+            format!("Provide exactly {expected} operand byte(s) for opcode 0x{op_byte:02X}."),
+        )));
+    }
+    Ok(())
 }
 
 fn block_terminates(ops: &[ScriptOp]) -> bool {
@@ -1565,12 +1621,15 @@ pub fn compile_script(
                     }
                 }
                 ScriptOp::RawOp { opcode, args } => match u8::try_from(*opcode) {
-                    Ok(op_byte) => {
-                        let mut bytes = Vec::with_capacity(args.len().saturating_add(1));
-                        bytes.push(op_byte);
-                        bytes.extend_from_slice(args);
-                        lowered.push(LoweredOp::Bytes(bytes));
-                    }
+                    Ok(op_byte) => match validate_raw_op_args(op_byte, args, &op_path) {
+                        Ok(()) => {
+                            let mut bytes = Vec::with_capacity(args.len().saturating_add(1));
+                            bytes.push(op_byte);
+                            bytes.extend_from_slice(args);
+                            lowered.push(LoweredOp::Bytes(bytes));
+                        }
+                        Err(err) => diagnostics.push(*err),
+                    },
                     Err(_) => diagnostics.push(invalid_operand_diag(
                         format!("{op_path}/opcode"),
                         "raw_opcode",
@@ -2131,6 +2190,22 @@ mod tests {
         let unmodeled_err = disassemble_script(&goto_if_rom, 0x0040, &cfg)
             .expect_err("reject unmodeled goto_if condition");
         assert_eq!(unmodeled_err[0].code, "UNRELOCATABLE_RAW_POINTER");
+
+        // Null message pointer in loadpointer 0, 0x00000000; callstd 6; end fails closed
+        let null_msg_rom = vec![0x0F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0x06, 0x02];
+        let null_msg_err =
+            disassemble_script(&null_msg_rom, 0, &cfg).expect_err("reject null message pointer");
+        assert_eq!(null_msg_err[0].code, "INVALID_SCRIPT_POINTER");
+        assert!(null_msg_err[0].suggested_fix.is_some());
+
+        // Invalid movement pointer in applymovement; waitmovement; end fails closed
+        let bad_mov_rom = vec![
+            0x4F, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x51, 0x01, 0x00, 0x02,
+        ];
+        let bad_mov_err =
+            disassemble_script(&bad_mov_rom, 0, &cfg).expect_err("reject invalid movement pointer");
+        assert_eq!(bad_mov_err[0].code, "INVALID_SCRIPT_POINTER");
+        assert!(bad_mov_err[0].suggested_fix.is_some());
     }
 
     #[test]
@@ -2206,6 +2281,53 @@ mod tests {
             session.allocations().is_empty(),
             "must not allocate free space when block termination check fails"
         );
+
+        // Short RawOp (setflag 0x29 expects 2 arg bytes, got 0) must be rejected before emission
+        let short_raw_program = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::RawOp {
+                        opcode: 0x29,
+                        args: Vec::new(),
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let raw_errs = compile_script(&short_raw_program, &mut session, &cfg)
+            .expect_err("reject RawOp with wrong operand length");
+        assert_eq!(raw_errs[0].code, "INVALID_RAW_OP_ARGS");
+        assert_eq!(
+            raw_errs[0].field_path.as_deref(),
+            Some("/blocks/0/ops/0/args")
+        );
+        assert!(raw_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
+
+        // Unknown-width RawOp opcode (0xFD) must also be rejected consistently with disassembly
+        let unknown_raw_program = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::RawOp {
+                        opcode: 0xFD,
+                        args: Vec::new(),
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let unk_raw_errs = compile_script(&unknown_raw_program, &mut session, &cfg)
+            .expect_err("reject RawOp with unknown opcode width");
+        assert_eq!(unk_raw_errs[0].code, "UNKNOWN_SCRIPT_OPCODE");
+        assert!(session.allocations().is_empty());
     }
 
     #[test]

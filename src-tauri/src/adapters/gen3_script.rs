@@ -1395,6 +1395,55 @@ fn validate_raw_op_args(
             format!("Provide exactly {expected} operand byte(s) for opcode 0x{op_byte:02X}."),
         )));
     }
+    let var_offsets: &[usize] = match op_byte {
+        0x16..=0x18 | 0x1A | OP_COMPARE => &[0],
+        0x19 => &[0, 2],
+        _ => &[],
+    };
+    for &off in var_offsets {
+        if let Some(var_id) = read_u16_le(args, off) {
+            if !is_valid_gen3_var_id(var_id) {
+                return Err(Box::new(diag(
+                    "INVALID_SCRIPT_VAR",
+                    Some(format!("{op_path}/args")),
+                    format!(
+                        "RawOp 0x{op_byte:02X} variable ID 0x{var_id:04X} is outside Gen 3 save (0x4000..=0x40FF) and special (0x8000..=0x8015) ranges"
+                    ),
+                    BTreeMap::from([
+                        ("opcode".to_string(), format!("0x{op_byte:02X}")),
+                        ("var".to_string(), format!("0x{var_id:04X}")),
+                        (
+                            "allowed_ranges".to_string(),
+                            "0x4000..=0x40FF, 0x8000..=0x8015".to_string(),
+                        ),
+                    ]),
+                    "Use a Gen 3 save variable (0x4000..=0x40FF) or special variable (0x8000..=0x8015, e.g. 0x800D).",
+                )));
+            }
+        }
+    }
+    if matches!(op_byte, OP_SETFLAG | OP_CLEARFLAG | OP_CHECKFLAG) {
+        if let Some(flag_id) = read_u16_le(args, 0) {
+            if !is_valid_gen3_flag_id(flag_id) {
+                return Err(Box::new(diag(
+                    "INVALID_SCRIPT_FLAG",
+                    Some(format!("{op_path}/args")),
+                    format!(
+                        "RawOp 0x{op_byte:02X} flag ID 0x{flag_id:04X} is outside Gen 3 save (0x0001..=0x095F) and special (0x4000..=0x407F) ranges"
+                    ),
+                    BTreeMap::from([
+                        ("opcode".to_string(), format!("0x{op_byte:02X}")),
+                        ("flag".to_string(), format!("0x{flag_id:04X}")),
+                        (
+                            "allowed_ranges".to_string(),
+                            "0x0001..=0x095F, 0x4000..=0x407F".to_string(),
+                        ),
+                    ]),
+                    "Use a Gen 3 save flag (0x0001..=0x095F) or special flag (0x4000..=0x407F).",
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -2653,6 +2702,50 @@ mod tests {
         let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
         compile_script(&ok_flag_program, &mut session, &cfg)
             .expect("accept valid Gen 3 save flag 0x0800 and special flag 0x4000");
+
+        // Var-bearing RawOp (setvar 0x16) with out-of-range var ID 0x0000 fails closed
+        let bad_raw_var = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::RawOp {
+                        opcode: 0x16,
+                        args: vec![0x00, 0x00, 0x01, 0x00],
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let raw_var_errs = compile_script(&bad_raw_var, &mut session, &cfg)
+            .expect_err("reject RawOp setvar with invalid var ID 0x0000");
+        assert_eq!(raw_var_errs[0].code, "INVALID_SCRIPT_VAR");
+        assert!(raw_var_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
+
+        // Flag-bearing RawOp (setflag 0x29) with out-of-range flag ID 0xFFFF fails closed
+        let bad_raw_flag = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::RawOp {
+                        opcode: 0x29,
+                        args: vec![0xFF, 0xFF],
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let raw_flag_errs = compile_script(&bad_raw_flag, &mut session, &cfg)
+            .expect_err("reject RawOp setflag with invalid flag ID 0xFFFF");
+        assert_eq!(raw_flag_errs[0].code, "INVALID_SCRIPT_FLAG");
+        assert!(raw_flag_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
     }
 
     #[test]

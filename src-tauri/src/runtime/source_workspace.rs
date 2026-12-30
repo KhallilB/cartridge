@@ -556,21 +556,18 @@ pub async fn run_sandboxed_build(
 
     let limit = timeout_override.unwrap_or_else(|| Duration::from_secs(profile.timeout_secs));
     let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + limit;
 
     let mut cmd = Command::new(&profile.command);
     cmd.args(&profile.args)
         .current_dir(&canonical_root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
-    #[cfg(unix)]
-    {
-        cmd.process_group(0);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
+    let mut proc = match BuildProcess::spawn(cmd) {
+        Ok(proc) => proc,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(WorkspaceBuildResult {
                 profile_id: profile.id.clone(),
@@ -590,38 +587,61 @@ pub async fn run_sandboxed_build(
         Err(e) => return Err(SourceWorkspaceError::Io(e.to_string())),
     };
 
-    let stdout_task = child
-        .stdout
-        .take()
-        .map(|pipe| tokio::spawn(read_bounded(pipe, MAX_OUTPUT_BYTES)));
-    let stderr_task = child
-        .stderr
-        .take()
-        .map(|pipe| tokio::spawn(read_bounded(pipe, MAX_OUTPUT_BYTES)));
+    let mut stdout_slot = OutputSlot::new(
+        proc.child
+            .stdout
+            .take()
+            .map(|pipe| tokio::spawn(read_bounded(pipe, MAX_OUTPUT_BYTES))),
+    );
+    let mut stderr_slot = OutputSlot::new(
+        proc.child
+            .stderr
+            .take()
+            .map(|pipe| tokio::spawn(read_bounded(pipe, MAX_OUTPUT_BYTES))),
+    );
 
     let mut timed_out = false;
     let mut cancelled = false;
     let mut exit_code = None;
 
     tokio::select! {
-        status = child.wait() => {
+        status = proc.child.wait() => {
             match status {
                 Ok(s) => exit_code = s.code(),
                 Err(e) => return Err(SourceWorkspaceError::Io(e.to_string())),
             }
         }
-        () = tokio::time::sleep(limit) => {
+        () = tokio::time::sleep_until(deadline) => {
             timed_out = true;
-            kill_process_group(&mut child).await;
+            proc.kill_and_reap().await;
         }
         () = cancel.cancelled() => {
             cancelled = true;
-            kill_process_group(&mut child).await;
+            proc.kill_and_reap().await;
         }
     }
 
-    let stdout = collect_output(stdout_task, timed_out || cancelled).await;
-    let stderr = collect_output(stderr_task, timed_out || cancelled).await;
+    if timed_out || cancelled {
+        drain_after_kill(&mut stdout_slot, &mut stderr_slot).await;
+    } else {
+        tokio::select! {
+            () = drain_both(&mut stdout_slot, &mut stderr_slot) => {
+                proc.disarm();
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                timed_out = true;
+                proc.kill_and_reap().await;
+                drain_after_kill(&mut stdout_slot, &mut stderr_slot).await;
+            }
+            () = cancel.cancelled() => {
+                cancelled = true;
+                proc.kill_and_reap().await;
+                drain_after_kill(&mut stdout_slot, &mut stderr_slot).await;
+            }
+        }
+    }
+    let (stdout, stderr) = (stdout_slot.captured, stderr_slot.captured);
+
     let mut diagnostics = parse_compiler_diagnostics(&stderr);
 
     if timed_out {
@@ -669,47 +689,190 @@ pub async fn run_sandboxed_build(
     })
 }
 
+/// Drop-safe process-group guard; kills the child and all descendants if the build future is dropped.
+struct BuildProcess {
+    child: Child,
+    #[cfg(unix)]
+    pgid: Option<libc::pid_t>,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+    armed: bool,
+}
+
+impl BuildProcess {
+    fn spawn(mut cmd: Command) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            cmd.process_group(0);
+            let child = cmd.spawn()?;
+            let pgid = child.id().map(u32::cast_signed);
+            Ok(Self {
+                child,
+                pgid,
+                armed: true,
+            })
+        }
+        #[cfg(windows)]
+        {
+            let job = create_kill_on_close_job().ok();
+            let child = cmd.spawn()?;
+            if let (Some(job_handle), Some(raw_child)) = (&job, child.raw_handle()) {
+                assign_to_job(job_handle, raw_child);
+            }
+            Ok(Self {
+                child,
+                job,
+                armed: true,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let child = cmd.spawn()?;
+            Ok(Self { child, armed: true })
+        }
+    }
+
+    fn kill_group_sync(&mut self) {
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid {
+            // SAFETY: `pgid` was created by `process_group(0)` and remains ours while `armed`.
+            unsafe {
+                let _ = libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            // SAFETY: `self` owns the job handle.
+            unsafe {
+                let _ = TerminateJobObject(job.as_raw_handle(), 1);
+            }
+        }
+        let _ = self.child.start_kill();
+    }
+
+    async fn kill_and_reap(&mut self) {
+        self.kill_group_sync();
+        let _ = self.child.wait().await;
+        self.armed = false;
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BuildProcess {
+    fn drop(&mut self) {
+        if self.armed {
+            self.kill_group_sync();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn create_kill_on_close_job() -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    // SAFETY: null security attributes and name request a default anonymous job object.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `job` is a freshly created non-null OS handle.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: `limits` is valid for reads of its size during this call.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
+}
+
+#[cfg(windows)]
+fn assign_to_job(job: &std::os::windows::io::OwnedHandle, child: std::os::windows::io::RawHandle) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+    // SAFETY: both handles are valid for the duration of this call.
+    unsafe {
+        let _ = AssignProcessToJobObject(job.as_raw_handle(), child);
+    }
+}
+
+/// Retains at most `limit` bytes while continuing to drain until EOF so verbose builds never SIGPIPE.
 async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R, limit: usize) -> String {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
-    while buf.len() < limit {
+    loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                let take = n.min(limit.saturating_sub(buf.len()));
-                buf.extend_from_slice(&chunk[..take]);
+                if buf.len() < limit {
+                    let take = n.min(limit - buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                }
             }
         }
     }
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-async fn collect_output(task: Option<tokio::task::JoinHandle<String>>, was_killed: bool) -> String {
-    let Some(task) = task else {
-        return String::new();
-    };
-    if was_killed {
-        tokio::time::timeout(PIPE_DRAIN_AFTER_KILL, task)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default()
-    } else {
-        task.await.unwrap_or_default()
+/// Cancellation-safe pipe reader slot; avoids re-polling a completed `JoinHandle`.
+struct OutputSlot {
+    handle: Option<tokio::task::JoinHandle<String>>,
+    captured: String,
+}
+
+impl OutputSlot {
+    fn new(handle: Option<tokio::task::JoinHandle<String>>) -> Self {
+        Self {
+            handle,
+            captured: String::new(),
+        }
+    }
+
+    async fn wait(&mut self) {
+        if let Some(handle) = self.handle.as_mut() {
+            if let Ok(text) = handle.await {
+                self.captured = text;
+            }
+            self.handle = None;
+        }
+    }
+
+    fn abort(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
     }
 }
 
-async fn kill_process_group(child: &mut Child) {
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        let pgid = pid.cast_signed();
-        // SAFETY: `child` has not been reaped yet and leads its own process group (`process_group(0)`).
-        unsafe {
-            let _ = libc::kill(-pgid, libc::SIGKILL);
-        }
+async fn drain_both(stdout: &mut OutputSlot, stderr: &mut OutputSlot) {
+    tokio::join!(stdout.wait(), stderr.wait());
+}
+
+async fn drain_after_kill(stdout: &mut OutputSlot, stderr: &mut OutputSlot) {
+    if tokio::time::timeout(PIPE_DRAIN_AFTER_KILL, drain_both(stdout, stderr))
+        .await
+        .is_err()
+    {
+        stdout.abort();
+        stderr.abort();
     }
-    let _ = child.kill().await;
-    let _ = child.wait().await;
 }
 
 fn duration_ms(d: Duration) -> u64 {
@@ -1422,5 +1585,163 @@ src/legacy.c:77: error: undeclared identifier 'foo'
             .expect("list revisions");
         assert_eq!(revs.len(), 1);
         assert_eq!(emulator.status().loaded_rev, Some(0));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_build_future_terminates_process_group() {
+        let dir = TempDir::new().expect("tempdir");
+        let marker_pid_file = dir.path().join("dropped_child.pid");
+        let script = dir.path().join("drop_hang.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > \"{}\"\nwait\n",
+                marker_pid_file.display()
+            ),
+        )
+        .expect("write script");
+
+        let profile = BuildProfile {
+            id: "drop-hang".into(),
+            label: "Drop Hang".into(),
+            command: "/bin/sh".into(),
+            args: vec![script.to_string_lossy().into_owned()],
+            artifact_rel_path: "out.gba".into(),
+            timeout_secs: 30,
+        };
+
+        let mut fut = Box::pin(run_sandboxed_build(
+            dir.path(),
+            &profile,
+            Some(Duration::from_secs(30)),
+            CancellationToken::new(),
+        ));
+
+        // Poll until the spawned script has written its grandchild PID to disk.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut grandchild_pid = None;
+        while Instant::now() < deadline {
+            tokio::select! {
+                _ = &mut fut => panic!("build future unexpectedly finished"),
+                () = tokio::time::sleep(Duration::from_millis(25)) => {
+                    if let Ok(text) = fs::read_to_string(&marker_pid_file) {
+                        if let Ok(pid) = text.trim().parse::<libc::pid_t>() {
+                            grandchild_pid = Some(pid);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let pid = grandchild_pid.expect("grandchild pid should be written before drop");
+
+        // Drop the in-flight future without cancelling the token or hitting timeout.
+        drop(fut);
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let alive = unsafe { libc::kill(pid, 0) == 0 };
+        if alive {
+            unsafe {
+                let _ = libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        assert!(
+            !alive,
+            "grandchild process {pid} survived after build future was dropped"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verbose_build_over_capture_limit_succeeds_without_sigpipe() {
+        let dir = TempDir::new().expect("tempdir");
+        let script = dir.path().join("verbose.sh");
+        // Emit ~1.5 MiB to stdout (exceeding MAX_OUTPUT_BYTES = 1 MiB) and exit 0.
+        fs::write(
+            &script,
+            "#!/bin/sh\nset -e\ndd if=/dev/zero bs=4096 count=384 2>/dev/null | tr '\\0' 'A'\n",
+        )
+        .expect("write verbose script");
+
+        let profile = BuildProfile {
+            id: "verbose".into(),
+            label: "Verbose Build".into(),
+            command: "/bin/sh".into(),
+            args: vec![script.to_string_lossy().into_owned()],
+            artifact_rel_path: "out.gba".into(),
+            timeout_secs: 15,
+        };
+
+        let result = run_sandboxed_build(dir.path(), &profile, None, CancellationToken::new())
+            .await
+            .expect("verbose build result");
+        assert!(
+            result.succeeded,
+            "verbose build should exit 0 without SIGPIPE; exit={:?}, stderr={}",
+            result.exit_code, result.stderr
+        );
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.stdout.len(), MAX_OUTPUT_BYTES);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_applies_while_draining_pipes_held_by_background_descendant() {
+        let dir = TempDir::new().expect("tempdir");
+        let marker_pid_file = dir.path().join("pipe_holder.pid");
+        let script = dir.path().join("orphan_pipe.sh");
+        // Spawn a background child that keeps stdout open, then immediately exit 0.
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n(sleep 30) &\necho $! > \"{}\"\necho 'parent done'\nexit 0\n",
+                marker_pid_file.display()
+            ),
+        )
+        .expect("write orphan pipe script");
+
+        let profile = BuildProfile {
+            id: "orphan-pipe".into(),
+            label: "Orphan Pipe Build".into(),
+            command: "/bin/sh".into(),
+            args: vec![script.to_string_lossy().into_owned()],
+            artifact_rel_path: "out.gba".into(),
+            timeout_secs: 1,
+        };
+
+        let start = Instant::now();
+        let result = run_sandboxed_build(
+            dir.path(),
+            &profile,
+            Some(Duration::from_millis(300)),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("orphan pipe build result");
+
+        assert!(result.timed_out);
+        assert!(!result.succeeded);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "BUILD_TIMEOUT" && d.severity == DiagnosticSeverity::Error));
+
+        if let Ok(pid_text) = fs::read_to_string(&marker_pid_file) {
+            if let Ok(pid) = pid_text.trim().parse::<libc::pid_t>() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let alive = unsafe { libc::kill(pid, 0) == 0 };
+                if alive {
+                    unsafe {
+                        let _ = libc::kill(pid, libc::SIGKILL);
+                    }
+                }
+                assert!(
+                    !alive,
+                    "background pipe-holding descendant {pid} survived timeout"
+                );
+            }
+        }
     }
 }

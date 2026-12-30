@@ -21,7 +21,7 @@ use crate::adapters::gen3::event_lists::{
 };
 use crate::adapters::gen3::event_records::{
     added_schemas, is_in_place, list_events, list_scripts, list_sprites, lock_shared, open_people,
-    parse_sprite, read_event, read_script, script_ref, EventKind,
+    parse_sprite, read_event, read_script, script_ref, EventKind, CANT_MOVE_MAPS,
 };
 use crate::adapters::gen3::events::{
     list_map_events, parse_map_event_id, read_map_event, validate_map_configs, verify_map_groups,
@@ -66,9 +66,10 @@ use crate::adapters::gen3_script::{compile_script, gen3_script_verbs, Gen3Script
 use crate::sdk::{
     AdapterError, AssetSpec, AuthoringDiagnostic, AuthoringMutation, BaseProvenance, BytePatch,
     CapabilityDescriptor, CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema,
-    EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldLocation, FieldValue,
-    GameAdapter, MapLook, NameEntry, OutcomeNote, Picture, ProfileMatch, RecordView, RomHeader,
-    ScriptProgram, ScriptVerbDescriptor, StagedAuthoring, StagedEdit, UNKNOWN_GAME,
+    EntitySummary, FieldAvailability, FieldConstraints, FieldDescriptor, FieldDisplay,
+    FieldLocation, FieldValue, GameAdapter, MapLook, NameEntry, OutcomeNote, Picture, ProfileMatch,
+    RecordView, RomHeader, ScriptProgram, ScriptVerbDescriptor, StagedAuthoring, StagedEdit,
+    UNKNOWN_GAME,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -1585,7 +1586,12 @@ impl Gen3Adapter {
         let (limits, availability, derived, member_caps) = if EventKind::of(schema_id).is_some() {
             let (maps, events, _) = self.map_events_ctx()?;
             let mut limits = person_limits(rom, maps, events, &record);
+            // A link has no limits, so this is how a view locks one.
             let mut locked = BTreeMap::new();
+            if self.can_author_maps() {
+                let reason = CANT_MOVE_MAPS.into();
+                locked.insert("map_id".into(), FieldAvailability::NotStored { reason });
+            }
             if let Some(why) = links.shared_maps.as_ref().and_then(|maps| maps.why(id)) {
                 lock_shared(&record, &why, &mut limits, &mut locked);
             }

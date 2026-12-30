@@ -505,8 +505,8 @@ impl EventEditor<'_> {
                     entry.problems.push(field_problem(
                         "FIELD_NOT_AVAILABLE",
                         name,
-                        "Nothing can move to another map".into(),
-                        "Remove it here and create it there.",
+                        CANT_MOVE_MAPS.into(),
+                        "Leave map_id out.",
                     ));
                 }
             }

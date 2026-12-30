@@ -15,6 +15,9 @@ pub(super) const LOOKS_AROUND: u8 = 1;
 pub(super) const GROUND: u8 = 3;
 pub(super) const LAST_ELEVATION: u8 = 15;
 
+pub(crate) const CANT_MOVE_MAPS: &str =
+    "Nothing can move to another map. Remove it here and add it there";
+
 /// These are written where they are, for every map that shares the person.
 const IN_PLACE: [&str; 4] = ["graphics_id", "x", "y", "trainer_range"];
 

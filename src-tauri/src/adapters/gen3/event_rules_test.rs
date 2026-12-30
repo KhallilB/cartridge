@@ -334,3 +334,29 @@ async fn a_record_says_what_a_shared_map_keeps_from_changing() {
     let own = view(&project, "map_events", "0:0:0").await;
     assert_eq!(own["limits"].get("elevation"), None);
 }
+
+#[tokio::test]
+async fn a_record_says_it_cant_move_to_another_map() {
+    let project = Project::new().await;
+    for (schema, id) in [
+        ("map_events", "0:0:0"),
+        ("map_warps", "0:1:0"),
+        ("map_triggers", "0:1:0"),
+    ] {
+        let shown = view(&project, schema, id).await;
+        let lock = &shown["availability"]["map_id"];
+        let why = lock["reason"].as_str().expect(schema);
+        assert!(why.contains("another map"), "{why}");
+        assert_eq!(lock["state"], "not_stored");
+        let edits = json!([edit(schema, id, json!({"map_id": link("0:2")}))]);
+        let preview = json!({"project_id": "p", "edits": edits});
+        let preview = project
+            .reg
+            .dispatch("change_preview", preview, &project.ctx)
+            .await
+            .expect("preview");
+        assert!(preview["records"][0]["error"]
+            .as_str()
+            .is_some_and(|shown| shown.contains(why)));
+    }
+}

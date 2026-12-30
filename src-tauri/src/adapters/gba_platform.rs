@@ -4,7 +4,12 @@ use std::ops::{Range, RangeInclusive};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::sdk::{BoundedDiff, ByteDiffHunk, BytePatch, PlatformAdapter, PlatformError, RomHeader};
+use crate::sdk::{
+    AssetSpec, AuthoringDiagnostic, BoundedDiff, ByteDiffHunk, BytePatch, EncodedGbaAsset,
+    PlatformAdapter, PlatformError, RomHeader,
+};
+
+pub use super::gba_codec::{compress_lz77, encode_4bpp, encode_bgr555_palette, encode_gba_asset};
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
 pub const GBA_ROM_MAX_SIZE: usize = 0x0200_0000;
@@ -28,6 +33,14 @@ pub struct GbaPlatformAdapter;
 impl GbaPlatformAdapter {
     pub const fn new() -> Self {
         Self
+    }
+
+    /// Encodes a game-agnostic `AssetSpec` into GBA 4bpp tiles, BGR555 palette, and LZ77 streams.
+    pub fn encode_asset(
+        &self,
+        spec: &AssetSpec,
+    ) -> Result<EncodedGbaAsset, Vec<AuthoringDiagnostic>> {
+        encode_gba_asset(spec)
     }
 }
 

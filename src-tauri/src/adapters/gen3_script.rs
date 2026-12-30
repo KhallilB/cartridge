@@ -542,7 +542,24 @@ pub fn encode_gen3_script_text(
     config: &Gen3ScriptConfig,
     field_path: Option<&str>,
 ) -> Result<Vec<u8>, Box<AuthoringDiagnostic>> {
-    let mut out = Vec::with_capacity(text.chars().count().saturating_add(1));
+    let char_count = text.chars().count();
+    let max_chars = MAX_GEN3_TEXT_BYTES.saturating_sub(1);
+    if char_count > max_chars {
+        let mut constraints = BTreeMap::new();
+        constraints.insert("max_bytes".to_string(), MAX_GEN3_TEXT_BYTES.to_string());
+        constraints.insert("max_chars".to_string(), max_chars.to_string());
+        constraints.insert("actual_chars".to_string(), char_count.to_string());
+        return Err(Box::new(diag(
+            "SCRIPT_TEXT_TOO_LONG",
+            field_path.map(str::to_string),
+            format!(
+                "Gen 3 text has {char_count} characters, exceeding the {max_chars}-character ({MAX_GEN3_TEXT_BYTES}-byte with 0xFF terminator) limit"
+            ),
+            constraints,
+            format!("Shorten the dialogue text to at most {max_chars} characters or split it into multiple Message ops."),
+        )));
+    }
+    let mut out = Vec::with_capacity(char_count.saturating_add(1));
     for (idx, ch) in text.chars().enumerate() {
         let Some(byte) = encode_gen3_char(ch, config) else {
             let mut constraints = BTreeMap::new();
@@ -1922,6 +1939,23 @@ mod tests {
         let term_err =
             decode_gen3_script_text(&unterminated, 0, &cfg).expect_err("reject unterminated text");
         assert_eq!(term_err.code, "UNTERMINATED_GEN3_TEXT");
+
+        // 1,023 chars + 0xFF terminator (1,024 bytes) fits; 1,024 chars (1,025 bytes) fails closed
+        let max_text = "A".repeat(MAX_GEN3_TEXT_BYTES - 1);
+        let max_encoded =
+            encode_gen3_script_text(&max_text, &cfg, None).expect("encode max-length Gen 3 text");
+        assert_eq!(max_encoded.len(), MAX_GEN3_TEXT_BYTES);
+        assert_eq!(
+            decode_gen3_script_text(&max_encoded, 0, &cfg).expect("decode max-length Gen 3 text"),
+            max_text
+        );
+
+        let too_long = "A".repeat(MAX_GEN3_TEXT_BYTES);
+        let len_err = encode_gen3_script_text(&too_long, &cfg, Some("/blocks/0/ops/0/text"))
+            .expect_err("reject 1,024-char text exceeding 1,024-byte limit");
+        assert_eq!(len_err.code, "SCRIPT_TEXT_TOO_LONG");
+        assert_eq!(len_err.field_path.as_deref(), Some("/blocks/0/ops/0/text"));
+        assert!(len_err.suggested_fix.is_some());
     }
 
     #[test]
@@ -2387,6 +2421,31 @@ mod tests {
             Some("/blocks/0/ops/0/direction")
         );
         assert!(warp_errs[0].suggested_fix.is_some());
+        assert!(session.allocations().is_empty());
+
+        // 1,024-char Message must fail closed before free-space allocation
+        let long_msg_program = ScriptProgram {
+            entry: "main".to_string(),
+            blocks: vec![ScriptBlock {
+                label: "main".to_string(),
+                ops: vec![
+                    ScriptOp::Message {
+                        text: "A".repeat(MAX_GEN3_TEXT_BYTES),
+                    },
+                    ScriptOp::End,
+                ],
+            }],
+            metadata: BTreeMap::new(),
+        };
+        let mut session = AllocationSession::new(&base_rom, &base_rom, &ranges);
+        let long_errs = compile_script(&long_msg_program, &mut session, &cfg)
+            .expect_err("reject 1,024-char message before allocation");
+        assert_eq!(long_errs[0].code, "SCRIPT_TEXT_TOO_LONG");
+        assert_eq!(
+            long_errs[0].field_path.as_deref(),
+            Some("/blocks/0/ops/0/text")
+        );
+        assert!(long_errs[0].suggested_fix.is_some());
         assert!(session.allocations().is_empty());
     }
 

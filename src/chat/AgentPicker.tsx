@@ -109,7 +109,9 @@ export function AgentPicker(props: AgentPickerProps) {
   const choose = async (kind: CliKind, model: string | null) => {
     setError(null);
     try {
-      onStatus(await agents.choose(kind, model, effortFor(status, kind)));
+      const look = rows[kind]?.look;
+      const models = look && "models" in look ? look.models : [];
+      onStatus(await agents.choose(kind, model, effortFor(status, kind, models, model)));
     } catch (err) {
       setError(parseErrorPayload(err).message);
     }
@@ -263,7 +265,11 @@ function endingDay(ends: string | null) {
   return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
-function stateLine({ look, waiting }: Row): { words: string; tone?: StatusTone; icon?: string } {
+export function stateLine({ look, waiting }: Row): {
+  words: string;
+  tone?: StatusTone;
+  icon?: string;
+} {
   if (look === null || waiting === "check") return { words: "Checking…" };
   const trouble = (words: string) => ({ words, tone: "warning" as const, icon: "!" });
   if ("failed" in look) return trouble("Couldn't check");

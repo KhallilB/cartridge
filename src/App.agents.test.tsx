@@ -416,6 +416,17 @@ describe("the agent in use", () => {
 const openMenu = async () =>
   fireEvent.click(await screen.findByRole("button", { name: /^Change agent or model/ }));
 
+const picker = () => screen.findByRole("dialog", { name: "Agent, model and effort" });
+const pickClaude = async () => {
+  await openMenu();
+  fireEvent.click(await screen.findByRole("radio", { name: "Claude Code" }));
+  return screen.findByRole("option", { name: "Default model" });
+};
+const closePicker = async () => {
+  fireEvent.keyDown(await picker(), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+};
+
 /** A send that the agent fails after recording it. */
 function failsWith(
   app: ReturnType<typeof agentApp>,
@@ -434,10 +445,7 @@ describe("in the chat", () => {
   it("switches agent beside the message box", async () => {
     agentApp({ saved: codexSaved });
     await button("Change agent or model: Codex · made-up-model");
-    await openMenu();
-    fireEvent.click(
-      await screen.findByRole("menuitemradio", { name: "Claude Code · Default model" }),
-    );
+    fireEvent.click(await pickClaude());
     expect(await button("Change agent or model: Claude Code")).toBeTruthy();
     const rail = await button("Agent settings");
     expect(rail.getAttribute("aria-description")).toBe("Claude Code is set up");
@@ -447,15 +455,13 @@ describe("in the chat", () => {
     agentApp({ saved: codexSaved });
     await button("Change agent or model: Codex · made-up-model");
     await openMenu();
-    const before = await screen.findByRole("menu");
-    expect(before.textContent).not.toContain("Switching starts a new chat.");
-    fireEvent.keyDown(before, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect((await picker()).textContent).not.toContain("starts a new chat.");
+    await closePicker();
 
     await say("Who is the hardest enemy?");
     await screen.findByText("Done.");
     await openMenu();
-    expect((await screen.findByRole("menu")).textContent).toContain("Switching starts a new chat.");
+    expect((await picker()).textContent).toContain("Changing any of these starts a new chat.");
   });
 
   const claudeSaved: AgentStatus = { ...NOTHING_SAVED, configured: true, cli: "claude_code" };
@@ -568,8 +574,7 @@ describe("in the chat", () => {
     await screen.findByText("Sign in again.");
     const checks = heldChecks(app);
     await openMenu();
-    fireEvent.keyDown(await screen.findByRole("menu"), { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await closePicker();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     await checks.answer({ claude_code: SIGNED_OUT });
     expect(notices()).toHaveLength(0);
@@ -698,20 +703,16 @@ describe("in the chat", () => {
     await button("Change agent or model: Codex · made-up-model");
     app.agent.sendMessage.mockImplementation(() => new Promise(() => {}));
     await say("Who is the hardest enemy?");
-    await openMenu();
-    const choice = await screen.findByRole("menuitemradio", { name: /^Claude Code/ });
+    const choice = await pickClaude();
     expect(choice.getAttribute("aria-disabled")).toBe("true");
-    expect(screen.getByRole("menu").textContent).toContain("You can switch once the reply ends.");
+    expect((await picker()).textContent).toContain("You can switch once the reply ends.");
   });
 
   it("says why a switch wasn't saved, until one is", async () => {
     const app = agentApp({ saved: codexSaved });
     await button("Change agent or model: Codex · made-up-model");
     app.cliAgents.choose.mockRejectedValueOnce({ code: "INTERNAL", message: "disk is full" });
-    const pick = async () => {
-      await openMenu();
-      fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Claude Code/ }));
-    };
+    const pick = async () => fireEvent.click(await pickClaude());
     await pick();
     expect((await screen.findByRole("alert")).textContent).toContain("disk is full");
 
@@ -727,8 +728,7 @@ describe("in the chat", () => {
     const cancel = vi.spyOn(app.agent, "cancelTurn");
     await say("Who is the hardest enemy?");
     await openMenu();
-    fireEvent.keyDown(await screen.findByRole("menu"), { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await closePicker();
     expect(cancel).not.toHaveBeenCalled();
   });
 });

@@ -603,32 +603,96 @@
   text-align: left;
 }
 
-.crt-agent-menu {
-  max-height: var(--available-height);
-  overflow-y: auto;
+/* A long name is cut short, so that Send stays in sight. */
+.crt-composer-bar > .crt-agent-trigger {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
-/* The top cancels the menu's padding, so no row shows above the note. */
-.crt-agent-menu-note {
-  position: sticky;
-  z-index: 1;
-  top: calc(-1 * var(--kb-space-1));
+.crt-agent-trigger :has(> .crt-voice-counts),
+.crt-agent-trigger .crt-voice-counts {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One height, so that the search box and the rows stay put while the list gets shorter. */
+.crt-agent-picker {
+  --kb-popover-width: 340px;
+  block-size: min(var(--available-height, 100vh), 520px);
+  /* Glass would let the chat behind it into the names. */
+  background: var(--crt-stone-graphite);
+  backdrop-filter: none;
+}
+
+/* Leaves the list its room. A finger keeps the full size. */
+@media (pointer: fine) {
+  .crt-agent-picker .kb-radiogroup {
+    --kb-input-height-md: 28px;
+    --kb-control-touch-min: 28px;
+  }
+}
+
+.crt-agent-picker .kb-radiogroup .kb-radiogroup-item {
+  padding-block: 0;
+}
+
+.crt-agent-picker > .kb-popover-header {
+  margin-bottom: var(--crt-space-2);
+}
+
+.crt-agent-picker > .kb-popover-body {
+  flex: 1 1 0;
+  min-block-size: 64px;
+}
+
+.crt-agent-picker > .kb-popover-footer {
+  flex-flow: column;
+  align-items: stretch;
+  gap: var(--crt-space-1);
+  margin-top: var(--crt-space-1);
+}
+
+.crt-agent-picker p {
   margin: 0;
-  padding: var(--crt-space-1) var(--crt-space-2);
-  background: var(--kb-popup-background);
 }
 
-/* Keeps a row reached by the keyboard out from under the note. */
-.crt-agent-menu [role^="menuitem"] {
-  scroll-margin-top: var(--crt-space-7);
+.crt-agent-picker .kb-radiogroup-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.crt-agent-menu [role="menuitemradio"]::before {
+.crt-agent-picker [role="option"] {
+  justify-content: flex-start;
+}
+
+.crt-agent-picker [role="option"]::before {
   content: "";
   flex: none;
-  width: 1.5em;
+  width: 1em;
 }
 
-.crt-agent-menu [role="menuitemradio"][aria-checked="true"]::before {
+.crt-agent-picker [role="option"][aria-selected="true"]::before {
   content: "✓";
+}
+
+.crt-agent-picker [role="option"][aria-disabled] {
+  opacity: 0.5;
+}
+
+.crt-agent-picker [role="option"] > .wb-palette-meta {
+  flex: 0 1 auto;
+  max-width: 50%;
+  margin-left: auto;
+  text-align: end;
+}
+
+/* The mark behind the active row loses its colour there. */
+@media (forced-colors: active) {
+  .crt-agent-picker [role="option"][data-active] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }

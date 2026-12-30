@@ -79,8 +79,8 @@ The last line became its own part of this screen (CRT-142): "Use Cartridge from 
 A Codex set to a model service that needs no sign-in, such as a local one, is Ready and offers only its own default model.
 
 ### In the chat
-- The button beside the message box reads like `Codex · GPT-6.3-Astra`. It opens a short menu: ready agents, their models, and Agent settings.
-- The menu also offers how hard the model thinks, its effort. It lists only the levels the agent names for that model, and nothing for a model that names none. Until the person picks one, the agent's own default applies. The owner asked for this on 2026-12-29.
+- The button beside the message box reads like `Codex · GPT-6.3-Astra`. A chosen effort follows, as in `· High`. It opens a picker: whose models to show, a search box, that agent's models, the effort, and Agent settings. Only the models scroll. Looking at another agent's models changes nothing; picking one saves at once and the picker stays open. An agent that isn't ready says why.
+- The picker offers how hard the model in use thinks, its effort. It lists only the levels the agent names for that model, and nothing for a model that names none. Until the person picks one, the agent's own default applies. A new model that doesn't list the chosen level goes back to that default, and the picker says so. The owner asked for this on 2026-12-29.
 - Switching agent, model or effort starts a new chat. If there is a conversation, Cartridge says so first. **(call)**
 - If the sign-in ends mid-chat, the message returns to the box with "Sign in again" beside it.
 - If the agent's program ends, after an error or a Stop it didn't confirm, the chat says the next message starts a new conversation.

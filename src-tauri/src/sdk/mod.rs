@@ -30,8 +30,8 @@ pub use view::{
     OutcomePlace, Picture, RecordView, Shared, ValueOrigin,
 };
 pub use workspace::{
-    BuildProfile, FilePatch, SourceWorkspaceAdapter, WorkspaceBuildResult,
-    DEFAULT_BUILD_TIMEOUT_SECS,
+    BuildProfile, FilePatch, SourceWorkspaceAdapter, StagedFiles, WorkspaceBuildResult,
+    WorkspaceFiles, WorkspaceResult, DEFAULT_BUILD_TIMEOUT_SECS,
 };
 
 #[cfg(test)]

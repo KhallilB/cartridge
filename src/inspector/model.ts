@@ -392,6 +392,8 @@ export function validateFieldValue(
     return `Can have at most ${ft.max_len} characters`;
   } else if (ft.kind === "enum" && v.kind === "enum" && !ft.variants.includes(v.value)) {
     return "Choose one from the list";
+  } else if (ft.kind === "entity_ref" && v.kind === "entity_ref" && !v.value.trim()) {
+    return "Choose a record";
   } else if (ft.kind === "pointer" && v.kind === "pointer" && !inRange(v.value, MAX_POINTER)) {
     return "Must be an address, such as 0x08000000";
   } else if (ft.kind === "bytes" && v.kind === "bytes") {

@@ -33,6 +33,7 @@ const fixKeys = (
   name: string,
   baseLabels: ReadonlyMap<string, string>,
   dropSearch: () => void,
+  isSearching: boolean,
 ) => {
   const { target, currentTarget, key, repeat } = event;
   if (!(target instanceof HTMLInputElement)) return;
@@ -40,6 +41,8 @@ const fixKeys = (
   if (key === "Enter" && open && !target.getAttribute("aria-activedescendant")) {
     event.preventDefault();
     event.stopPropagation();
+    // A better match may be on its way.
+    if (isSearching) return;
     const list = document.getElementById(target.getAttribute("aria-controls") ?? "");
     const matches = [...(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
     const query = foldCase(target.value);
@@ -63,14 +66,28 @@ const fixKeys = (
   );
 };
 
-export type SearchableListProps = Pick<ComboboxProps, "label" | "error" | "readOnly"> & {
+export type SearchableListProps = Pick<
+  ComboboxProps,
+  "label" | "error" | "readOnly" | "placeholder" | "emptyMessage" | "description"
+> & {
   readonly options: readonly SearchableOption[];
   readonly value: string;
   readonly onPick: (value: string) => void;
+  /** Asks for the options that match. Empty when the list is reached or its box cleared. */
+  readonly onSearch?: (text: string) => void;
+  /** True while `options` may still miss some. */
+  readonly isSearching?: boolean;
 };
 
 /** One choice from a searchable list, showing optional secondary detail metadata per option. */
-export function SearchableList({ options, value, onPick, ...rest }: SearchableListProps) {
+export function SearchableList({
+  options,
+  value,
+  onPick,
+  onSearch,
+  isSearching = false,
+  ...rest
+}: SearchableListProps) {
   const [search, setSearch] = useState<{ readonly over: string; readonly text: string } | null>(
     null,
   );
@@ -111,10 +128,18 @@ export function SearchableList({ options, value, onPick, ...rest }: SearchableLi
       container={document.body}
       size="sm"
       inputValue={search?.text ?? name}
-      onInputValueChange={(text) => setSearch({ over: name, text })}
-      onKeyDownCapture={(event) => fixKeys(event, name, baseLabels, () => setSearch(null))}
+      onInputValueChange={(text) => {
+        setSearch({ over: name, text });
+        onSearch?.(text === name ? "" : text);
+      }}
+      onKeyDownCapture={(event) =>
+        fixKeys(event, name, baseLabels, () => setSearch(null), isSearching)
+      }
       onBlur={() => setSearch(null)}
-      onFocus={(event) => selectName(event.target, name)}
+      onFocus={(event) => {
+        selectName(event.target, name);
+        if (search === null) onSearch?.("");
+      }}
       onClick={(event) => selectName(event.target, name)}
     />
   );

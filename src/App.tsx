@@ -390,17 +390,10 @@ export function App({
   const isDeleted =
     suggested?.deletes !== undefined &&
     ready?.proposals.find(({ id }) => id === suggested.proposal.id)?.status === "committed";
-  // Wherever it was approved, a record that is gone can't stay open.
+  // Only told once: its id can stand for another record afterwards.
   useEffect(() => {
-    if (!isDeleted || !suggested?.deletes) return;
-    const { schema_id, id } = suggested.deletes;
-    setSuggested(null);
-    const { selection: open } = store.getSnapshot();
-    if (jumpedRecord) {
-      if (jumpedRecord.schema_id === schema_id && jumpedRecord.id === id)
-        setJumpReset((n) => n + 1);
-    } else if (open?.schemaId === schema_id && open.entityId === id) store.selectEntity(null);
-  }, [isDeleted, suggested, jumpedRecord, store]);
+    if (isDeleted) setSuggested(null);
+  }, [isDeleted]);
 
   const openEntity = useCallback(
     (selection: EntitySelection, onShow?: () => void) => {
@@ -645,6 +638,8 @@ export function App({
         adjustments={adjustments}
         onNotify={notify}
         onSuggested={onSuggested}
+        deleted={isDeleted ? suggested.deletes : null}
+        onGone={() => store.selectEntity(null)}
         agentFocus={state.agentFocus}
         followAgent={state.followAgent}
         canFollow={canFollow}

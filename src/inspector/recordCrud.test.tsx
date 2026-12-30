@@ -18,8 +18,11 @@ async function open(
   answers: Readonly<Record<string, Answer>> = {},
   change: (snapshot: ProjectSnapshot) => ProjectSnapshot = (s) => s,
   schemasOf: (schemas: readonly EntitySchema[]) => readonly EntitySchema[] = (s) => s,
+  /** What is stored before the app starts. */
+  before: (client: StudioClient) => Promise<unknown> = async () => {},
 ) {
   const preview = createPreviewStudioClient("village");
+  await before(preview);
   const invokeCommand = vi.fn(async (name: string, params: Params) => {
     const real = () => preview.invokeCommand(name, params);
     const own = answers[name];
@@ -541,5 +544,96 @@ describe("a suggestion whose reply was lost", () => {
     await suggestion("New record in Villagers: Bram, Home Red Well");
     const stored = await client.invokeCommand("proposal_list", {});
     expect(stored).toHaveLength(1);
+  });
+});
+
+describe("a record that is gone in a new version", () => {
+  const stored = (client: StudioClient) =>
+    client.invokeCommand("authoring_reconcile", {
+      project_id: "preview-homebrew",
+      expected_revision: 0,
+      mode: "propose",
+      request_id: "edit-1-1",
+      resources: [
+        {
+          kind: "entity",
+          ref: "Delete Pell from Villagers",
+          op: "delete",
+          schema_id: "villagers",
+          id: "villagers:3",
+        },
+      ],
+    });
+  const approve = async () =>
+    fireEvent.click(
+      within(await suggestion("Delete Pell from Villagers")).getByRole("button", {
+        name: "Approve",
+      }),
+    );
+
+  it("closes, though it was suggested before the app started", async () => {
+    await open({}, undefined, undefined, stored);
+    await openRecord(/^Pell/);
+    await approve();
+    expect(await screen.findByRole("list", { name: "Villagers" })).toBeTruthy();
+    expect(screen.queryByText(/This record can't be read/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Pell/ })).toBeNull();
+  });
+
+  it("closes when its id now stands for the next record", async () => {
+    let game: StudioClient | undefined;
+    const as = (raw: unknown, from: string, to: string) =>
+      JSON.parse(JSON.stringify(raw).replaceAll(from, to));
+    const next =
+      (name: string): Answer =>
+      async (params, real) => {
+        if (params.rev !== 1 || !game) return real();
+        const asked = as(params, "villagers:3", "villagers:2");
+        return as(await game.invokeCommand(name, asked), "villagers:2", "villagers:3");
+      };
+    const answers = { change_preview: next("change_preview"), entity_get: next("entity_get") };
+    await open(answers, undefined, undefined, async (client) => {
+      game = client;
+    });
+    await openRecord(/^Pell/);
+    press("Delete record");
+    fireEvent.click(await screen.findByRole("button", { name: "Suggest delete" }));
+    await approve();
+    expect(await screen.findByRole("list", { name: "Villagers" })).toBeTruthy();
+    expect(screen.queryByRole("form", { name: "Villagers record" })).toBeNull();
+  });
+
+  it("stays open with the reason when it is there but can't be read", async () => {
+    const damaged: Answer = (params, real) => {
+      if (params.rev === 1) throw { code: "INVALID_PARAMS", message: "Its data is damaged" };
+      return real();
+    };
+    const answers = { change_preview: damaged, entity_get: damaged };
+    await open(answers, undefined, undefined, stored);
+    await openRecord(/^Odda/);
+    await approve();
+    expect(await screen.findByText("Its data is damaged")).toBeTruthy();
+  });
+
+  it("goes back to the record it was opened from, with the changes made there", async () => {
+    const gone: Answer = async (params, real) => {
+      if (params.rev === 1 && JSON.stringify(params).includes("villagers:2"))
+        throw { code: "INVALID_PARAMS", message: "There is no record" };
+      return real();
+    };
+    const listed: Answer = async (params, real) => {
+      const raw = (await real()) as { items: { id: string }[] };
+      if (params.rev !== 1) return raw;
+      return { ...raw, items: raw.items.filter(({ id }) => id !== "villagers:2") };
+    };
+    const answers = { change_preview: gone, entity_get: gone, entity_search: listed };
+    await open(answers, undefined, undefined, stored);
+    await openRecord(/^Odda/);
+    type("Name", "Oddny");
+    fireEvent.click(await screen.findByRole("button", { name: "Open Wenna" }));
+    await screen.findByRole("heading", { name: "Wenna" });
+    await approve();
+    expect(await screen.findByRole("heading", { name: "Odda" })).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Oddny");
   });
 });

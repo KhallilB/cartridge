@@ -10,6 +10,7 @@ import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
+import { searchRecords } from "./RefSource";
 import {
   type InspectorNotice,
   SchemaInspector,
@@ -31,6 +32,17 @@ type LoadState =
   | { readonly status: "error"; readonly entityKey: string; readonly message: string }
   | Loaded;
 
+/** Whether the record list still has it. True when that can't be told. */
+const isListed = (
+  target: Parameters<typeof searchRecords>[0],
+  schemaId: string,
+  id: string,
+): Promise<boolean> =>
+  searchRecords(target, schemaId, id, 100).then(
+    ({ items }) => items.some((item) => item.id === id),
+    () => true,
+  );
+
 /** Loads the selected record at the latest version and keeps its editor mounted across reloads. */
 export function SelectedRecord({
   ready,
@@ -44,6 +56,8 @@ export function SelectedRecord({
   resetToken,
   onNotify,
   onSuggested,
+  deleted = null,
+  onGone,
   onUnsavedChange,
   adjustments,
   agentFocus,
@@ -65,6 +79,10 @@ export function SelectedRecord({
   readonly resetToken?: number;
   readonly onNotify: (notice: InspectorNotice) => void;
   readonly onSuggested?: SchemaInspectorProps["onSuggested"];
+  /** A record whose delete was just approved. Its id can already stand for another. */
+  readonly deleted?: RecordRef | null;
+  /** The record is no longer in the game. */
+  readonly onGone?: () => void;
   readonly onUnsavedChange: EditGuard["onUnsavedChange"];
   readonly adjustments?: AdjustmentStore;
   readonly agentFocus: AgentFocus | null;
@@ -134,14 +152,27 @@ export function SelectedRecord({
     [onUnsavedChange],
   );
 
+  /** The last record that was read here, so that one that never was isn't called gone. */
+  const wasRead = useRef<string | null>(null);
+  const [isGone, setIsGone] = useState<string | null>(null);
   const [load, setLoad] = useState<LoadState>({ status: "loading", entityKey });
   useEffect(() => {
     let active = true;
     setLoad({ status: "loading", entityKey });
     void readRecord(client, projectId, activeSchema.id, activeEntityId, rev).then(
-      (view) => active && setLoad({ status: "ready", entityKey, rev, ...view }),
-      (e) =>
-        active && setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message }),
+      (view) => {
+        if (!active) return;
+        wasRead.current = entityKey;
+        setLoad({ status: "ready", entityKey, rev, ...view });
+      },
+      async (e) => {
+        const isMissing =
+          wasRead.current === entityKey &&
+          !(await isListed({ client, projectId, rev }, activeSchema.id, activeEntityId));
+        if (!active) return;
+        if (isMissing) setIsGone(entityKey);
+        else setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message });
+      },
     );
     return () => {
       active = false;
@@ -180,6 +211,18 @@ export function SelectedRecord({
       draft: top.draft,
     });
   };
+  const isDeleted = deleted?.schema_id === activeSchema.id && deleted.id === activeEntityId;
+  const hasToLeave = isDeleted || isGone === entityKey;
+  const leaveGone = useRef(() => {});
+  leaveGone.current = () => {
+    setIsGone(null);
+    wasRead.current = null;
+    if (topFrame) popBack();
+    else onGone?.();
+  };
+  useEffect(() => {
+    if (hasToLeave) leaveGone.current();
+  }, [hasToLeave]);
   const handleBack = () => {
     if (!topFrame) return;
     if (onLeaveCurrent) {

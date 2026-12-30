@@ -169,6 +169,7 @@ pub(crate) struct ObjectSpriteLayout {
     pub(crate) frames_offset: usize,
     pub(crate) tiles_offset: usize,
     pub(crate) tiles_len: usize,
+    pub(crate) palette_tag: u16,
     pub(crate) palette_entry_offset: usize,
     pub(crate) palette_offset: usize,
 }
@@ -251,8 +252,9 @@ impl ObjectSprites {
         }
         let tiles_offset = gba_ptr_to_offset(u32_at(frame, 0)?, rom.len())?;
         rom_slice(rom, tiles_offset, tiles_len)?;
+        let palette_tag = u16_at(entry, 2)?;
         let (palette_entry_offset, palette_offset) =
-            self.palette_entry_and_offset(rom, u16_at(entry, 2)?)?;
+            self.palette_entry_and_offset(rom, palette_tag)?;
         Ok(ObjectSpriteLayout {
             width,
             height,
@@ -262,6 +264,7 @@ impl ObjectSprites {
             frames_offset,
             tiles_offset,
             tiles_len,
+            palette_tag,
             palette_entry_offset,
             palette_offset,
         })

@@ -59,10 +59,11 @@ interface Setup {
   readonly saved?: AgentStatus;
   readonly states?: States;
   readonly project?: boolean;
+  readonly planUsage?: CliAgentAccess["planUsage"];
 }
 
 /** A desktop app with made-up agent programs, each ready unless told. */
-function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup = {}) {
+function agentApp({ saved = NOTHING_SAVED, states = {}, project = true, planUsage }: Setup = {}) {
   const studio = createFakeStudio();
   let status = saved;
   let send: (event: StudioEvent) => void = () => {};
@@ -88,6 +89,7 @@ function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup 
       return status;
     }),
     pickProgram: vi.fn<CliAgentAccess["pickProgram"]>(async () => null),
+    planUsage,
   };
   const agent = {
     ...(studio.client.agent as AgentAccess),
@@ -102,10 +104,11 @@ function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup 
       return { turn_id: "one", content: "Done.", tool_calls: 0 };
     }),
   };
+  const invoke = vi.fn(withLibrary(studio.client.invokeCommand));
   const client: StudioClient = {
     ...studio.client,
     mode: "tauri",
-    invokeCommand: withLibrary(studio.client.invokeCommand),
+    invokeCommand: invoke,
     agent,
     cliAgents,
     mcp,
@@ -119,7 +122,7 @@ function agentApp({ saved = NOTHING_SAVED, states = {}, project = true }: Setup 
   const save = (next: AgentStatus) => {
     status = next;
   };
-  return { agent, cliAgents, emit, save };
+  return { agent, cliAgents, emit, invoke, save };
 }
 
 const button = (name: string) => screen.findByRole("button", { name });
@@ -730,6 +733,39 @@ describe("in the chat", () => {
     await openMenu();
     await closePicker();
     expect(cancel).not.toHaveBeenCalled();
+  });
+});
+
+describe("usage", () => {
+  it("is neither saved, logged nor sent anywhere", async () => {
+    const limit = { minutes: 300, model: null, usedPercent: 87, resetsAt: 4_102_444_805 };
+    const usage = { limits: [limit], tokens: { used: 54_321, window: 654_321 } };
+    const levels = ["debug", "info", "log", "warn", "error"] as const;
+    const logs = levels.map((level) => vi.spyOn(console, level));
+    const planUsage = vi.fn(async () => ({ status: "limits" as const, limits: [limit] }));
+    const app = agentApp({ saved: codexSaved, planUsage });
+    app.agent.sendMessage.mockImplementation(async ({ prompt }) => {
+      app.emit("agent.prompt", { turn_id: "one", text: prompt });
+      app.emit("agent.message", { turn_id: "one", content: "Done.", done: true });
+      return { turn_id: "one", content: "Done.", tool_calls: 0, usage };
+    });
+    await button("Change agent or model: Codex · made-up-model");
+    await say("Who is the hardest enemy?");
+    await screen.findByText("87% of your 5-hour limit is used.");
+    await openMenu();
+    expect((await picker()).textContent).toContain("54,321 of 654,321 tokens");
+    await closePicker();
+    await say("And the weakest?");
+    await settle();
+
+    const host = [app.invoke, app.agent.sendMessage, app.agent.configure, app.cliAgents.choose];
+    const left = JSON.stringify([
+      Object.entries(localStorage),
+      Object.entries(sessionStorage),
+      [...host, ...logs].map((spy) => spy.mock.calls),
+    ]);
+    expect(left).toContain("And the weakest?");
+    expect(left).not.toMatch(/usedPercent|resetsAt|4102444805|54,?321|87%/);
   });
 });
 

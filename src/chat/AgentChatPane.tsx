@@ -37,6 +37,7 @@ import { AgentMenu } from "./AgentMenu";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
 import { Composer, type ComposerProps } from "./Composer";
+import { LimitNotice } from "./LimitNotice";
 import { MapChip, inTime, readLatest, useMapPick } from "./MapChip";
 import { Milestone } from "./Milestone";
 import { PickStarters, Starters } from "./Starters";
@@ -54,6 +55,7 @@ import {
 } from "./model";
 import { checkPoints, pointToSend } from "./points";
 import type { ToolItem } from "./toolSummary";
+import { useUsage } from "./useUsage";
 import "./chat.css";
 
 const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
@@ -225,6 +227,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   } = props;
   const { onBeforeCommit = (run: () => void) => run() } = props;
   const agent = client.agent;
+  const used = agentStatus?.cli ?? null;
+  const usage = useUsage(props.cliAgents, used, activity);
   const [own] = useState(createDraftStore);
   const message = props.message ?? own;
   const { get: getDraft, set: setDraft, subscribe: onDraft, box: inputRef } = message;
@@ -354,6 +358,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     let isChecked = !picked?.attachment;
     const onSent = props.onSending?.(isChecked ? [] : changed);
     let failed = true;
+    let isAsked = false;
     setError(null);
     forgetHeard();
     setPointWarnings([]);
@@ -409,9 +414,14 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           attachments = rest;
         }
       }
-      await agent.sendMessage({ project_id: projectId, prompt: withContext(text, attachments) });
+      const prompt = withContext(text, attachments);
+      isAsked = true;
+      const reply = await agent.sendMessage({ project_id: projectId, prompt });
       failed = false;
+      if (reply.usage) usage.heard(used, reply.usage);
     } catch (err) {
+      // A reply that failed or was stopped has still used some of the plan, and brings no numbers.
+      if (isAsked && used) usage.read(used);
       const { code, message } = parseErrorPayload(err);
       // It comes back to be sent again once signed in.
       const signedOut = code === "AGENT_SIGNED_OUT" ? agentStatus?.cli : null;
@@ -611,10 +621,10 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       onError={(text) => setError({ text, about: null })}
       losesChat={talked}
       busy={streaming}
+      usage={usage}
     />
   );
   // Said before anything is sent, as a send would only come back.
-  const used = agentStatus?.cli;
   const signedOut = used && heard[used]?.state.status === "signed_out" && used;
   // A sign-in asked of an agent you have left is not yours to do now.
   const failure = error?.signIn && error.signIn !== used ? null : error;
@@ -737,6 +747,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             {notice.text}
           </SlimAlert>
         )}
+        <LimitNotice limits={usage.plan?.limits ?? []} />
         {!isEmpty && starters}
         <Composer
           client={client}

@@ -16,7 +16,9 @@ import type { AgentStatus, CliAgent, CliKind, CliModel, Effort } from "../ipc/ty
 import { isComposing } from "../shell/useShortcuts";
 import { Glide } from "../ui/Glide";
 import { OWN_DEFAULT, modelChoices, stateLine } from "./AgentPicker";
+import { UsageSection } from "./UsageSection";
 import { BILLED, CLI_KINDS, CLI_NAMES, EFFORT_NAMES, agentLabel, effortFor } from "./agents";
+import type { useUsage } from "./useUsage";
 
 type Looks = Partial<Record<CliKind, CliAgent>>;
 
@@ -52,15 +54,18 @@ export interface AgentMenuProps {
   readonly losesChat?: boolean;
   /** A reply is coming, which a switch would cut off. */
   readonly busy?: boolean;
+  /** How much of the plan and of this chat is used. */
+  readonly usage?: ReturnType<typeof useUsage>;
 }
 
 /** The agent, model and effort beside the message box, and a short way to change them. */
 export function AgentMenu(props: AgentMenuProps) {
-  const { agents, status, onStatus, onSettings, onError, losesChat, busy = false } = props;
+  const { agents, status, onStatus, onSettings, onError, losesChat, busy = false, usage } = props;
   const used = status?.cli ?? null;
   const [open, setOpen] = useState(false);
   const [browsed, setBrowsed] = useState<CliKind>("claude_code");
   const [lostEffort, setLostEffort] = useState(false);
+  const [room, setRoom] = useState(false);
   const [looks, setLooks] = useState<Looks>({});
   // Held while the picker is open, so no row moves under the pointer.
   const [listed, setListed] = useState<Looks | null>(null);
@@ -80,6 +85,12 @@ export function AgentMenu(props: AgentMenuProps) {
   useEffect(() => {
     if (used) look(used);
   }, [used, look]);
+  const readPlan = usage?.read;
+  useEffect(() => {
+    if (open && used) readPlan?.(used);
+  }, [open, used, readPlan]);
+  // Also held for an agent put in use while open. It stays held once the answer is in.
+  if (open && used && usage && usage.plan?.status !== "no_plan_limit" && !room) setRoom(true);
 
   const named = modelInUse(looks, status);
   const label = agentLabel(status, named && named.value !== OWN_DEFAULT ? named.name : undefined);
@@ -90,6 +101,8 @@ export function AgentMenu(props: AgentMenuProps) {
     const turn = ++opening.current;
     setBrowsed(used ?? "claude_code");
     setLostEffort(false);
+    // Held while the picker is open, like the list.
+    setRoom(used !== null && usage?.plan?.status !== "no_plan_limit");
     // The last list is shown again only if it offered the agent in use.
     const isKept =
       used !== null &&
@@ -217,6 +230,9 @@ export function AgentMenu(props: AgentMenuProps) {
           )}
           <output className="wb-palette-meta">{lostEffort && "Effort is back to Default."}</output>
           {said && <Popover.Description className="wb-palette-meta">{said}</Popover.Description>}
+          {usage && (
+            <UsageSection kind={used} plan={usage.plan} room={room} tokens={usage.tokens} />
+          )}
           <Popover.Close
             render={<Button type="button" variant="ghost" size="sm" />}
             onClick={onSettings}

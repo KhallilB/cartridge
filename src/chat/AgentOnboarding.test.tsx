@@ -591,8 +591,10 @@ describe("AgentOnboarding model list", () => {
 
   it.each([
     ["the saved address with the saved key", { ...proxy, has_key: true }, ""],
+    // The desktop stores an address without the slash.
+    ["the saved address typed with a slash", { ...proxy, has_key: true }, "", `${proxy.base_url}/`],
     ["this computer, with a typed key", local, "made-up-key"],
-  ])("reads on entering the box for %s", async (_, status, key) => {
+  ])("reads on entering the box for %s", async (_, status, key, address?: string) => {
     const listModels = vi.fn(async () => found(named("made-up-one")));
     render(
       <AgentOnboarding
@@ -601,6 +603,7 @@ describe("AgentOnboarding model list", () => {
         onConfigured={vi.fn()}
       />,
     );
+    if (address) typeAddress(address);
     if (key) typeKey(key);
     expect(screen.queryByRole("button", { name: "List models" })).toBeNull();
     fireEvent.focus(modelBox());

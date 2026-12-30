@@ -111,7 +111,8 @@ export function AgentOnboarding({
     !hasTypedKey &&
     initialStatus?.configured === true &&
     initialStatus.provider === provider &&
-    (initialStatus.base_url ?? "") === address;
+    // As the desktop stores it, with no slash at the end.
+    (initialStatus.base_url ?? "") === address.replace(/\/+$/, "");
   const isDefault = !address && provider !== "open_ai_compatible";
   const readsOnEntry = isDefault || isSaved || isOnThisComputer(address);
 

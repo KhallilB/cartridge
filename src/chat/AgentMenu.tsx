@@ -105,16 +105,26 @@ export function AgentMenu(props: AgentMenuProps) {
   latest.current = { status, busy };
   const saving = useRef(Promise.resolve());
   const failures = useRef(0);
+  const picks = useRef(0);
+  // Shown as chosen until the picks are saved: a radio that is still chosen can't be picked again.
+  const [askedEffort, setAskedEffort] = useState<Effort | null>();
   /** One at a time, each on top of what the one before it saved. A failure or a reply drops the rest. */
   const save = (change: Partial<Pick<AgentStatus, "cli" | "model" | "effort">>) => {
     const before = failures.current;
+    const turn = ++picks.current;
+    if (change.effort !== undefined) setAskedEffort(change.effort);
     saving.current = saving.current.then(async () => {
       const { status: now, busy } = latest.current;
       const { cli, model = null } = { ...now, ...change };
       if (!cli || busy || failures.current !== before) return;
+      const models = listed?.[cli]?.models ?? NO_MODELS;
+      const isInUse =
+        now?.cli === cli &&
+        modelChoices(models, model).value === modelChoices(models, now.model).value;
+      if (isInUse && change.effort === undefined) return;
       // An effort belongs to the agent it was chosen for.
       const asked = now && { ...now, ...change, cli: now.cli };
-      const effort = effortFor(asked, cli, listed?.[cli]?.models ?? NO_MODELS, model);
+      const effort = effortFor(asked, cli, models, model);
       setLostEffort(Boolean(asked?.effort) && !effort);
       try {
         const next = await agents.choose(cli, model, effort);
@@ -126,6 +136,9 @@ export function AgentMenu(props: AgentMenuProps) {
         setOpen(false);
         onError(parseErrorPayload(err).message);
       }
+    });
+    saving.current = saving.current.then(() => {
+      if (turn === picks.current) setAskedEffort(undefined);
     });
   };
 
@@ -197,7 +210,7 @@ export function AgentMenu(props: AgentMenuProps) {
               name={
                 used && used !== browsed ? `${CLI_NAMES[used]} · ${current.name}` : current.name
               }
-              saved={status?.effort ?? null}
+              saved={askedEffort === undefined ? (status?.effort ?? null) : askedEffort}
               busy={busy}
               onPick={(effort) => save({ effort })}
             />
@@ -268,7 +281,7 @@ function ModelList({ kind, looks, status, busy, search, onPick }: ModelListProps
   const pick = (row: (typeof rows)[number] | undefined) => {
     if (!row) return;
     setActive(row.value);
-    if (!busy && !row.checked) onPick(row.value);
+    if (!busy) onPick(row.value);
   };
   const keyboard = {
     "aria-activedescendant": rows.length > 0 ? optionId(at) : undefined,

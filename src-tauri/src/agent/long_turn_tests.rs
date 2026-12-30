@@ -142,7 +142,9 @@ async fn a_reply_says_how_many_tokens_the_provider_counted() {
     ] {
         let (dir, host, _writer, _events) = setup_host("counted").await;
         let first = [call(provider), counted(provider, 100)].concat();
-        let last = [answer(provider, "Done."), counted(provider, 150)].concat();
+        // Whatever follows the count doesn't take it back.
+        let after = vec![json!({"type": "message_stop"})];
+        let last = [answer(provider, "Done."), counted(provider, 150), after].concat();
         let silent = answer(provider, "Again.");
         let (script, base_url) = Script::serve(vec![first, last, silent]).await;
         configure(&host, provider, "m", &base_url);

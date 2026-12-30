@@ -661,26 +661,36 @@ fn unpack_indexed_rows(
             )]);
         }
     };
-    let row_bytes = (w * bpp).div_ceil(8);
-    if raw.len() < row_bytes * h {
-        return Err(vec![asset_diag(
+    let truncated = || {
+        vec![asset_diag(
             "INVALID_ASSET_INPUT",
             "/input/data",
             "truncated indexed PNG image data",
             BTreeMap::new(),
             "Re-export the PNG file.",
-        )]);
+        )]
+    };
+    let row_bytes = w.checked_mul(bpp).ok_or_else(truncated)?.div_ceil(8);
+    let expected_len = row_bytes.checked_mul(h).ok_or_else(truncated)?;
+    if raw.len() < expected_len {
+        return Err(truncated());
     }
+    let pixel_count = w.checked_mul(h).ok_or_else(truncated)?;
     if bpp == 8 {
-        return Ok(raw[..w * h].to_vec());
+        return raw
+            .get(..pixel_count)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(truncated);
     }
     let mask = (1u8 << bpp) - 1;
-    let mut out = Vec::with_capacity(w * h);
+    let mut out = Vec::with_capacity(pixel_count);
     for row in 0..h {
-        let slice = &raw[row * row_bytes..(row + 1) * row_bytes];
+        let start = row.checked_mul(row_bytes).ok_or_else(truncated)?;
+        let end = start.checked_add(row_bytes).ok_or_else(truncated)?;
+        let slice = raw.get(start..end).ok_or_else(truncated)?;
         for x in 0..w {
-            let bit_pos = x * bpp;
-            let byte = slice[bit_pos / 8];
+            let bit_pos = x.checked_mul(bpp).ok_or_else(truncated)?;
+            let byte = *slice.get(bit_pos / 8).ok_or_else(truncated)?;
             let shift = 8 - bpp - (bit_pos % 8);
             out.push((byte >> shift) & mask);
         }

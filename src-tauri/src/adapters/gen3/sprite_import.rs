@@ -1173,8 +1173,14 @@ pub(crate) fn verify_picture_free_space_integrity(
                             return Err(format!("picture set '{set_id}' base {index}: {e}"));
                         }
                         Err(_) => {
-                            if cur.tiles_offset != orig.tiles_offset {
-                                check_span(set_id, cur.tiles_offset, cur.tiles_len)?;
+                            let cur_f0 = rom_slice(rom, cur.frames_offset, ENTRY_SIZE)
+                                .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                            let orig_f0 = rom_slice(base, orig.frames_offset, ENTRY_SIZE)
+                                .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
+                            if cur_f0 != orig_f0 {
+                                return Err(format!(
+                                    "picture set '{set_id}' {index}: unverified frame table descriptor diverged from base ROM"
+                                ));
                             }
                             continue;
                         }
@@ -2633,6 +2639,41 @@ mod tests {
             .expect("probe patched");
         assert!(adapter
             .match_rom_with_base(&header, &patched, Some(prov))
+            .is_matched());
+    }
+
+    #[test]
+    fn verify_rom_fails_closed_when_unverified_frame_table_descriptor_mutates() {
+        let (mut base_rom, mut adapter, _) = sprite_fixture(true);
+        // Point slot 2 to a >64-frame table so verified_frame_table_len(base) returns Err.
+        let huge_frames_at = 0x3000usize;
+        for k in 0..65usize {
+            let at = huge_frames_at + k * 8;
+            point_to(&mut base_rom, at, OW_TILES_UNIQUE_AT);
+            put16(&mut base_rom, at + 4, 256);
+        }
+        point_to(&mut base_rom, OW_ENTRY_UNIQUE_AT + 28, huge_frames_at);
+
+        let base_sha = GbaPlatformAdapter::new()
+            .probe_header(&base_rom)
+            .expect("probe")
+            .sha256;
+        let mut profile = adapter.profile().clone();
+        profile.base_sha256 = base_sha.clone();
+        adapter = Gen3Adapter::from_profile(profile).expect("rebuild adapter");
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        // Enlarge frame 0's declared size in a descendant ROM: must fail closed.
+        let mut tampered = base_rom.clone();
+        put16(&mut tampered, huge_frames_at + 4, 512);
+        let header = GbaPlatformAdapter::new()
+            .probe_header(&tampered)
+            .expect("probe tampered");
+        assert!(!adapter
+            .match_rom_with_base(&header, &tampered, Some(prov))
             .is_matched());
     }
 }

@@ -153,9 +153,9 @@ describe("suggestRecord", () => {
 
   it.each([
     ["a newer version", fail({ code: "REVISION_CONFLICT", message: "head is 5" }), "conflict"],
-    ["an answer for another version", () => answer("propose", { rev: 5 }), "failed"],
-    ["an answer for another project", () => answer("propose", { project_id: "p2" }), "failed"],
-    ["no suggestion", () => answer("propose"), "failed"],
+    ["no suggestion", () => answer("propose"), "unknown"],
+    ["a lost reply", fail(new Error("Cut off")), "unknown"],
+    ["a refusal", fail({ code: "INVALID_PARAMS", message: "No room" }), "failed"],
     [
       "one that is decided already",
       () => answer("propose", { proposal: proposal({ status: "rejected" }) }),
@@ -167,17 +167,33 @@ describe("suggestRecord", () => {
 });
 
 describe("createAttempts", () => {
-  it("keeps the request id for the same try, and no other", () => {
+  const target = { client: {} as StudioClient, projectId: "p1", rev: 4 };
+  const glow = (value: number, ref = "x"): EntityResource => ({
+    ...RESOURCE,
+    ref,
+    fields: { glow: { kind: "u8", value }, name: { kind: "text", value: "Pier" } },
+  });
+
+  it("repeats a try as it was first sent, whatever it is called by now", () => {
     const attempts = createAttempts();
-    const target = { client: {} as StudioClient, projectId: "p1", rev: 4 };
-    const first = attempts.idFor(target, RESOURCE);
-    expect(attempts.idFor(target, { ...RESOURCE })).toBe(first);
-    const changed = attempts.idFor(target, { ...RESOURCE, fields: {} });
-    expect(changed).not.toBe(first);
-    expect(attempts.idFor({ ...target, rev: 5 }, { ...RESOURCE, fields: {} })).not.toBe(changed);
-    const again = attempts.idFor(target, RESOURCE);
-    attempts.done();
-    expect(attempts.idFor(target, RESOURCE)).not.toBe(again);
+    const first = attempts.start(target, glow(1, "New record: r-1"));
+    expect(first.resource.ref).toBe("New record: r-1");
+    expect(attempts.start(target, glow(1, "New record: Cellar"))).toEqual(first);
+    const { glow: g, name } = glow(1).fields ?? {};
+    const reordered = { ...glow(1), fields: { name, glow: g } } as EntityResource;
+    expect(attempts.start(target, reordered)).toEqual(first);
+    // Trying something else in between doesn't forget it.
+    const other = attempts.start(target, glow(2));
+    expect(other.id).not.toBe(first.id);
+    expect(attempts.start(target, glow(1))).toEqual(first);
+  });
+
+  it("starts anew for another version, or once it is over", () => {
+    const attempts = createAttempts();
+    const first = attempts.start(target, glow(1));
+    expect(attempts.start({ ...target, rev: 5 }, glow(1)).id).not.toBe(first.id);
+    attempts.end(first);
+    expect(attempts.start(target, glow(1)).id).not.toBe(first.id);
   });
 });
 

@@ -40,7 +40,17 @@ export type SuggestResult =
   | { readonly kind: "refused"; readonly diagnostics: readonly AuthoringDiagnostic[] }
   | { readonly kind: "conflict" }
   /** `spent` when the request id was already used for one that is decided. */
-  | { readonly kind: "failed"; readonly message: string; readonly spent?: boolean };
+  | { readonly kind: "failed"; readonly message: string; readonly spent?: boolean }
+  /** The reply was lost, so there may be a suggestion. */
+  | { readonly kind: "unknown"; readonly message: string };
+
+/** Errors that say nothing was stored. After any other, a suggestion may be there. */
+const REFUSALS: ReadonlySet<string> = new Set([
+  "INVALID_PARAMS",
+  "CAPABILITY_DENIED",
+  "NOT_FOUND",
+  "UNKNOWN_COMMAND",
+]);
 
 export interface SuggestTarget {
   readonly client: StudioClient;
@@ -77,6 +87,7 @@ export async function suggestRecord(
   requestId: string,
   isWanted: () => boolean,
 ): Promise<SuggestResult> {
+  let isSent = false;
   try {
     const checked = await reconcile(target, "dry_run", resource);
     if (!checked.ok)
@@ -84,38 +95,55 @@ export async function suggestRecord(
         ? { kind: "refused", diagnostics: checked.diagnostics }
         : { kind: "failed", message: "It can't be done, and no reason was given." };
     if (!isWanted()) return { kind: "failed", message: "It isn't wanted any more" };
+    isSent = true;
     const { proposal, diagnostics } = await reconcile(target, "propose", resource, requestId);
-    if (proposal?.status !== "pending" || proposal.expected_revision !== target.rev)
+    if (!proposal) return { kind: "unknown", message: "The reply was empty." };
+    if (proposal.status !== "pending" || proposal.expected_revision !== target.rev)
       return { kind: "failed", message: "Try again.", spent: true };
     return { kind: "suggested", proposal, warnings: diagnostics };
   } catch (error) {
     const { code, message, diagnostics } = parseErrorPayload(error);
     if (code === "REVISION_CONFLICT") return { kind: "conflict" };
-    return diagnostics?.length ? { kind: "refused", diagnostics } : { kind: "failed", message };
+    if (diagnostics?.length) return { kind: "refused", diagnostics };
+    return { kind: isSent && !REFUSALS.has(code) ? "unknown" : "failed", message };
   }
 }
 
-/** Keeps one request id for one attempt, so a retry can't store the same suggestion twice. */
+/** One change as it was first sent. */
+export interface Attempt {
+  readonly key: string;
+  readonly id: string;
+  readonly resource: EntityResource;
+}
+
+const sorted = (fields: EntityResource["fields"]) =>
+  Object.entries(fields ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
+
+/**
+ * Repeats a change with its first id and words, which the runtime answers with what it has stored.
+ * The words can differ by then, as a link's name is read later.
+ */
 export function createAttempts() {
-  let held: { readonly key: string; readonly id: string } | null = null;
+  const held = new Map<string, Attempt>();
   return {
-    idFor(target: SuggestTarget, resource: EntityResource): string {
-      const key = JSON.stringify([target.projectId, target.rev, resource]);
-      if (held?.key !== key) held = { key, id: newRequestId("edit") };
-      return held.id;
+    start({ projectId, rev }: Omit<SuggestTarget, "client">, resource: EntityResource): Attempt {
+      const { kind, op, schema_id, id = null, fields } = resource;
+      const key = JSON.stringify([projectId, rev, kind, op, schema_id, id, sorted(fields)]);
+      const attempt = held.get(key) ?? { key, id: newRequestId("edit"), resource };
+      held.set(key, attempt);
+      return attempt;
     },
-    done: () => {
-      held = null;
-    },
+    end: ({ key }: Attempt) => held.delete(key),
   };
 }
 
 const FIELD_PATH = /^(?:\/resources\/0)?\/fields\/([^/]+)(?:\/|$)/;
 
+export const asSentence = (text: string) => text.trim().replace(/([^.!?])$/, "$1.");
+
 /** What went wrong, with how to mend it. */
 export function diagnosticText({ message, suggested_fix }: AuthoringDiagnostic): string {
-  const said = message.trim().replace(/([^.!?])$/, "$1.");
-  return [said, suggested_fix?.trim()].filter(Boolean).join(" ");
+  return [asSentence(message), suggested_fix?.trim()].filter(Boolean).join(" ");
 }
 
 export interface PlacedDiagnostics {

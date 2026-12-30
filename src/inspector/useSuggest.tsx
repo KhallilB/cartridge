@@ -5,6 +5,7 @@ import { SlimAlert } from "../ui/SlimAlert";
 import {
   type SuggestResult,
   type SuggestTarget,
+  asSentence,
   createAttempts,
   placeDiagnostics,
   suggestRecord,
@@ -58,9 +59,10 @@ export function useSuggest(
     const { op } = resource;
     const isWanted = () => sending.current === sent;
     setHeld({ ...none, op, busy: true });
-    const id = attempts.idFor(target, resource);
-    const result = await suggestRecord(target, resource, id, isWanted);
-    if (result.kind === "suggested" || (result.kind === "failed" && result.spent)) attempts.done();
+    const attempt = attempts.start(target, resource);
+    const result = await suggestRecord(target, attempt.resource, attempt.id, isWanted);
+    if (result.kind === "suggested" || (result.kind === "failed" && result.spent))
+      attempts.end(attempt);
     if (!isWanted()) return;
     sending.current = null;
     if (result.kind !== "suggested") return setHeld({ ...none, op, result });
@@ -89,6 +91,10 @@ export function useSuggest(
         return { fields: {}, title: "The game changed in the meantime.", isConflict: true };
       if (result.kind === "failed")
         return { fields: {}, title: "No suggestion was made.", text: result.message };
+      if (result.kind === "unknown") {
+        const text = `${asSentence(result.message)} Try again. It won't be added twice.`;
+        return { fields: {}, title: "It may not have been suggested.", text };
+      }
       const placed = placeDiagnostics(result.diagnostics, isDelete ? new Set() : onScreen);
       const left = Object.entries(placed.fields).filter(([name]) => !cleared.has(name));
       const fields = Object.fromEntries(left);

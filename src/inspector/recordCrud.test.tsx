@@ -142,7 +142,9 @@ describe("creating a record", () => {
       fireEvent.submit(form);
       fireEvent.submit(form);
     });
-    expect(await screen.findByText("Cut off")).toBeTruthy();
+    // It may have got there, so it doesn't say that it didn't.
+    expect(await screen.findByText("It may not have been suggested.")).toBeTruthy();
+    expect(screen.queryByText(/No suggestion was made/)).toBeNull();
     expect(sent()).toHaveLength(2);
     isBroken = false;
     fireEvent.submit(form);
@@ -515,5 +517,29 @@ describe("one notice at a time", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Suggest delete" }));
     expect(await screen.findByText("Odda still links to it. Change Odda first.")).toBeTruthy();
     expect(screen.queryByText(/Disk is full/)).toBeNull();
+  });
+});
+
+describe("a suggestion whose reply was lost", () => {
+  it("isn't stored a second time by trying again", async () => {
+    let isLost = true;
+    const { client, sent } = await open({
+      authoring_reconcile: async (params, real) => {
+        const answer = await real();
+        if (params.mode === "propose" && isLost) throw new Error("Cut off");
+        return answer;
+      },
+    });
+    press("Create record");
+    type("Name", "Bram");
+    await pick("Home", "red well", /Red Well/);
+    press("Suggest record");
+    expect(await screen.findByText("It may not have been suggested.")).toBeTruthy();
+    isLost = false;
+    press("Suggest record");
+    await waitFor(() => expect(sent("propose")).toHaveLength(2));
+    await suggestion("New record in Villagers: Bram, Home Red Well");
+    const stored = await client.invokeCommand("proposal_list", {});
+    expect(stored).toHaveLength(1);
   });
 });

@@ -1142,6 +1142,13 @@ impl GameAdapter for Gen3Adapter {
         Ok(results)
     }
 
+    fn canonical_schema_id<'a>(&self, schema_id: &'a str) -> &'a str {
+        match EventKind::of(schema_id) {
+            Some(kind) => kind.schema_id(),
+            None => schema_id,
+        }
+    }
+
     fn id_after_delete(
         &self,
         (deleted_in, deleted): (&str, &EntityId),

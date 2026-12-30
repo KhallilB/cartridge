@@ -7,10 +7,11 @@ use serde_json::{json, Value};
 use crate::persistence::store::{
     Proposal, DEFAULT_EVENTS_POLL_LIMIT, MAX_CHECKPOINT_LABEL_LEN, MAX_EVENTS_POLL_LIMIT,
 };
+use crate::runtime::byte_suggestions::Games;
 use crate::runtime::events::StudioEventKind;
 use crate::runtime::registry::{
-    add, parse, require_between, require_non_empty, require_not_negative, to_json, CommandRegistry,
-    RiskLevel, RuntimeError, KIND_OF_RECORD,
+    add, parse, require_between, require_non_empty, require_not_negative, settle_kind_in, to_json,
+    CommandRegistry, RiskLevel, RuntimeError, KIND_OF_RECORD,
 };
 use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 
@@ -151,7 +152,10 @@ fn obj(required: &[&str], properties: Value) -> Value {
     json!({"type": "object", "additionalProperties": false, "required": required, "properties": properties})
 }
 
-pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeError> {
+pub(crate) fn register_workspace_commands(
+    reg: &mut CommandRegistry,
+    games: Option<Games>,
+) -> Result<(), RuntimeError> {
     let s = json!({"type": "string", "minLength": 1});
     let opt_s = json!({"type": ["string", "null"], "minLength": 1});
     let kind = json!({"type": ["string", "null"], "minLength": 1, "description": KIND_OF_RECORD});
@@ -289,7 +293,9 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
             &["project_id", "pane"],
             json!({"project_id": s, "pane": {"type": "string", "enum": PANES}, "entity_type": kind, "entity_id": opt_s}),
         ),
-        |p, c| async move {
+        move |p, c| {
+            let games = games.clone();
+            async move {
             let r: UiNavigateParams = parse(p)?;
             let pid = clean_req(r.project_id, "project_id")?;
             let pane = clean_req(r.pane, "pane")?;
@@ -309,9 +315,14 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
                         .into(),
                 ));
             }
+            let entity_type = match entity_type {
+                Some(kind) => Some(settle_kind_in(&c, games, &pid, kind).await),
+                None => None,
+            };
             let payload = json!({"pane": pane, "entity_type": entity_type, "entity_id": entity_id});
             let ev = c.events.publish(pid, StudioEventKind::UiNavigate, payload);
             to_json(&ev)
+            }
         },
     )?;
     let r = ["project_id", "request_id", "expected_revision"];

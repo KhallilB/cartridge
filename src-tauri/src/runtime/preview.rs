@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::runtime::edit_reasons::{listed_names, read_values, record_names, refuse, Listed};
 use crate::runtime::entities::{
     collect_records, fields_schema, merge_edits, read_matched_revision, reject_overlapping_patches,
-    validate_rev, why_not_editable, AdapterCatalog, EntityEditItem, MatchedRevision,
+    settle_kinds, validate_rev, why_not_editable, AdapterCatalog, EntityEditItem, MatchedRevision,
     MAX_ENTITY_BATCH_EDITS, OVERLAPS,
 };
 use crate::runtime::names::RecordNames;
@@ -82,6 +82,7 @@ pub(super) fn register_preview_command(
                 let game =
                     read_matched_revision(&c.writer, &*platform, &catalog, &r.project_id, r.rev)
                         .await?;
+                let edits = settle_kinds(&*game.adapter, edits)?;
                 to_json(&ChangePreviewResponse {
                     project_id: r.project_id,
                     rev: game.rev,

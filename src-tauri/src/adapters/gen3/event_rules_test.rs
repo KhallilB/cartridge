@@ -206,3 +206,95 @@ async fn a_batch_never_splits_a_list_that_two_maps_share() {
         assert_eq!(asked.is_ok(), can, "{edits}");
     }
 }
+
+#[tokio::test]
+async fn both_names_for_people_mean_the_same_record() {
+    let mut project = Project::new().await;
+    let flag = |schema, flag| edit(schema, "0:0:0", json!({"flag_id": u16_(flag)}));
+    let edits = json!([flag("map_events", 1), flag("map_npcs", 256)]);
+    for (command, params) in [
+        ("change_preview", json!({"project_id": "p", "edits": edits})),
+        (
+            "entity_batch_propose",
+            json!({"project_id": "p", "request_id": "b", "expected_revision": 0, "edits": edits}),
+        ),
+    ] {
+        let refused = project.reg.dispatch(command, params, &project.ctx).await;
+        let why = refused.expect_err(command).to_string();
+        assert!(why.contains("twice"), "{command}: {why}");
+    }
+
+    let across = json!({"x": u16_(3)});
+    let one = json!({"project_id": "p", "request_id": "one", "expected_revision": 0,
+        "schema_id": "map_npcs", "entity_id": "0:0:1", "fields": across});
+    let batch = json!({"project_id": "p", "request_id": "batch", "expected_revision": 0,
+        "edits": [edit("map_npcs", "0:0:1", across.clone())]});
+    for (command, params) in [("entity_propose", one), ("entity_batch_propose", batch)] {
+        let stored = project
+            .reg
+            .dispatch(command, params, &project.ctx)
+            .await
+            .expect(command);
+        let stored = stored["patch_json"].as_str().expect("stored");
+        assert!(
+            stored.contains("map_events") && !stored.contains("map_npcs"),
+            "{stored}"
+        );
+    }
+
+    let get = json!({"project_id": "p", "schema_id": "map_npcs", "entity_id": "0:0:1"});
+    let get = project
+        .reg
+        .dispatch("entity_get", get, &project.ctx)
+        .await
+        .expect("get");
+    assert_eq!(get["record"]["schema_id"], "map_events");
+    let many = json!({"project_id": "p", "schema_id": "map_npcs", "entity_ids": ["0:0:1"]});
+    let many = project
+        .reg
+        .dispatch("entity_get_batch", many, &project.ctx)
+        .await
+        .expect("batch");
+    assert_eq!(many["records"][0]["schema_id"], "map_events");
+    assert!(many["labels"][0].is_string(), "{many}");
+    let search = json!({"project_id": "p", "schema_id": "map_npcs"});
+    let search = project
+        .reg
+        .dispatch("entity_search", search, &project.ctx)
+        .await;
+    assert_eq!(search.expect("search")["schema_id"], "map_events");
+
+    let made = json!([{"ref": "n", "kind": "entity", "op": "create", "schema_id": "map_npcs",
+        "fields": {"map_id": link("0:0"), "x": u16_(1), "y": u16_(1)}}]);
+    assert_eq!(
+        project.save(made).await.planned_operations[0].schema_id,
+        "map_events"
+    );
+}
+
+#[tokio::test]
+async fn showing_a_person_names_the_kind_the_app_knows() {
+    let project = Project::new().await;
+    let focus =
+        json!({"project_id": "p", "entity_type": "map_npcs", "entity_id": "0:0:0", "summary": "s"});
+    let open = json!({"project_id": "p", "pane": "records", "entity_type": "map_npcs", "entity_id": "0:0:0"});
+    for (command, params) in [("agent_focus", focus), ("ui_navigate", open)] {
+        let event = project
+            .reg
+            .dispatch(command, params, &project.ctx)
+            .await
+            .expect(command);
+        assert_eq!(
+            event["payload"]["entity_type"], "map_events",
+            "{command}: {event}"
+        );
+    }
+    let other =
+        json!({"project_id": "p", "entity_type": "nothing", "entity_id": "1", "summary": "s"});
+    let event = project
+        .reg
+        .dispatch("agent_focus", other, &project.ctx)
+        .await
+        .expect("as given");
+    assert_eq!(event["payload"]["entity_type"], "nothing");
+}

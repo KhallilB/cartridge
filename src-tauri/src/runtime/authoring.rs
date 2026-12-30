@@ -74,6 +74,14 @@ pub enum AuthoringResource {
 }
 
 impl AuthoringResource {
+    fn schema_id_mut(&mut self) -> &mut String {
+        match self {
+            Self::Asset { schema_id, .. }
+            | Self::Script { schema_id, .. }
+            | Self::Entity { schema_id, .. } => schema_id,
+        }
+    }
+
     pub fn resource_ref(&self) -> &str {
         match self {
             Self::Asset { resource_ref, .. }
@@ -1310,7 +1318,7 @@ pub fn register_authoring_commands(
                 if let Some(ref replaces) = r.replaces {
                     require_non_empty(replaces, "replaces")?;
                 }
-                let bundle = AuthoringBundle {
+                let mut bundle = AuthoringBundle {
                     expected_revision: r.expected_revision,
                     mode: r.mode,
                     resources: r.resources,
@@ -1354,6 +1362,10 @@ pub fn register_authoring_commands(
                     Some(bundle.expected_revision),
                 )
                 .await?;
+                for resource in &mut bundle.resources {
+                    let kind = resource.schema_id_mut();
+                    *kind = game.adapter.canonical_schema_id(kind).to_owned();
+                }
                 let base = game.base();
                 let mut state = ReconcileState::new(game.rom.clone());
                 let adapter = &*game.adapter;

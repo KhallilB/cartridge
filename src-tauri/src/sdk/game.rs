@@ -493,6 +493,11 @@ pub trait GameAdapter: Send + Sync {
         None
     }
 
+    /// The id a kind of record is saved under, for a game that also takes another name for it.
+    fn canonical_schema_id<'a>(&self, schema_id: &'a str) -> &'a str {
+        schema_id
+    }
+
     /// The id a record has once `deleted` is gone, or `None` when it is that record.
     /// Each is a (schema id, record id). Override it where ids are positions in a list.
     fn id_after_delete(

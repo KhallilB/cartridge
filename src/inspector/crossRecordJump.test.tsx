@@ -107,6 +107,18 @@ const SKILLS_SCHEMA: EntitySchema = {
 
 type Ready = Extract<ConnectionState, { status: "ready" }>;
 
+/** Saved in version 1, and nothing in it says which records it moved. */
+const SAVED: Ready["proposals"][number] = {
+  id: "p",
+  project_id: "p-jump",
+  request_id: "r",
+  expected_revision: 1,
+  patch_json: JSON.stringify({ kind: "checkpoint_rewind", checkpoint_id: "k" }),
+  status: "committed",
+  reject_reason: null,
+  expires_at: 0,
+  created_at: 0,
+};
 const readyAt = (head_rev = 1): Ready => ({
   status: "ready",
   project: {
@@ -431,6 +443,30 @@ describe("Cross-record jump with return stack", () => {
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Title" }).value).toBe(
       "Harbor Crew",
     );
+  });
+
+  it("opens the record that took over the id of a deleted one", async () => {
+    const onGone = vi.fn();
+    render(
+      <SelectedRecord
+        ready={{ ...readyAt(2), proposals: [SAVED] }}
+        schema={SQUADS_SCHEMA}
+        entityId="0"
+        client={makeClient()}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        changes={new Map([[SAVED.id, { op: "delete", schema_id: "squads", id: "0" }]])}
+        onGone={onGone}
+        agentFocus={null}
+        followAgent={false}
+        title="Harbor Crew"
+      />,
+    );
+    await settle();
+    expect(screen.getByRole("textbox", { name: "Title" })).toBeTruthy();
+    expect(onGone).not.toHaveBeenCalled();
   });
 
   it("supports multi-hop return stacks and guards child edits on Back without false save warnings", async () => {

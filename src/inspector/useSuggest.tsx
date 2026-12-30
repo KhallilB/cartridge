@@ -2,6 +2,7 @@ import { Button } from "@kb.ui/react";
 import { useEffect, useRef, useState } from "react";
 import type { AuthoringDiagnostic, EntityResource, ProposalSummary } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
+import type { Change } from "./movedRecords";
 import {
   type SuggestResult,
   type SuggestTarget,
@@ -15,8 +16,7 @@ import {
 export interface MadeSuggestion {
   readonly proposal: ProposalSummary;
   readonly warnings: readonly AuthoringDiagnostic[];
-  /** The record it takes away, if it does. */
-  readonly deletes?: { readonly schema_id: string; readonly id: string };
+  readonly change: Change;
 }
 
 interface Held {
@@ -72,9 +72,7 @@ export function useSuggest(
     onSuggested({
       proposal: result.proposal,
       warnings: result.warnings,
-      ...(op === "delete" && resource.id !== undefined
-        ? { deletes: { schema_id: resource.schema_id, id: resource.id } }
-        : {}),
+      change: resource,
     });
   };
 

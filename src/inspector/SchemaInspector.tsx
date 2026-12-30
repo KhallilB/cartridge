@@ -263,7 +263,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   };
   const suggestTo = p.client ? { client: p.client, projectId: p.projectId, rev: p.rev } : null;
   const suggestion = useSuggest(suggestTo, idKey, (made) => {
-    if (!made.deletes) reset();
+    if (made.change.op !== "delete") reset();
     p.onSuggested?.(made);
   });
   const problems = suggestion.problems(

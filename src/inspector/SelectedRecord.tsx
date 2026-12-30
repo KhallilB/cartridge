@@ -17,6 +17,7 @@ import {
   type SchemaInspectorProps,
 } from "./SchemaInspector";
 import { recordLabel } from "./model";
+import { type Changes, wasDeleted } from "./movedRecords";
 import { readRecord } from "./readRecords";
 import type { RestoredDraft, ReturnFrame } from "./returnStack";
 import { useListedName } from "./useListedName";
@@ -43,6 +44,8 @@ const isListed = (
     () => true,
   );
 
+const NO_CHANGES: Changes = new Map();
+
 /** Loads the selected record at the latest version and keeps its editor mounted across reloads. */
 export function SelectedRecord({
   ready,
@@ -56,7 +59,7 @@ export function SelectedRecord({
   resetToken,
   onNotify,
   onSuggested,
-  deleted = null,
+  changes = NO_CHANGES,
   onGone,
   onUnsavedChange,
   adjustments,
@@ -79,8 +82,8 @@ export function SelectedRecord({
   readonly resetToken?: number;
   readonly onNotify: (notice: InspectorNotice) => void;
   readonly onSuggested?: SchemaInspectorProps["onSuggested"];
-  /** A record whose delete was just approved. Its id can already stand for another. */
-  readonly deleted?: RecordRef | null;
+  /** What the suggestions made in Records do. */
+  readonly changes?: Changes;
   /** The record is no longer in the game. */
   readonly onGone?: () => void;
   readonly onUnsavedChange: EditGuard["onUnsavedChange"];
@@ -123,6 +126,10 @@ export function SelectedRecord({
   const activeEntityId = jumpedTarget ? jumpedTarget.entityId : entityId;
   const activeTitle = jumpedTarget ? jumpedTarget.title : title;
   const entityKey = `${projectId}:${activeSchema.id}:${activeEntityId}`;
+
+  /** The version it was opened in. A delete from before that was of another record. */
+  const [opened, setOpened] = useState({ entityKey, rev });
+  if (opened.entityKey !== entityKey) setOpened({ entityKey, rev });
 
   const jumpedSchemaId = jumpedTarget?.schemaId ?? null;
   const jumpedEntityId = jumpedTarget?.entityId ?? null;
@@ -211,7 +218,12 @@ export function SelectedRecord({
       draft: top.draft,
     });
   };
-  const isDeleted = deleted?.schema_id === activeSchema.id && deleted.id === activeEntityId;
+  const isDeleted = wasDeleted(
+    { schema_id: activeSchema.id, id: activeEntityId },
+    opened.rev,
+    ready.proposals,
+    changes,
+  );
   const hasToLeave = isDeleted || isGone === entityKey;
   const leaveGone = useRef(() => {});
   leaveGone.current = () => {

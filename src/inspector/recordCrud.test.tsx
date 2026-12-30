@@ -547,23 +547,24 @@ describe("a suggestion whose reply was lost", () => {
   });
 });
 
+const stored = (client: StudioClient) =>
+  client.invokeCommand("authoring_reconcile", {
+    project_id: "preview-homebrew",
+    expected_revision: 0,
+    mode: "propose",
+    request_id: "edit-1-1",
+    resources: [
+      {
+        kind: "entity",
+        ref: "Delete Pell from Villagers",
+        op: "delete",
+        schema_id: "villagers",
+        id: "villagers:3",
+      },
+    ],
+  });
+
 describe("a record that is gone in a new version", () => {
-  const stored = (client: StudioClient) =>
-    client.invokeCommand("authoring_reconcile", {
-      project_id: "preview-homebrew",
-      expected_revision: 0,
-      mode: "propose",
-      request_id: "edit-1-1",
-      resources: [
-        {
-          kind: "entity",
-          ref: "Delete Pell from Villagers",
-          op: "delete",
-          schema_id: "villagers",
-          id: "villagers:3",
-        },
-      ],
-    });
   const approve = async () =>
     fireEvent.click(
       within(await suggestion("Delete Pell from Villagers")).getByRole("button", {
@@ -616,23 +617,16 @@ describe("a record that is gone in a new version", () => {
   });
 
   it("goes back to the record it was opened from, with the changes made there", async () => {
-    const gone: Answer = async (params, real) => {
-      if (params.rev === 1 && JSON.stringify(params).includes("villagers:2"))
-        throw { code: "INVALID_PARAMS", message: "There is no record" };
-      return real();
-    };
-    const listed: Answer = async (params, real) => {
-      const raw = (await real()) as { items: { id: string }[] };
-      if (params.rev !== 1) return raw;
-      return { ...raw, items: raw.items.filter(({ id }) => id !== "villagers:2") };
-    };
-    const answers = { change_preview: gone, entity_get: gone, entity_search: listed };
-    await open(answers, undefined, undefined, stored);
+    await open();
     await openRecord(/^Odda/);
     type("Name", "Oddny");
-    fireEvent.click(await screen.findByRole("button", { name: "Open Wenna" }));
-    await screen.findByRole("heading", { name: "Wenna" });
-    await approve();
+    await pick("Home", "tall forge", /Tall Forge/);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Tall Forge" }));
+    await screen.findByRole("form", { name: "Places record" });
+    press("Delete record");
+    fireEvent.click(await screen.findByRole("button", { name: "Suggest delete" }));
+    const card = await suggestion("Delete Tall Forge from Places");
+    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
     expect(await screen.findByRole("heading", { name: "Odda" })).toBeTruthy();
     expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Oddny");
   });
@@ -658,5 +652,52 @@ describe("suggesting while the result is still being worked out", () => {
     expect(sent()).toEqual([]);
     await act(async () => settle());
     await suggestion("Change Odda: Name to Oddny, Home to Tall Forge");
+  });
+});
+
+/** After version 1, the ids of villagers after Pell stand for the one before, as in a table. */
+async function openTable(before: (client: StudioClient) => Promise<unknown> = async () => {}) {
+  let game: StudioClient | undefined;
+  const as = (raw: unknown, from: string, to: string) =>
+    JSON.parse(JSON.stringify(raw).replaceAll(from, to));
+  const next =
+    (name: string): Answer =>
+    async (params, real) => {
+      const isMoved = params.rev === 1 && JSON.stringify(params).includes("villagers:3");
+      if (!isMoved || !game) return real();
+      const asked = as(params, "villagers:3", "villagers:2");
+      return as(await game.invokeCommand(name, asked), "villagers:2", "villagers:3");
+    };
+  const moved = { change_preview: next("change_preview"), entity_get: next("entity_get") };
+  return open(moved, undefined, undefined, async (client) => {
+    game = client;
+    await before(client);
+  });
+}
+const suggestDelete = async () => {
+  press("Delete record");
+  fireEvent.click(await screen.findByRole("button", { name: "Suggest delete" }));
+  await suggestion("Delete Pell from Villagers");
+};
+/** From any card for it, as an older one is only in the chat. */
+const approveDelete = async () => {
+  const [card] = await screen.findAllByRole("article", {
+    name: "Your suggestion: Delete Pell from Villagers",
+  });
+  fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Approve" }));
+};
+
+describe("two suggestions that wait", () => {
+  it("closes the record when the older one deletes it", async () => {
+    await openTable();
+    await openRecord(/^Pell/);
+    await suggestDelete();
+    await pick("Home", "tall forge", /Tall Forge/);
+    press("Suggest changes");
+    await suggestion("Change Pell: Home to Tall Forge");
+    await approveDelete();
+    await waitFor(() =>
+      expect(screen.queryByRole("form", { name: "Villagers record" })).toBeNull(),
+    );
   });
 });

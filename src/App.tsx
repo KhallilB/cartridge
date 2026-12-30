@@ -26,6 +26,7 @@ import { recordsRead } from "./emulator/controller/agentWork";
 import { rowStart } from "./hex/hexModel";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
 import { SelectedRecord } from "./inspector/SelectedRecord";
+import type { Changes } from "./inspector/movedRecords";
 import type { MadeSuggestion } from "./inspector/useSuggest";
 import { useUnsavedEdits } from "./inspector/useUnsavedEdits";
 import {
@@ -380,20 +381,16 @@ export function App({
   }, []);
 
   const [suggested, setSuggested] = useState<MadeSuggestion | null>(null);
+  /** Every one of them, as an older one can be approved after a newer one. */
+  const [changes, setChanges] = useState<Changes>(new Map());
   const onSuggested = useCallback(
     (made: MadeSuggestion) => {
       setSuggested(made);
+      setChanges((prev) => new Map([...prev, [made.proposal.id, made.change]]));
       void store.refresh();
     },
     [store],
   );
-  const isDeleted =
-    suggested?.deletes !== undefined &&
-    ready?.proposals.find(({ id }) => id === suggested.proposal.id)?.status === "committed";
-  // Only told once: its id can stand for another record afterwards.
-  useEffect(() => {
-    if (isDeleted) setSuggested(null);
-  }, [isDeleted]);
 
   const openEntity = useCallback(
     (selection: EntitySelection, onShow?: () => void) => {
@@ -638,7 +635,7 @@ export function App({
         adjustments={adjustments}
         onNotify={notify}
         onSuggested={onSuggested}
-        deleted={isDeleted ? suggested.deletes : null}
+        changes={changes}
         onGone={() => store.selectEntity(null)}
         agentFocus={state.agentFocus}
         followAgent={state.followAgent}

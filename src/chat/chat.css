@@ -107,6 +107,10 @@
   gap: var(--crt-space-1);
 }
 
+.crt-model-box > .kb-button {
+  align-self: flex-start;
+}
+
 .crt-chat-pane {
   container-type: size;
   display: flex;

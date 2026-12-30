@@ -14,8 +14,8 @@ use tokio::net::TcpListener;
 
 use crate::agent::cli::{CliKind, Effort};
 use crate::agent::config::{
-    AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, ModelListInput, ProviderKind,
-    SecretStore, AGENT_CONFIG_FILENAME,
+    AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, ProviderKind, SecretStore,
+    AGENT_CONFIG_FILENAME,
 };
 use crate::agent::config_tests::MemorySecretStore;
 use crate::agent::host::{AgentHost, AgentSendInput};
@@ -489,8 +489,9 @@ async fn the_model_list_uses_the_key_saved_for_that_address_only() {
         .expect("configure");
     let mut rx = events.subscribe();
     let ask = |base_url: &str| {
-        host.list_models(ModelListInput {
+        host.list_models(AgentConfigureInput {
             provider: ProviderKind::Anthropic,
+            model: String::new(),
             base_url: Some(base_url.into()),
             api_key: None,
         })

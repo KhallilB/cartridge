@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::config::{AgentConfig, AgentError, ProviderKind, SecretString};
 use crate::agent::guidance::GUIDANCE;
 use crate::agent::providers::{
-    http_client, list_models, list_models_within, stream_turn, test_connection, ChatMessage,
+    http_client, list_models, stream_turn, test_connection, ChatMessage, LIST_TIMEOUT,
 };
 use crate::runtime::registry::{CommandMeta, RiskLevel};
 
@@ -617,7 +617,7 @@ fn page_of(uri: axum::http::Uri, name: &str) -> String {
 async fn listed(provider: ProviderKind, base: &str, key: Option<&str>) -> Vec<(String, String)> {
     let client = http_client().expect("client");
     let key = key.map(SecretString::new);
-    let models = list_models(&client, &cfg(provider, base), key.as_ref())
+    let models = list_models(LIST_TIMEOUT, &client, &cfg(provider, base), key.as_ref())
         .await
         .expect("listed");
     models.into_iter().map(|m| (m.id, m.name)).collect()
@@ -760,7 +760,9 @@ async fn a_model_list_that_cannot_be_read_says_why_without_the_reply() {
         ("moved", "redirects"),
     ] {
         let cfg = cfg(ProviderKind::OpenAiCompatible, &format!("{base}/{at}"));
-        let err = list_models(&client, &cfg, Some(&key)).await.expect_err(at);
+        let err = list_models(LIST_TIMEOUT, &client, &cfg, Some(&key))
+            .await
+            .expect_err(at);
         assert_eq!(err.code(), "PROVIDER_ERROR", "{at}");
         assert!(err.to_string().contains(why), "{at}: {err}");
         assert!(!err.to_string().contains("made-up-key"), "{at}: {err}");
@@ -790,14 +792,14 @@ async fn a_model_list_stops_at_its_page_and_time_limits() {
     let client = http_client().expect("client");
     let endless = cfg(ProviderKind::Anthropic, &base);
     let key = SecretString::new("made-up-key");
-    let models = list_models(&client, &endless, Some(&key))
+    let models = list_models(LIST_TIMEOUT, &client, &endless, Some(&key))
         .await
         .expect("listed");
     assert_eq!((asked.load(Ordering::SeqCst), models.len()), (10, 10));
 
     let slow = cfg(ProviderKind::OpenAiCompatible, &format!("{base}/slow"));
     let limit = Duration::from_millis(50);
-    let err = list_models_within(limit, &client, &slow, None)
+    let err = list_models(limit, &client, &slow, None)
         .await
         .expect_err("slow");
     assert!(err.to_string().contains("too long"), "{err}");

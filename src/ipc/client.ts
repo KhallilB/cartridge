@@ -2,7 +2,6 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import {
   type AgentConfigureInput,
-  type AgentModelListInput,
   type AgentSendInput,
   type AgentStatus,
   type AgentTestResult,
@@ -65,8 +64,8 @@ export interface AgentAccess {
   testConnection(input: AgentConfigureInput): Promise<AgentTestResult>;
   /** Models served by Ollama or LM Studio on this computer. */
   findLocalModels(): Promise<readonly LocalModel[]>;
-  /** The provider's models that can chat. Saves nothing. */
-  listModels(input: AgentModelListInput): Promise<readonly CliModel[]>;
+  /** The provider's models that can chat, whatever `input.model` says. Saves nothing. */
+  listModels(input: AgentConfigureInput): Promise<readonly CliModel[]>;
   sendMessage(input: AgentSendInput): Promise<AgentTurnReply>;
   cancelTurn(): Promise<boolean>;
   /** Forgets this project's chat and stops its running turn. */

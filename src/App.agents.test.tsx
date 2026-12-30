@@ -388,7 +388,7 @@ describe("first use", () => {
     fireEvent.change(box(), { target: { value: "Who is the hardest enemy?" } });
     const dialog = within(await openSettings());
     fireEvent.click(dialog.getByRole("button", { name: /API key or a local model/ }));
-    const field = await dialog.findByRole("combobox", { name: "Model" });
+    const field = await dialog.findByRole("textbox", { name: "Model" });
     fireEvent.change(field, { target: { value: "made-up-local" } });
     fireEvent.click(dialog.getByRole("button", { name: "Connect" }));
     await settle();
@@ -787,7 +787,7 @@ describe("Agent settings", () => {
     await button("Change agent or model: Codex · made-up-model");
     const dialog = within(await openSettings());
     fireEvent.click(dialog.getByRole("button", { name: "Use an API key or a local model" }));
-    fireEvent.change(await dialog.findByRole("combobox", { name: "Model" }), {
+    fireEvent.change(await dialog.findByRole("textbox", { name: "Model" }), {
       target: { value: "made-up-local" },
     });
     fireEvent.click(dialog.getByRole("button", { name: "Connect" }));
@@ -809,7 +809,7 @@ describe("Agent settings", () => {
     await button("Change agent or model: made-up");
     const dialog = within(await openSettings());
     fireEvent.click(dialog.getByRole("button", { name: /API key or a local model/ }));
-    const field = await dialog.findByRole("combobox", { name: "Model" });
+    const field = await dialog.findByRole("textbox", { name: "Model" });
     fireEvent.change(field, { target: { value: "made-up-two" } });
     // Read out only if the words arrive in an <output> that was already there.
     const connect = dialog.getByRole("button", { name: "Connect" });
@@ -842,7 +842,7 @@ describe("Agent settings", () => {
     await button("Change agent or model: made-up");
     const dialog = within(await openSettings());
     fireEvent.click(dialog.getByRole("button", { name: /API key or a local model/ }));
-    const field = await dialog.findByRole("combobox", { name: "Model" });
+    const field = await dialog.findByRole("textbox", { name: "Model" });
     const connect = dialog.getByRole("button", { name: "Connect" });
     fireEvent.click(connect);
     await waitFor(() => expect(agent.configure).toHaveBeenCalledTimes(1));
@@ -859,7 +859,7 @@ describe("Agent settings", () => {
     await button("Change agent or model: Codex · made-up-model");
     const dialog = within(await openSettings());
     fireEvent.click(dialog.getByRole("button", { name: "Use an API key or a local model" }));
-    fireEvent.change(await dialog.findByRole("combobox", { name: "Model" }), {
+    fireEvent.change(await dialog.findByRole("textbox", { name: "Model" }), {
       target: { value: "made-up-local" },
     });
     fireEvent.click(dialog.getByRole("button", { name: "Connect" }));

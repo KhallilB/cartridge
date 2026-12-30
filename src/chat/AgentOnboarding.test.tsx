@@ -360,10 +360,20 @@ const named = (id: string, name = id) => ({
   defaultEffort: null,
 });
 
-const modelBox = () => screen.getByRole("combobox", { name: "Model" }) as HTMLInputElement;
+const modelBox = () => screen.getByRole("textbox", { name: "Model" }) as HTMLInputElement;
 const typeKey = (value: string) =>
   fireEvent.change(screen.getByLabelText("API key"), { target: { value } });
-const rows = () => screen.queryAllByRole("option").map((row) => row.textContent);
+const listed = () => screen.findByRole("combobox", { name: "Listed models" });
+const noList = () => expect(screen.queryByRole("combobox", { name: "Listed models" })).toBeNull();
+/** Opens the list and gives its rows. */
+const openList = async () => {
+  fireEvent.click(await listed());
+  return screen.findAllByRole("option");
+};
+const pick = (option: HTMLElement) => {
+  fireEvent.pointerDown(option, { pointerType: "mouse" });
+  fireEvent.click(option, { detail: 1 });
+};
 
 describe("AgentOnboarding model list", () => {
   it("reads the list when the model box is entered, not on each key, and picks from it", async () => {
@@ -378,18 +388,20 @@ describe("AgentOnboarding model list", () => {
     expect(listModels).not.toHaveBeenCalled();
 
     fireEvent.focus(modelBox());
-    await screen.findByRole("option", { name: /Made Up One/ });
+    await listed();
     fireEvent.blur(modelBox());
     fireEvent.focus(modelBox());
     expect(listModels.mock.calls).toEqual([
-      [{ provider: "anthropic", base_url: null, api_key: "made-up-key" }],
+      [{ provider: "anthropic", model: "", base_url: null, api_key: "made-up-key" }],
     ]);
 
-    fireEvent.click(screen.getByRole("option", { name: /Made Up One/ }));
-    expect(modelBox().value).toBe("made-up-one");
-    expect(screen.getByRole("option", { name: /Made Up One/ }).getAttribute("aria-selected")).toBe(
-      "true",
-    );
+    const options = await openList();
+    expect(options.map((row) => row.textContent)).toEqual([
+      "Made Up One (made-up-one)",
+      "made-up-two",
+    ]);
+    pick(options[0] as HTMLElement);
+    await waitFor(() => expect(modelBox().value).toBe("made-up-one"));
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     await waitFor(() =>
       expect(agent.configure).toHaveBeenCalledWith(
@@ -398,32 +410,22 @@ describe("AgentOnboarding model list", () => {
     );
   });
 
-  it("still takes a typed name, and works by keyboard without sending the form", async () => {
-    const agent = makeAgent({
-      listModels: vi.fn(async () => [named("made-up-one"), named("made-up-two")]),
-    });
+  it("still takes a typed name, also one the list doesn't have", async () => {
+    const agent = makeAgent({ listModels: vi.fn(async () => [named("made-up-one")]) });
     render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} />);
     typeKey("made-up-key");
     fireEvent.change(modelBox(), { target: { value: "made-up-gone" } });
     fireEvent.focus(modelBox());
-    // A saved name the provider doesn't list hides nothing.
-    await waitFor(() => expect(rows()).toEqual(["made-up-one", "made-up-two"]));
+    expect((await listed()).textContent).toContain("Pick a model");
 
-    fireEvent.change(modelBox(), { target: { value: "TWO" } });
-    expect(rows()).toEqual(["made-up-two"]);
     fireEvent.change(modelBox(), { target: { value: "my-own-model" } });
-    expect(rows()).toEqual([]);
-
-    fireEvent.change(modelBox(), { target: { value: "made" } });
-    fireEvent.keyDown(modelBox(), { key: "ArrowUp" });
-    const active = modelBox().getAttribute("aria-activedescendant") ?? "";
-    expect(document.getElementById(active)?.textContent).toBe("made-up-two");
-    fireEvent.keyDown(modelBox(), { key: "ArrowDown" });
-    // Not prevented means the browser would send the form.
-    expect(fireEvent.keyDown(modelBox(), { key: "Enter" })).toBe(false);
-    expect(modelBox().value).toBe("made-up-one");
-    expect(fireEvent.keyDown(modelBox(), { key: "Enter" })).toBe(true);
-    expect(agent.configure).not.toHaveBeenCalled();
+    expect(modelBox().value).toBe("my-own-model");
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() =>
+      expect(agent.configure).toHaveBeenCalledWith(
+        expect.objectContaining({ model: "my-own-model" }),
+      ),
+    );
   });
 
   const local = {
@@ -469,11 +471,11 @@ describe("AgentOnboarding model list", () => {
 
     listModels.mockResolvedValue([named("made-up-one")]);
     fireEvent.focus(modelBox());
-    await screen.findByRole("option", { name: "made-up-one" });
+    await listed();
     expect(screen.queryByText(/couldn't list/i)).toBeNull();
   });
 
-  it("takes typing while the list loads, and says when it is empty or has no match", async () => {
+  it("takes typing while the list loads, and says when the list is empty", async () => {
     const slow = later();
     const listModels = vi.fn(() => slow.reply);
     const { unmount } = render(
@@ -490,7 +492,7 @@ describe("AgentOnboarding model list", () => {
     await slow.answer([named("made-up-one")]);
     expect(listModels).toHaveBeenCalledTimes(1);
     expect(modelBox().value).toBe("typed-meanwhile");
-    await said(/no listed model matches/i);
+    await listed();
     unmount();
 
     render(<AgentOnboarding agent={makeAgent()} initialStatus={local} onConfigured={vi.fn()} />);
@@ -529,12 +531,12 @@ describe("AgentOnboarding model list", () => {
     fireEvent.focus(modelBox());
     await change();
     await before.answer([named("made-up-stale")]);
-    expect(screen.queryByRole("option", { name: "made-up-stale" })).toBeNull();
+    noList();
 
     typeKey("made-up-key");
     fireEvent.focus(modelBox());
     await after.answer([named("made-up-fresh")]);
-    expect(rows()).toEqual(["made-up-fresh"]);
+    expect((await openList()).map((row) => row.textContent)).toEqual(["made-up-fresh"]);
   });
 
   it("says what it still needs, without asking a provider for a bad address", async () => {

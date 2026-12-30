@@ -68,7 +68,7 @@ const COUNT_TOKENS: &str = "stream_options";
 /// Thinking counts toward this, so a low limit can end a turn before any answer.
 const MAX_OUTPUT_TOKENS: u32 = 16_000;
 
-const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LIST_PAGES: usize = 10;
 /// For each page.
 const MAX_LIST_BYTES: usize = 1024 * 1024;
@@ -117,17 +117,8 @@ fn models_request(
     Ok(auth(client.get(url), cfg.provider, secret).timeout(LIST_TIMEOUT))
 }
 
-/// The provider's models that can chat. `cfg.model` is not used.
+/// The provider's models that can chat; `cfg.model` is not used. `limit` covers all the pages.
 pub async fn list_models(
-    client: &Client,
-    cfg: &AgentConfig,
-    secret: Option<&SecretString>,
-) -> Result<Vec<AgentModel>, AgentError> {
-    list_models_within(LIST_TIMEOUT, client, cfg, secret).await
-}
-
-/// `limit` covers all the pages together.
-pub async fn list_models_within(
     limit: Duration,
     client: &Client,
     cfg: &AgentConfig,

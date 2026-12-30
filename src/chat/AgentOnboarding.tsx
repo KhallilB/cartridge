@@ -98,7 +98,8 @@ export function AgentOnboarding({
     if (urlError) throw urlError;
     const key = apiKeyRef.current?.value.trim() || null;
     try {
-      return await agent.listModels({ provider, base_url: baseUrl.trim() || null, api_key: key });
+      const base_url = baseUrl.trim() || null;
+      return await agent.listModels({ provider, model, base_url, api_key: key });
     } catch (err) {
       const { code, message } = parseErrorPayload(err);
       // Refused before anything was sent: there is no typed key, and none saved for this address.

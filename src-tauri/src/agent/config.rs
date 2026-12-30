@@ -246,17 +246,6 @@ impl fmt::Debug for AgentConfigureInput {
     }
 }
 
-/// What it takes to list models. No `Debug`, so the key can't be logged.
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelListInput {
-    pub provider: ProviderKind,
-    #[serde(default)]
-    pub base_url: Option<String>,
-    #[serde(default)]
-    pub api_key: Option<String>,
-}
-
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentStatus {
     pub configured: bool,
@@ -358,31 +347,21 @@ impl AgentConfigStore {
         &self,
         input: &AgentConfigureInput,
     ) -> Result<(AgentConfig, Option<SecretString>), AgentError> {
-        let cfg = parse_config(input)?;
-        let key = self.draft_key(&cfg, input.api_key.as_deref())?;
-        Ok((cfg, key))
+        parse_config(input)?;
+        self.load_endpoint(input)
     }
 
-    /// `load_draft` for before a model is chosen: the config's model is empty.
+    /// `load_draft` that lets the model be empty, for listing models.
     pub fn load_endpoint(
         &self,
-        input: &ModelListInput,
+        input: &AgentConfigureInput,
     ) -> Result<(AgentConfig, Option<SecretString>), AgentError> {
         let cfg = AgentConfig {
             provider: input.provider,
-            model: String::new(),
+            model: input.model.trim().into(),
             base_url: validate_base_url(input.provider, input.base_url.as_deref())?,
         };
-        let key = self.draft_key(&cfg, input.api_key.as_deref())?;
-        Ok((cfg, key))
-    }
-
-    fn draft_key(
-        &self,
-        cfg: &AgentConfig,
-        typed: Option<&str>,
-    ) -> Result<Option<SecretString>, AgentError> {
-        let key = match typed.map(str::trim) {
+        let key = match input.api_key.as_deref().map(str::trim) {
             Some(key) => Some(key.to_owned()).filter(|k| !k.is_empty()),
             None => self
                 .secrets
@@ -391,7 +370,7 @@ impl AgentConfigStore {
         if cfg.provider.requires_api_key() && key.is_none() {
             return Err(AgentError::InvalidParams("api_key is required".into()));
         }
-        Ok(key.map(SecretString::new))
+        Ok((cfg, key.map(SecretString::new)))
     }
 
     pub fn status(&self) -> Result<AgentStatus, AgentError> {

@@ -1203,6 +1203,20 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn assert_process_exited(pid: libc::pid_t, context: &str) {
+        assert!(pid > 0, "expected positive child pid for {context}");
+        // SAFETY: `libc::kill` with signal 0 takes no pointers and only checks whether `pid` exists.
+        let alive = unsafe { libc::kill(pid, 0) == 0 };
+        if alive {
+            // SAFETY: `pid` is a positive child PID spawned by this test; clean up before failing.
+            unsafe {
+                let _ = libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        assert!(!alive, "{context}: process {pid} survived cleanup");
+    }
+
     fn make_variant_homebrew_rom(title_12: &[u8; 12]) -> Vec<u8> {
         let mut rom = build_homebrew_rom();
         rom[0xA0..0xAC].copy_from_slice(title_12);
@@ -1424,11 +1438,7 @@ src/legacy.c:77: error: undeclared identifier 'foo'
         if let Ok(pid_text) = fs::read_to_string(&marker_pid_file) {
             if let Ok(pid) = pid_text.trim().parse::<libc::pid_t>() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                let alive = unsafe { libc::kill(pid, 0) == 0 };
-                assert!(
-                    !alive,
-                    "grandchild process {pid} survived process-group kill"
-                );
+                assert_process_exited(pid, "build timeout process-group kill");
             }
         }
     }
@@ -1736,16 +1746,7 @@ src/legacy.c:77: error: undeclared identifier 'foo'
         drop(fut);
 
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let alive = unsafe { libc::kill(pid, 0) == 0 };
-        if alive {
-            unsafe {
-                let _ = libc::kill(pid, libc::SIGKILL);
-            }
-        }
-        assert!(
-            !alive,
-            "grandchild process {pid} survived after build future was dropped"
-        );
+        assert_process_exited(pid, "dropped build future");
     }
 
     #[cfg(unix)]
@@ -1827,16 +1828,7 @@ src/legacy.c:77: error: undeclared identifier 'foo'
         if let Ok(pid_text) = fs::read_to_string(&marker_pid_file) {
             if let Ok(pid) = pid_text.trim().parse::<libc::pid_t>() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                let alive = unsafe { libc::kill(pid, 0) == 0 };
-                if alive {
-                    unsafe {
-                        let _ = libc::kill(pid, libc::SIGKILL);
-                    }
-                }
-                assert!(
-                    !alive,
-                    "background pipe-holding descendant {pid} survived timeout"
-                );
+                assert_process_exited(pid, "pipe-drain timeout");
             }
         }
     }

@@ -7,14 +7,18 @@ use crate::adapters::gba_platform::{decode_gba_rom_ptr, FreeSpaceRange};
 use crate::adapters::gen3_script::{
     lookup_opcode_spec, read_instruction, read_u32_le, GEN3_MOVEMENT_TERMINATOR,
     GEN3_TEXT_TERMINATOR, MAX_GEN3_TEXT_BYTES, MAX_MOVEMENT_BYTES, OP_APPLYMOVEMENT, OP_CALL,
-    OP_GOTO, OP_GOTO_IF, OP_LOADPOINTER, OP_TRAINERBATTLE, TRAINER_BATTLE_NO_INTRO,
+    OP_CALL_IF, OP_GOTO, OP_GOTO_IF, OP_LOADPOINTER, OP_TRAINERBATTLE,
 };
 
+#[derive(Clone, Copy)]
 enum Target {
     Code,
     /// Bytes up to and including an end marker, and the most there can be.
     Data(u8, usize),
 }
+
+const TEXT: Target = Target::Data(GEN3_TEXT_TERMINATOR, MAX_GEN3_TEXT_BYTES);
+const MOVES: Target = Target::Data(GEN3_MOVEMENT_TERMINATOR, MAX_MOVEMENT_BYTES);
 
 /// Every span the script at `start` keeps in free space. What it uses elsewhere is left out.
 /// `None` when any part can't be followed, as its real size is then unknown.
@@ -35,7 +39,8 @@ pub(crate) fn script_spans(
             if next > home.end {
                 return None;
             }
-            if let Some((target, pointer)) = pointer_in(opcode, &args)? {
+            for &(target, nth) in pointers_in(opcode, &args) {
+                let pointer = read_u32_le(&args, nth)?;
                 let to = decode_gba_rom_ptr(pointer).filter(|&to| to < rom.len())?;
                 match (holding(to), target) {
                     (None, _) => {}
@@ -59,21 +64,19 @@ pub(crate) fn script_spans(
     Some(spans)
 }
 
-/// The one pointer a command holds, if any. `None` for a battle whose pointers aren't known.
-fn pointer_in(opcode: u8, args: &[u8]) -> Option<Option<(Target, u32)>> {
-    let (target, at) = match opcode {
-        OP_CALL | OP_GOTO => (Target::Code, 0),
-        OP_GOTO_IF => (Target::Code, 1),
-        OP_LOADPOINTER => (Target::Data(GEN3_TEXT_TERMINATOR, MAX_GEN3_TEXT_BYTES), 1),
-        OP_APPLYMOVEMENT => (
-            Target::Data(GEN3_MOVEMENT_TERMINATOR, MAX_MOVEMENT_BYTES),
-            2,
-        ),
-        OP_TRAINERBATTLE if args.first() == Some(&TRAINER_BATTLE_NO_INTRO) => {
-            (Target::Data(GEN3_TEXT_TERMINATOR, MAX_GEN3_TEXT_BYTES), 5)
-        }
-        OP_TRAINERBATTLE => return None,
-        _ => return Some(None),
-    };
-    Some(Some((target, read_u32_le(args, at)?)))
+/// Each address a command holds, by where it is in the command's values.
+fn pointers_in(opcode: u8, args: &[u8]) -> &'static [(Target, usize)] {
+    use Target::Code;
+    match (opcode, args.first()) {
+        (OP_CALL | OP_GOTO, _) => &[(Code, 0)],
+        (OP_GOTO_IF | OP_CALL_IF, _) => &[(Code, 1)],
+        (OP_LOADPOINTER, _) => &[(TEXT, 1)],
+        (OP_APPLYMOVEMENT, _) => &[(MOVES, 2)],
+        (OP_TRAINERBATTLE, Some(0 | 5 | 9)) => &[(TEXT, 5), (TEXT, 9)],
+        (OP_TRAINERBATTLE, Some(1 | 2)) => &[(TEXT, 5), (TEXT, 9), (Code, 13)],
+        (OP_TRAINERBATTLE, Some(3)) => &[(TEXT, 5)],
+        (OP_TRAINERBATTLE, Some(4 | 7)) => &[(TEXT, 5), (TEXT, 9), (TEXT, 13)],
+        (OP_TRAINERBATTLE, Some(6 | 8)) => &[(TEXT, 5), (TEXT, 9), (TEXT, 13), (Code, 17)],
+        _ => &[],
+    }
 }

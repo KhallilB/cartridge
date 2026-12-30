@@ -346,3 +346,71 @@ fn a_script_needs_a_game_with_maps_and_free_space_and_real_places() {
     let away = codes(stage(&game, "map_scripts", None, &away));
     assert!(away.contains(&"INVALID_ENTITY_REF".to_owned()), "{away:?}");
 }
+
+/// The first map's person runs `script`, which is put in free space with a word it can say.
+fn person_runs(script: &[u8]) -> Game {
+    let mut game = Game::new();
+    game.rom[FREE + 0x40..FREE + 0x40 + script.len()].copy_from_slice(script);
+    game.rom[FREE + 0x140..FREE + 0x142].copy_from_slice(&[0xBB, 0xFF]);
+    game.point(0x1200 + 0x10, FREE + 0x40);
+    game
+}
+
+fn try_growing_a_party(game: &Game) -> Result<Vec<BytePatch>, AdapterError> {
+    let edit = StagedEdit {
+        schema_id: "trainers".into(),
+        id: "1".into(),
+        changes: BTreeMap::from([(
+            "party_order".into(),
+            FieldValue::List([0, 1, 255].map(FieldValue::U8).to_vec()),
+        )]),
+    };
+    game.adapter
+        .stage_edit_with_base(&game.rom, &edit, Some(game.original()))
+}
+
+#[test]
+fn ordinary_commands_are_measured_with_all_they_lead_to() {
+    const WORD: [u8; 4] = [0x40, 0x41, 0x00, 0x08];
+    const CODE: [u8; 4] = [0x60, 0x41, 0x00, 0x08];
+    let battle = |kind: u8, pointers: &[[u8; 4]]| {
+        let mut script = vec![0x5C, kind, 1, 0, 0, 0];
+        script.extend(pointers.concat());
+        script.push(0x02);
+        script
+    };
+    let call_if = [&[0x07, 1][..], &CODE, &[0x02]].concat();
+    for (what, script, leads_to_code) in [
+        ("call_if", call_if, true),
+        ("setorcopyvar", vec![0x1A, 0x00, 0x80, 1, 0, 0x02], false),
+        ("special", vec![0x25, 0, 0, 0x02], false),
+        ("battle 0", battle(0, &[WORD, WORD]), false),
+        ("battle 1", battle(1, &[WORD, WORD, CODE]), true),
+        ("battle 2", battle(2, &[WORD, WORD, CODE]), true),
+        ("battle 3", battle(3, &[WORD]), false),
+        ("battle 4", battle(4, &[WORD, WORD, WORD]), false),
+        ("battle 5", battle(5, &[WORD, WORD]), false),
+        ("battle 6", battle(6, &[WORD, WORD, WORD, CODE]), true),
+        ("battle 7", battle(7, &[WORD, WORD, WORD]), false),
+        ("battle 8", battle(8, &[WORD, WORD, WORD, CODE]), true),
+        ("battle 9", battle(9, &[WORD, WORD]), false),
+    ] {
+        let mut game = person_runs(&script);
+        game.rom[FREE + 0x160] = 0x03;
+        let spans = script_spans(&game.rom, FREE + 0x40, &game.adapter.profile().free_space);
+        let mut spans = spans.unwrap_or_else(|| panic!("{what} can't be read"));
+        spans.sort_by_key(|span| span.start);
+        spans.dedup();
+        let whole = FREE + 0x40..FREE + 0x40 + script.len();
+        let mut expected = vec![whole];
+        if what.starts_with("battle") {
+            expected.push(FREE + 0x140..FREE + 0x142);
+        }
+        if leads_to_code {
+            expected.push(FREE + 0x160..FREE + 0x161);
+        }
+        assert_eq!(spans, expected, "{what}");
+        assert!(game.is_known(), "{what}");
+        try_growing_a_party(&game).unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+}

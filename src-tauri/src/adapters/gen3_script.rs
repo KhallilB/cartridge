@@ -29,7 +29,7 @@ const OP_RETURN: u8 = 0x03;
 pub(crate) const OP_CALL: u8 = 0x04;
 pub(crate) const OP_GOTO: u8 = 0x05;
 pub(crate) const OP_GOTO_IF: u8 = 0x06;
-const OP_CALL_IF: u8 = 0x07;
+pub(crate) const OP_CALL_IF: u8 = 0x07;
 const OP_CALLSTD: u8 = 0x09;
 pub(crate) const OP_LOADPOINTER: u8 = 0x0F;
 const OP_COMPARE: u8 = 0x21;
@@ -58,7 +58,7 @@ const MOVE_WALK_UP: u8 = 0x09;
 const MOVE_WALK_LEFT: u8 = 0x0A;
 const MOVE_WALK_RIGHT: u8 = 0x0B;
 
-pub(crate) const TRAINER_BATTLE_NO_INTRO: u8 = 0x03;
+const TRAINER_BATTLE_NO_INTRO: u8 = 0x03;
 const WARP_ID_USE_COORDS: u8 = 0xFF;
 
 /// Operand layout kind in the declarative Gen 3 opcode table.
@@ -141,6 +141,12 @@ pub const GEN3_OPCODE_SPECS: &[OpcodeSpec] = &[
         terminates_block: false,
     },
     OpcodeSpec {
+        opcode: OP_CALL_IF,
+        mnemonic: "call_if",
+        args: &[A::U8, A::U32Ptr],
+        terminates_block: false,
+    },
+    OpcodeSpec {
         opcode: OP_CALLSTD,
         mnemonic: "callstd",
         args: &[A::U8],
@@ -177,9 +183,21 @@ pub const GEN3_OPCODE_SPECS: &[OpcodeSpec] = &[
         terminates_block: false,
     },
     OpcodeSpec {
+        opcode: 0x1A,
+        mnemonic: "setorcopyvar",
+        args: &[A::U16, A::U16],
+        terminates_block: false,
+    },
+    OpcodeSpec {
         opcode: OP_COMPARE,
         mnemonic: "compare",
         args: &[A::U16, A::U16],
+        terminates_block: false,
+    },
+    OpcodeSpec {
+        opcode: 0x25,
+        mnemonic: "special",
+        args: &[A::U16],
         terminates_block: false,
     },
     OpcodeSpec {
@@ -1388,7 +1406,6 @@ fn validate_raw_op_args(
     config: &Gen3ScriptConfig,
 ) -> Result<(), Box<AuthoringDiagnostic>> {
     let pointer_bearing = op_byte == OP_TRAINERBATTLE
-        || op_byte == OP_CALL_IF
         || lookup_opcode_spec(op_byte)
             .is_some_and(|spec| spec.args.contains(&OpcodeArgKind::U32Ptr));
     if pointer_bearing {

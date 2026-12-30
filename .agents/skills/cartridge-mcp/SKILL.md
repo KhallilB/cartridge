@@ -50,6 +50,7 @@ To add, move, change or remove people (`map_events`, also `map_npcs`), doors (`m
 
 - Someone new needs `map_id` (a link to a map, `{"kind":"entity_ref","value":"0:0"}`), `x` and `y`. Nothing can move to another map later. Give them a `sprite` and a `script`, either an id from `entity_search` or a `$ref` to one in the bundle.
 - A door also needs `dest_map` and `dest_warp`, the number of the door it arrives at, from 0. That door must be in the game already or added earlier in the same bundle. Two new doors that lead to each other take two suggestions.
+- Don't remove a door and send another door to the same map in one bundle. The numbers after the removed door shift, so `DOOR_NUMBER_UNCLEAR` or `DOOR_STILL_USED` refuses it. Suggest the removal first, and set `dest_warp` in a second suggestion once it is approved. Doors numbered before the removed one are fine.
 - A trigger also needs `var` and `script`.
 - An id is a place in the map's list. In a bundle it means the record as it was before the bundle. After a delete is saved, later ids on that map move down by one, so search again.
 - Leave `local_id` out for someone new, unless a script names it. It never changes afterwards.

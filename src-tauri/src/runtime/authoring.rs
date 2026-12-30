@@ -1570,6 +1570,16 @@ pub fn register_authoring_commands(
                                 ),
                             };
 
+                            let deleted = state.writes.deleted();
+                            if let Some(mut unclear) =
+                                adapter.check_after_deletes(&state.working_rom, deleted, &mutation)
+                            {
+                                unclear.resource_ref = Some(res_ref.clone());
+                                state.diagnostics.push(unclear);
+                                state.failed_refs.insert(res_ref);
+                                continue;
+                            }
+
                             match game.adapter.validate_mutation(
                                 &state.working_rom,
                                 &mutation,

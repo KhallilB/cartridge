@@ -14,7 +14,9 @@ use crate::adapters::gen3::derived::{
     declared_name_count, derive_bitset_divisions, validate_bitset_divisions, validate_derived,
     BitsetDivisionConfig, DerivedReader, LearnsetsReader, TableDerivedConfig,
 };
-use crate::adapters::gen3::event_edit::{split_lists, EventChange, EventEditor, SharedMaps};
+use crate::adapters::gen3::event_edit::{
+    shifted_door, split_lists, EventChange, EventEditor, SharedMaps,
+};
 use crate::adapters::gen3::event_lists::{
     live_event_space, problem, script_id, sharing_block, verify_event_lists, why_not_as_bytes,
     EventSpace, MAP_SCRIPTS,
@@ -1176,6 +1178,24 @@ impl GameAdapter for Gen3Adapter {
             }
             _ => Some(id.clone()),
         }
+    }
+
+    fn check_after_deletes(
+        &self,
+        rom: &[u8],
+        deleted: &[(String, EntityId)],
+        mutation: &AuthoringMutation,
+    ) -> Option<AuthoringDiagnostic> {
+        let maps = self.maps_cfg().ok()?;
+        let cfg = self.map_events_ctx().ok()?.1;
+        let ((bank, index), door) = shifted_door((rom, maps, cfg), deleted, mutation)?;
+        let map = self.map_names(rom, maps).map_name(bank, index);
+        Some(problem(
+            "DOOR_NUMBER_UNCLEAR",
+            "/fields/dest_warp",
+            format!("An earlier part of this bundle removes a door from {map}, so door {door} there could mean two different doors"),
+            "Suggest removing that door first. Once the person approves it, set where this one arrives in a second suggestion.",
+        ))
     }
 
     fn validate_mutation(

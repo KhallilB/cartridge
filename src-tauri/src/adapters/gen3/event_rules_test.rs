@@ -537,3 +537,90 @@ async fn time_a_full_bundle() {
         out.ok
     );
 }
+
+async fn four_doors(project: &mut Project) {
+    let door = |name, x| {
+        let ends = json!({"map_id": link("0:1"), "x": u16_(x), "y": u16_(0), "dest_map": link("0:0"), "dest_warp": u8_(0)});
+        create(name, "map_warps", ends)
+    };
+    project
+        .save(json!([door("a", 1), door("b", 2), door("c", 3)]))
+        .await;
+}
+
+#[tokio::test]
+async fn a_door_number_that_a_delete_could_shift_is_refused() {
+    let mut project = Project::new().await;
+    four_doors(&mut project).await;
+    let gone = |nth: u8| delete("gone", "map_warps", json!(format!("0:1:{nth}")));
+    let aim = |fields| update("aim", "map_warps", json!("0:0:0"), fields);
+    let at = |nth| json!({"dest_map": link("0:1"), "dest_warp": u8_(nth)});
+    let new = json!({"map_id": link("0:0"), "x": u16_(1), "y": u16_(1), "dest_map": link("0:1"), "dest_warp": u8_(2)});
+    for (what, bundle, code) in [
+        ("after", json!([gone(0), aim(at(2))]), "DOOR_NUMBER_UNCLEAR"),
+        (
+            "the one that is gone",
+            json!([gone(2), aim(at(2))]),
+            "DOOR_NUMBER_UNCLEAR",
+        ),
+        (
+            "a number it had",
+            json!([gone(0), aim(json!({"dest_map": link("0:1")}))]),
+            "DOOR_NUMBER_UNCLEAR",
+        ),
+        (
+            "a new door",
+            json!([gone(1), create("n", "map_warps", new)]),
+            "DOOR_NUMBER_UNCLEAR",
+        ),
+        ("before", json!([aim(at(2)), gone(0)]), "DOOR_STILL_USED"),
+    ] {
+        let out = project.dry_run(&bundle).await;
+        let errors: Vec<_> = out
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == DiagnosticSeverity::Error)
+            .collect();
+        let [error] = &errors[..] else {
+            panic!("{what}: {errors:?}");
+        };
+        assert_eq!(error.code, code, "{what}");
+        let fix = error.suggested_fix.as_deref().expect("a fix");
+        assert!(fix.contains("second suggestion"), "{what}: {fix}");
+    }
+
+    // Doors before the one that goes keep their numbers, and 127 is not a number of one.
+    let away = json!({"map_id": link("0:0"), "x": u16_(1), "y": u16_(1), "dest_map": link("0:1"), "dest_warp": u8_(127)});
+    let kept = json!([gone(2), aim(at(1)), create("n", "map_warps", away)]);
+    project.save(kept).await;
+    assert_eq!(
+        project.read("map_warps", "0:0:0").await["dest_warp"],
+        FieldValue::U8(1)
+    );
+    assert_eq!(
+        project.read("map_warps", "0:1:1").await["x"],
+        FieldValue::U16(1)
+    );
+}
+
+#[tokio::test]
+async fn a_map_that_shares_a_door_list_keeps_its_doors_when_another_loses_one() {
+    let mut project = Project::of(build_practice_game_for_authoring_with(|rom, _| {
+        // `1:0` lists the door of `0:1` too.
+        rom[0x2251] = 1;
+        rom.copy_within(0x2028..0x202C, 0x2258);
+    }))
+    .await;
+    let to_other = json!({"dest_map": link("1:0"), "dest_warp": u8_(0)});
+    project
+        .save(json!([
+            delete("gone", "map_warps", json!("0:1:0")),
+            update("aim", "map_warps", json!("0:0:0"), to_other),
+        ]))
+        .await;
+    assert_eq!(project.ids("map_warps", "0:1").await, Vec::<String>::new());
+    assert_eq!(
+        project.read("map_warps", "1:0:0").await["x"],
+        FieldValue::U16(5)
+    );
+}

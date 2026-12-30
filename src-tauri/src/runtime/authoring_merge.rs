@@ -85,6 +85,11 @@ impl Writes {
             })
     }
 
+    /// Each deleted record, by the id it had when it went.
+    pub(super) fn deleted(&self) -> &[(String, EntityId)] {
+        &self.deleted
+    }
+
     /// `after` is the game with this resource's `patches` in it.
     pub(super) fn check(
         &self,

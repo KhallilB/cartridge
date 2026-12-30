@@ -508,6 +508,18 @@ pub trait GameAdapter: Send + Sync {
         (deleted != record).then(|| record.1.clone())
     }
 
+    /// Why `mutation` can't follow these deletes in one bundle. `rom` is the game after them, and
+    /// each is a (schema id, record id) as it was when its record went.
+    fn check_after_deletes(
+        &self,
+        rom: &[u8],
+        deleted: &[(String, EntityId)],
+        mutation: &AuthoringMutation,
+    ) -> Option<AuthoringDiagnostic> {
+        let _ = (rom, deleted, mutation);
+        None
+    }
+
     /// Validate a typed authoring mutation; fails closed unless overridden.
     fn validate_mutation(
         &self,

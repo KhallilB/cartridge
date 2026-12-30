@@ -365,7 +365,7 @@ impl EventEditor<'_> {
                 "DOOR_STILL_USED",
                 "/id",
                 format!("Doors on these maps arrive at this door or a later one, so removing it would send them to the wrong place: {}", doors.join(", ")),
-                "Point those doors somewhere else first. That can be in the same bundle, before this.",
+                "Point those doors somewhere else first. That can be in the same bundle, before this. To send a door to one that is left, remove this one first and do that in a second suggestion.",
             );
             diagnostic.constraints = BTreeMap::from([("used_by".into(), doors.join(", "))]);
             diagnostic
@@ -896,6 +896,46 @@ impl<'a> SharedMaps<'a> {
         others.retain(|other| *other != place);
         shared_words(&self.names, place, &others)
     }
+}
+
+/// The map and number a door is sent to when `deleted` may have shifted that number. The doors before
+/// every deleted one never move.
+pub(crate) fn shifted_door(
+    (rom, maps, cfg): (&[u8], &MapTableConfig, &MapEventsConfig),
+    deleted: &[(String, EntityId)],
+    mutation: &AuthoringMutation,
+) -> Option<(Place, u8)> {
+    let kind = EventKind::Door;
+    let (fields, held) = match mutation {
+        AuthoringMutation::Create { fields, .. } => (fields, None),
+        AuthoringMutation::Update { id, changes, .. } => {
+            (changes, read_event(rom, maps, kind, id).ok())
+        }
+        _ => return None,
+    };
+    let is_door = EventKind::of(mutation.schema_id()) == Some(kind);
+    if !is_door
+        || !["dest_map", "dest_warp"]
+            .iter()
+            .any(|end| fields.contains_key(*end))
+    {
+        return None;
+    }
+    let held = held.map(|door| door.fields).unwrap_or_default();
+    let end = |name| fields.get(name).or_else(|| held.get(name));
+    let (Some(FieldValue::EntityRef(map)), Some(&FieldValue::U8(door))) =
+        (end("dest_map"), end("dest_warp"))
+    else {
+        return None;
+    };
+    let to = parse_map_id(&map.as_str().into(), maps).ok()?;
+    let gone = deleted.iter().filter_map(|(schema_id, id)| {
+        let (bank, index, nth) = parse_map_event_id(id, maps).ok()?;
+        (EventKind::of(schema_id) == Some(kind) && (bank, index) == to).then_some(nth)
+    });
+    let first = gone.min()?;
+    let is_number = !cfg.special_warp_ids.contains(&door);
+    (is_number && usize::from(door) >= first).then_some((to, door))
 }
 
 /// Which of these edits can't be made together, by their place in `edits`: one gives a map its own

@@ -630,6 +630,42 @@ describe("AgentOnboarding model list", () => {
   });
 
   it.each([
+    ["a typed address", local, "https://typed.example/v1"],
+    ["the saved address with a new key", proxy, ""],
+  ])("reads once Enter has saved %s, with the box still focused", async (_, status, address) => {
+    let finish = () => {};
+    const listModels = vi.fn(async () => found(named("made-up-one")));
+    const agent = makeAgent({
+      listModels,
+      configure: vi.fn(
+        (input) =>
+          new Promise<AgentStatus>((done) => {
+            const { base_url = null, ...chosen } = input;
+            finish = () => done({ ...proxy, ...chosen, base_url, has_key: true });
+          }),
+      ),
+    });
+    const form = (saved: AgentStatus) => (
+      <AgentOnboarding
+        agent={agent}
+        initialStatus={saved}
+        onConfigured={(next) => view.rerender(form(next))}
+      />
+    );
+    const view = render(form(status));
+    if (address) typeAddress(address);
+    typeKey("made-up-key");
+    act(() => modelBox().focus());
+    // Enter in the box sends the form.
+    fireEvent.submit(modelBox().closest("form") as HTMLFormElement);
+    expect(listModels).not.toHaveBeenCalled();
+
+    await act(async () => finish());
+    await listed();
+    expect(listModels.mock.calls).toEqual([[expect.objectContaining({ api_key: null })]]);
+  });
+
+  it.each([
     [1, "1 model listed."],
     [12, "12 models listed."],
   ])("announces that %i arrived", async (count, words) => {

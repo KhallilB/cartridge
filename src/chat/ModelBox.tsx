@@ -1,5 +1,5 @@
 import { Button, Input, Select } from "@kb.ui/react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CliModel, ModelList } from "../ipc/types";
 
 type List =
@@ -49,6 +49,12 @@ export function ModelBox(props: ModelBoxProps) {
       (why) => settle({ status: "failed", why: String(why) }),
     );
   };
+
+  // A save can allow reading on entry while the box already has the focus.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only that change counts.
+  useEffect(() => {
+    if (readsOnEntry && list.status === "idle" && document.activeElement === input.current) read();
+  }, [readsOnEntry]);
 
   return (
     <div className="crt-model-box">

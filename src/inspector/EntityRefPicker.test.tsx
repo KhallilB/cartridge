@@ -146,6 +146,24 @@ describe("EntityRefPicker", () => {
     expect(screen.queryByRole("option", { name: /Old attic/ })).toBeNull();
   });
 
+  it.each([
+    ["the version", { rev: 4 }],
+    ["the project", { projectId: "p2" }],
+    ["the kind of record", { target: "yards" }],
+  ])("takes its list away at once when %s changes", async (_, over) => {
+    let isAnswering = true;
+    const { box, type, ui, rerender } = setup((params) =>
+      isAnswering ? matching(params) : new Promise(() => {}),
+    );
+    act(() => box.focus());
+    type("att");
+    await settle();
+    expect(await screen.findByRole("option", { name: /Attic/ })).toBeTruthy();
+    isAnswering = false;
+    rerender(ui(over));
+    expect(screen.queryByRole("option", { name: /Attic/ })).toBeNull();
+  });
+
   it("refuses an answer about another version, and asks nothing once it is gone", async () => {
     const { box, type, unmount, searches } = setup((params) => ({ ...answerTo(params), rev: 99 }));
     act(() => box.focus());
@@ -193,6 +211,33 @@ describe("EntityRefPicker", () => {
 });
 
 describe("RefSource", () => {
+  it.each([
+    ["version", { rev: 4, projectId: "p1" }],
+    ["project", { rev: 3, projectId: "p2" }],
+  ])("forgets the names once the %s changes, as an id can mean another", async (_, over) => {
+    let isAnswering = true;
+    const invokeCommand = vi.fn(async (_: string, params: Params) =>
+      isAnswering ? matching(params) : new Promise(() => {}),
+    );
+    const client = { mode: "tauri", invokeCommand } as unknown as StudioClient;
+    const at = (p: { rev: number; projectId: string }) => (
+      <RefSource {...p} client={client} refs={[{ schema_id: "rooms", id: "r-1" }]}>
+        <EntityRefPicker
+          field={ROOM}
+          value={{ kind: "entity_ref", value: "r-1" }}
+          readOnly={false}
+          onChange={() => {}}
+        />
+      </RefSource>
+    );
+    const { rerender } = render(at({ rev: 3, projectId: "p1" }));
+    const box = screen.getByRole("combobox") as HTMLInputElement;
+    await waitFor(() => expect(box.value).toBe("Cellar"));
+    isAnswering = false;
+    rerender(at(over));
+    expect(box.value).toBe("r-1");
+  });
+
   it("names a linked record from the list of its kind", async () => {
     const invokeCommand = vi.fn(async (_: string, params: Params) => matching(params));
     const client = { mode: "tauri", invokeCommand } as unknown as StudioClient;

@@ -93,20 +93,25 @@ pub fn run() {
             let saves = persistence::battery_saves::BatterySaveStore::open(&data_dir)?;
             let emulator_service =
                 Arc::new(emulator::service::EmulatorService::spawn(Arc::new(saves))?);
-            runtime::register_all_commands(
+            let source_workspaces =
+                Arc::new(runtime::source_workspace::SourceWorkspaceRegistry::new());
+            runtime::register_all_commands_with_workspaces(
                 &mut registry,
                 platform,
                 catalog,
                 data_dir.join("patches"),
                 Arc::clone(&emulator_service),
+                Arc::clone(&source_workspaces),
             )?;
             app.manage(emulator_service);
+            app.manage(Arc::clone(&source_workspaces));
             runtime::bridge::attach_event_bridge(app.handle().clone(), &events);
             let runtime_state = runtime::bridge::RuntimeState::new(
                 Arc::new(registry),
                 writer.clone(),
                 events.clone(),
-            );
+            )
+            .with_source_workspaces(source_workspaces);
             let handle = app.handle().clone();
             let agent_host = agent::host::AgentHost::new(
                 agent::config::AgentConfigStore::new(

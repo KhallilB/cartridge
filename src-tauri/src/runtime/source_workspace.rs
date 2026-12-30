@@ -110,6 +110,7 @@ struct RegisteredWorkspace {
 #[derive(Clone, Default)]
 pub struct SourceWorkspaceRegistry {
     inner: Arc<RwLock<BTreeMap<String, RegisteredWorkspace>>>,
+    build_locks: Arc<RwLock<BTreeMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl SourceWorkspaceRegistry {
@@ -177,6 +178,21 @@ impl SourceWorkspaceRegistry {
         let ws = guard.get(project_id)?;
         let profile = ws.approved_profiles.get(profile_id)?.clone();
         Some((ws.root.clone(), profile))
+    }
+
+    /// Returns the per-canonical-workspace build lock so overlapping builds serialize cleanly.
+    pub fn build_lock_for(&self, canonical_root: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        if let Ok(guard) = self.build_locks.read() {
+            if let Some(lock) = guard.get(canonical_root) {
+                return Arc::clone(lock);
+            }
+        }
+        let mut guard = self.build_locks.write().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            guard
+                .entry(canonical_root.to_path_buf())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 }
 
@@ -558,15 +574,7 @@ pub async fn run_sandboxed_build(
     let started = Instant::now();
     let deadline = tokio::time::Instant::now() + limit;
 
-    let mut cmd = Command::new(&profile.command);
-    cmd.args(&profile.args)
-        .current_dir(&canonical_root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut proc = match BuildProcess::spawn(cmd) {
+    let mut proc = match BuildProcess::spawn(&profile.command, &profile.args, &canonical_root) {
         Ok(proc) => proc,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(WorkspaceBuildResult {
@@ -588,15 +596,13 @@ pub async fn run_sandboxed_build(
     };
 
     let mut stdout_slot = OutputSlot::new(
-        proc.child
-            .stdout
-            .take()
+        proc.take_stdout()
+            .map_err(|e| SourceWorkspaceError::Io(e.to_string()))?
             .map(|pipe| tokio::spawn(read_bounded(pipe, MAX_OUTPUT_BYTES))),
     );
     let mut stderr_slot = OutputSlot::new(
-        proc.child
-            .stderr
-            .take()
+        proc.take_stderr()
+            .map_err(|e| SourceWorkspaceError::Io(e.to_string()))?
             .map(|pipe| tokio::spawn(read_bounded(pipe, MAX_OUTPUT_BYTES))),
     );
 
@@ -605,7 +611,7 @@ pub async fn run_sandboxed_build(
     let mut exit_code = None;
 
     tokio::select! {
-        status = proc.child.wait() => {
+        status = proc.wait() => {
             match status {
                 Ok(s) => exit_code = s.code(),
                 Err(e) => return Err(SourceWorkspaceError::Io(e.to_string())),
@@ -691,44 +697,128 @@ pub async fn run_sandboxed_build(
 
 /// Drop-safe process-group guard; kills the child and all descendants if the build future is dropped.
 struct BuildProcess {
+    #[cfg(not(windows))]
     child: Child,
     #[cfg(unix)]
     pgid: Option<libc::pid_t>,
     #[cfg(windows)]
-    job: Option<std::os::windows::io::OwnedHandle>,
+    child: std::process::Child,
+    #[cfg(windows)]
+    job: std::os::windows::io::OwnedHandle,
     armed: bool,
 }
 
 impl BuildProcess {
-    fn spawn(mut cmd: Command) -> io::Result<Self> {
+    #[cfg(not(windows))]
+    fn spawn(command: &str, args: &[String], current_dir: &Path) -> io::Result<Self> {
+        let mut cmd = Command::new(command);
+        cmd.args(args)
+            .current_dir(current_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         #[cfg(unix)]
-        {
-            cmd.process_group(0);
-            let child = cmd.spawn()?;
-            let pgid = child.id().map(u32::cast_signed);
-            Ok(Self {
-                child,
-                pgid,
-                armed: true,
-            })
+        cmd.process_group(0);
+        let child = cmd.spawn()?;
+        #[cfg(unix)]
+        let pgid = child.id().map(u32::cast_signed);
+        Ok(Self {
+            child,
+            #[cfg(unix)]
+            pgid,
+            armed: true,
+        })
+    }
+
+    /// Starts suspended so the process joins the kill-on-close job before spawning any descendants.
+    #[cfg(windows)]
+    fn spawn(command: &str, args: &[String], current_dir: &Path) -> io::Result<Self> {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+
+        let job = create_kill_on_close_job()?;
+        let mut cmd = std::process::Command::new(command);
+        cmd.args(args)
+            .current_dir(current_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        let child = cmd.spawn()?;
+        let mut proc = Self {
+            child,
+            job,
+            armed: true,
+        };
+        if let Err(err) = proc.join_job_and_resume() {
+            proc.kill_group_sync();
+            let _ = proc.child.wait();
+            proc.armed = false;
+            return Err(err);
         }
-        #[cfg(windows)]
-        {
-            let job = create_kill_on_close_job().ok();
-            let child = cmd.spawn()?;
-            if let (Some(job_handle), Some(raw_child)) = (&job, child.raw_handle()) {
-                assign_to_job(job_handle, raw_child);
+        Ok(proc)
+    }
+
+    #[cfg(windows)]
+    fn join_job_and_resume(&self) -> io::Result<()> {
+        use std::os::windows::{io::AsRawHandle, process::ChildExt};
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        use windows_sys::Win32::System::Threading::ResumeThread;
+
+        let (job, child) = (self.job.as_raw_handle(), self.child.as_raw_handle());
+        // SAFETY: `self` owns both handles for the duration of this call.
+        if unsafe { AssignProcessToJobObject(job, child) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let thread = self.child.main_thread_handle().as_raw_handle();
+        // SAFETY: `self.child` owns the primary thread handle while suspended.
+        if unsafe { ResumeThread(thread) } == u32::MAX {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn take_stdout(&mut self) -> io::Result<Option<tokio::process::ChildStdout>> {
+        Ok(self.child.stdout.take())
+    }
+
+    #[cfg(windows)]
+    fn take_stdout(&mut self) -> io::Result<Option<tokio::process::ChildStdout>> {
+        self.child
+            .stdout
+            .take()
+            .map(tokio::process::ChildStdout::from_std)
+            .transpose()
+    }
+
+    #[cfg(not(windows))]
+    fn take_stderr(&mut self) -> io::Result<Option<tokio::process::ChildStderr>> {
+        Ok(self.child.stderr.take())
+    }
+
+    #[cfg(windows)]
+    fn take_stderr(&mut self) -> io::Result<Option<tokio::process::ChildStderr>> {
+        self.child
+            .stderr
+            .take()
+            .map(tokio::process::ChildStderr::from_std)
+            .transpose()
+    }
+
+    #[cfg(not(windows))]
+    async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        self.child.wait().await
+    }
+
+    #[cfg(windows)]
+    async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                return Ok(status);
             }
-            Ok(Self {
-                child,
-                job,
-                armed: true,
-            })
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let child = cmd.spawn()?;
-            Ok(Self { child, armed: true })
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -741,20 +831,31 @@ impl BuildProcess {
             }
         }
         #[cfg(windows)]
-        if let Some(job) = &self.job {
+        {
             use std::os::windows::io::AsRawHandle;
             use windows_sys::Win32::System::JobObjects::TerminateJobObject;
             // SAFETY: `self` owns the job handle.
             unsafe {
-                let _ = TerminateJobObject(job.as_raw_handle(), 1);
+                let _ = TerminateJobObject(self.job.as_raw_handle(), 1);
             }
+            let _ = self.child.kill();
         }
-        let _ = self.child.start_kill();
+        #[cfg(not(windows))]
+        {
+            let _ = self.child.start_kill();
+        }
     }
 
     async fn kill_and_reap(&mut self) {
         self.kill_group_sync();
-        let _ = self.child.wait().await;
+        #[cfg(not(windows))]
+        {
+            let _ = self.child.wait().await;
+        }
+        #[cfg(windows)]
+        {
+            let _ = self.child.wait();
+        }
         self.armed = false;
     }
 
@@ -801,16 +902,6 @@ fn create_kill_on_close_job() -> io::Result<std::os::windows::io::OwnedHandle> {
         return Err(io::Error::last_os_error());
     }
     Ok(job)
-}
-
-#[cfg(windows)]
-fn assign_to_job(job: &std::os::windows::io::OwnedHandle, child: std::os::windows::io::RawHandle) {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-    // SAFETY: both handles are valid for the duration of this call.
-    unsafe {
-        let _ = AssignProcessToJobObject(job.as_raw_handle(), child);
-    }
 }
 
 /// Retains at most `limit` bytes while continuing to drain until EOF so verbose builds never SIGPIPE.
@@ -893,7 +984,7 @@ pub fn register_source_workspace_commands(
     reg: &mut CommandRegistry,
     platform: Arc<dyn PlatformAdapter>,
     emulator: Arc<EmulatorService>,
-    workspaces: SourceWorkspaceRegistry,
+    workspaces: Arc<SourceWorkspaceRegistry>,
 ) -> Result<(), RuntimeError> {
     let meta = CommandMeta {
         name: "workspace_build".into(),
@@ -917,7 +1008,7 @@ pub fn register_source_workspace_commands(
         Arc::new(move |params, ctx| {
             let platform = Arc::clone(&platform);
             let emulator = Arc::clone(&emulator);
-            let workspaces = workspaces.clone();
+            let workspaces = Arc::clone(&workspaces);
             Box::pin(async move {
                 let r: WorkspaceBuildParams = parse(params)?;
                 require_non_empty(&r.project_id, "project_id")?;
@@ -938,6 +1029,10 @@ pub fn register_source_workspace_commands(
                         ))),
                     };
                 };
+
+                // Serialize concurrent builds sharing the same canonical workspace directory.
+                let build_lock = workspaces.build_lock_for(&workspace_root);
+                let _build_permit = build_lock.lock().await;
 
                 let mut result =
                     run_sandboxed_build(&workspace_root, &profile, None, CancellationToken::new())
@@ -963,6 +1058,7 @@ pub fn register_source_workspace_commands(
                     .writer
                     .commit_built_artifact(&r.project_id, artifact_bytes.clone(), summary)
                     .await?;
+                drop(_build_permit);
                 result.artifact_sha256 = Some(rev.blob_sha256.clone());
                 result.committed_rev = Some(rev.rev);
 
@@ -1344,7 +1440,7 @@ src/legacy.c:77: error: undeclared identifier 'foo'
         Arc<CommandRegistry>,
         CommandContext,
         Arc<EmulatorService>,
-        SourceWorkspaceRegistry,
+        Arc<SourceWorkspaceRegistry>,
     ) {
         let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
         let store =
@@ -1357,13 +1453,13 @@ src/legacy.c:77: error: undeclared identifier 'foo'
             .expect("create project");
         let emulator =
             Arc::new(EmulatorService::spawn(Arc::new(MemorySaveStore)).expect("spawn emulator"));
-        let workspaces = SourceWorkspaceRegistry::new();
+        let workspaces = Arc::new(SourceWorkspaceRegistry::new());
         let mut reg = CommandRegistry::new();
         register_source_workspace_commands(
             &mut reg,
             platform,
             Arc::clone(&emulator),
-            workspaces.clone(),
+            Arc::clone(&workspaces),
         )
         .expect("register source workspace commands");
         let mut caps = BTreeSet::new();
@@ -1743,5 +1839,178 @@ src/legacy.c:77: error: undeclared identifier 'foo'
                 );
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_builds_on_same_workspace_execute_serially_without_clobbering() {
+        let data_dir = TempDir::new().expect("data dir");
+        let ws_dir = TempDir::new().expect("ws dir");
+        let base_rom = build_homebrew_rom();
+        let rom_a = make_variant_homebrew_rom(b"CARTRIDGE_AA");
+        let rom_b = make_variant_homebrew_rom(b"CARTRIDGE_BB");
+        let sha_a = rom_sha256_hex(&rom_a);
+        let sha_b = rom_sha256_hex(&rom_b);
+
+        let (reg, ctx, _emulator, workspaces) =
+            setup_workspace_runtime(data_dir.path(), &base_rom).await;
+
+        fs::write(ws_dir.path().join("rom_a.bin"), &rom_a).expect("write rom_a");
+        fs::write(ws_dir.path().join("rom_b.bin"), &rom_b).expect("write rom_b");
+
+        // Atomic mkdir lock detector: fails with exit 1 if two builds overlap in the workspace.
+        let build_script = ws_dir.path().join("serial_build.sh");
+        fs::write(
+            &build_script,
+            "#!/bin/sh\nset -e\nmkdir build_active_lock\ntrap 'rmdir build_active_lock' EXIT\nsleep 0.2\nmkdir -p build\ncp \"$1\" build/game.gba\n",
+        )
+        .expect("write serial build script");
+
+        workspaces
+            .register_workspace(
+                "proj-src",
+                ws_dir.path().to_path_buf(),
+                vec![
+                    BuildProfile {
+                        id: "build-a".into(),
+                        label: "Build A".into(),
+                        command: "/bin/sh".into(),
+                        args: vec![
+                            build_script.to_string_lossy().into_owned(),
+                            "rom_a.bin".into(),
+                        ],
+                        artifact_rel_path: "build/game.gba".into(),
+                        timeout_secs: 15,
+                    },
+                    BuildProfile {
+                        id: "build-b".into(),
+                        label: "Build B".into(),
+                        command: "/bin/sh".into(),
+                        args: vec![
+                            build_script.to_string_lossy().into_owned(),
+                            "rom_b.bin".into(),
+                        ],
+                        artifact_rel_path: "build/game.gba".into(),
+                        timeout_secs: 15,
+                    },
+                ],
+            )
+            .expect("register workspace");
+
+        let fut_a = reg.dispatch(
+            "workspace_build",
+            json!({"project_id": "proj-src", "profile_id": "build-a", "reload_emulator": false}),
+            &ctx,
+        );
+        let fut_b = reg.dispatch(
+            "workspace_build",
+            json!({"project_id": "proj-src", "profile_id": "build-b", "reload_emulator": false}),
+            &ctx,
+        );
+        let (res_a, res_b) = tokio::join!(fut_a, fut_b);
+        let out_a: WorkspaceBuildResult =
+            serde_json::from_value(res_a.expect("build-a dispatch")).expect("deserialize a");
+        let out_b: WorkspaceBuildResult =
+            serde_json::from_value(res_b.expect("build-b dispatch")).expect("deserialize b");
+
+        assert!(
+            out_a.succeeded && out_b.succeeded,
+            "overlapping builds clobbered each other: a={out_a:?}, b={out_b:?}"
+        );
+        assert_eq!(out_a.artifact_sha256.as_deref(), Some(sha_a.as_str()));
+        assert_eq!(out_b.artifact_sha256.as_deref(), Some(sha_b.as_str()));
+        assert_ne!(out_a.committed_rev, out_b.committed_rev);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retained_registry_handle_from_register_all_enables_workspace_build() {
+        let data_dir = TempDir::new().expect("data dir");
+        let ws_dir = TempDir::new().expect("ws dir");
+        let base_rom = build_homebrew_rom();
+        let built_rom = make_variant_homebrew_rom(b"CARTRIDGE_R1");
+        let built_sha = rom_sha256_hex(&built_rom);
+
+        let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
+        let store = ProjectStore::open(data_dir.path(), Arc::new(MustOpen(Arc::clone(&platform))))
+            .expect("open store");
+        let events = EventBus::default();
+        let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
+        writer
+            .create_project("proj-retained", "Retained Registry", &base_rom)
+            .await
+            .expect("create project");
+        let emulator =
+            Arc::new(EmulatorService::spawn(Arc::new(MemorySaveStore)).expect("spawn emulator"));
+        let workspaces = Arc::new(SourceWorkspaceRegistry::new());
+        let mut reg = CommandRegistry::new();
+        crate::runtime::register_all_commands_with_workspaces(
+            &mut reg,
+            platform,
+            crate::runtime::entities::AdapterCatalog::new(vec![]),
+            data_dir.path().join("patches"),
+            emulator,
+            Arc::clone(&workspaces),
+        )
+        .expect("register all commands with retained workspace registry");
+
+        let mut caps = BTreeSet::new();
+        caps.insert(CapabilityKind::SourceBuild.as_str().to_string());
+        let ctx = CommandContext {
+            caller: CallerKind::Ui,
+            active_capabilities: caps,
+            writer,
+            events,
+        };
+
+        // Before local registration/approval through the retained handle, build is rejected.
+        let err = reg
+            .dispatch(
+                "workspace_build",
+                json!({"project_id": "proj-retained", "profile_id": "local"}),
+                &ctx,
+            )
+            .await
+            .expect_err("unregistered workspace must fail");
+        assert!(matches!(err, RuntimeError::InvalidParams(_)));
+
+        fs::write(ws_dir.path().join("out.bin"), &built_rom).expect("write staged");
+        let script = ws_dir.path().join("build.sh");
+        fs::write(
+            &script,
+            "#!/bin/sh\nmkdir -p build\ncp out.bin build/game.gba\n",
+        )
+        .expect("write script");
+
+        // Register workspace and approve profile via the retained handle.
+        workspaces
+            .register_workspace("proj-retained", ws_dir.path().to_path_buf(), vec![])
+            .expect("register workspace");
+        workspaces
+            .approve_profile(
+                "proj-retained",
+                BuildProfile {
+                    id: "local".into(),
+                    label: "Local Profile".into(),
+                    command: "/bin/sh".into(),
+                    args: vec![script.to_string_lossy().into_owned()],
+                    artifact_rel_path: "build/game.gba".into(),
+                    timeout_secs: 15,
+                },
+            )
+            .expect("approve profile");
+
+        let val = reg
+            .dispatch(
+                "workspace_build",
+                json!({"project_id": "proj-retained", "profile_id": "local"}),
+                &ctx,
+            )
+            .await
+            .expect("workspace_build should succeed after local approval");
+        let result: WorkspaceBuildResult = serde_json::from_value(val).expect("deserialize result");
+        assert!(result.succeeded);
+        assert_eq!(result.artifact_sha256.as_deref(), Some(built_sha.as_str()));
+        assert_eq!(result.committed_rev, Some(1));
     }
 }

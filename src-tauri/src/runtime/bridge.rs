@@ -18,6 +18,7 @@ use crate::runtime::events::EventBus;
 use crate::runtime::registry::{
     CallerKind, CommandContext, CommandMeta, CommandRegistry, ErrorPayload, RuntimeError,
 };
+use crate::runtime::source_workspace::SourceWorkspaceRegistry;
 use crate::runtime::writer::ProjectWriter;
 
 pub const STUDIO_EVENT_CHANNEL: &str = "studio-event";
@@ -28,6 +29,7 @@ pub struct RuntimeState {
     writer: ProjectWriter,
     events: EventBus,
     capabilities: Arc<RwLock<BTreeSet<String>>>,
+    source_workspaces: Arc<SourceWorkspaceRegistry>,
 }
 
 impl RuntimeState {
@@ -37,7 +39,20 @@ impl RuntimeState {
             writer,
             events,
             capabilities: Arc::new(RwLock::new(BTreeSet::new())),
+            source_workspaces: Arc::new(SourceWorkspaceRegistry::new()),
         }
+    }
+
+    pub fn with_source_workspaces(
+        mut self,
+        source_workspaces: Arc<SourceWorkspaceRegistry>,
+    ) -> Self {
+        self.source_workspaces = source_workspaces;
+        self
+    }
+
+    pub fn source_workspaces(&self) -> &Arc<SourceWorkspaceRegistry> {
+        &self.source_workspaces
     }
 
     pub fn capabilities_handle(&self) -> Arc<RwLock<BTreeSet<String>>> {

@@ -460,6 +460,7 @@ describe("AgentOnboarding model list", () => {
     expect(screen.queryByRole("alert")).toBeNull();
 
     fireEvent.change(modelBox(), { target: { value: "my-own-model" } });
+    expect(listModels).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
     await said(/press connect to save/i);
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));

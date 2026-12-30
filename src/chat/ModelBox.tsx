@@ -1,5 +1,5 @@
-import { Input, Select } from "@kb.ui/react";
-import { useState } from "react";
+import { Button, Input, Select } from "@kb.ui/react";
+import { useRef, useState } from "react";
 import type { CliModel, ModelList } from "../ipc/types";
 
 type List =
@@ -16,13 +16,17 @@ export interface ModelBoxProps {
   readonly placeholder: string;
   /** Changes with the provider, key or address. A list read for an earlier one is dropped. */
   readonly source: number;
+  /** False where reading could send a typed key to a typed address: then only the button reads. */
+  readonly readsOnEntry: boolean;
   /** Rejects with the words to show. */
   readonly load: () => Promise<ModelList>;
   readonly onChange: (value: string) => void;
 }
 
-/** A box that takes any model name, and the provider's list once the box has been entered. */
-export function ModelBox({ value, placeholder, source, load, onChange }: ModelBoxProps) {
+/** A box that takes any model name, and the provider's list once that has been read. */
+export function ModelBox(props: ModelBoxProps) {
+  const { value, placeholder, source, readsOnEntry, load, onChange } = props;
+  const input = useRef<HTMLInputElement>(null);
   const [held, setHeld] = useState({ source, list: IDLE });
   const list = held.source === source ? held.list : IDLE;
   const models = list.status === "listed" ? list.models : NONE;
@@ -41,14 +45,28 @@ export function ModelBox({ value, placeholder, source, load, onChange }: ModelBo
   return (
     <div className="crt-model-box">
       <Input
+        ref={input}
         label="Model"
         size="sm"
         autoComplete="off"
         placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        onFocus={read}
+        onFocus={() => readsOnEntry && read()}
       />
+      {list.status === "idle" && !readsOnEntry && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            read();
+            input.current?.focus();
+          }}
+        >
+          List models
+        </Button>
+      )}
       <output className="wb-palette-meta">
         {list.status === "loading" && "Listing models…"}
         {list.status === "failed" && `${list.why} You can still type a name.`}

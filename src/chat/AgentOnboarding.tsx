@@ -17,6 +17,16 @@ const PROVIDER_OPTIONS: readonly { value: ProviderKind; label: string }[] = [
 const isProviderKind = (v: string | null): v is ProviderKind =>
   PROVIDER_OPTIONS.some((o) => o.value === v);
 
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+function isOnThisComputer(address: string): boolean {
+  try {
+    return LOOPBACK.has(new URL(address).hostname);
+  } catch {
+    return false;
+  }
+}
+
 function validateBaseUrl(provider: ProviderKind, raw: string): string | null {
   const value = raw.trim();
   if (!value) {
@@ -31,9 +41,7 @@ function validateBaseUrl(provider: ProviderKind, raw: string): string | null {
     return "Endpoint URL is not valid.";
   }
   if (parsed.username || parsed.password) return "Endpoint URL must not contain credentials.";
-  const host = parsed.hostname;
-  const loopback =
-    host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+  const loopback = LOOPBACK.has(parsed.hostname);
   if (!(parsed.protocol === "https:" || (parsed.protocol === "http:" && loopback))) {
     return "Endpoint URL must use https (or http only for localhost/127.0.0.1).";
   }
@@ -64,6 +72,8 @@ export function AgentOnboarding({
   const [localModels, setLocalModels] = useState<readonly LocalModel[] | null>(null);
   /** Counts changes of provider, key and address, to drop a model list read before one. */
   const [source, setSource] = useState(0);
+  /** Whether the key box holds anything. The key itself stays out of state. */
+  const [hasTypedKey, setHasTypedKey] = useState(false);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
   const providerRef = useRef(provider);
   const searchSeqRef = useRef(0);
@@ -83,6 +93,7 @@ export function AgentOnboarding({
 
   const clearSecretInput = () => {
     if (apiKeyRef.current) apiKeyRef.current.value = "";
+    setHasTypedKey(false);
   };
 
   const noteEdit = () => {
@@ -91,6 +102,16 @@ export function AgentOnboarding({
   };
 
   const forgetList = () => setSource((count) => count + 1);
+
+  // Entering the model box must never send a typed key to a typed address.
+  const address = baseUrl.trim();
+  const isSaved =
+    !hasTypedKey &&
+    initialStatus?.configured === true &&
+    initialStatus.provider === provider &&
+    (initialStatus.base_url ?? "") === address;
+  const isDefault = !address && provider !== "open_ai_compatible";
+  const readsOnEntry = isDefault || isSaved || isOnThisComputer(address);
 
   /** Rejects with the words to show under the model box. */
   const listModels = async () => {
@@ -295,7 +316,8 @@ export function AgentOnboarding({
           type="password"
           size="sm"
           autoComplete="off"
-          onChange={() => {
+          onChange={(e) => {
+            setHasTypedKey(Boolean(e.target.value.trim()));
             setNotice(null);
             forgetList();
           }}
@@ -306,6 +328,7 @@ export function AgentOnboarding({
         <ModelBox
           value={model}
           source={source}
+          readsOnEntry={readsOnEntry}
           load={listModels}
           placeholder={provider === "anthropic" ? "claude-sonnet-4-20250514" : "gpt-4.1"}
           onChange={(next) => {

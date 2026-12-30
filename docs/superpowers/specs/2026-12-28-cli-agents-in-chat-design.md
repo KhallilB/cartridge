@@ -86,7 +86,7 @@ A Codex set to a model service that needs no sign-in, such as a local one, is Re
 - If the agent's program ends, after an error or a Stop it didn't confirm, the chat says the next message starts a new conversation.
 
 ### API keys and local models
-The current form stays. The model box still takes any typed name. Entering it reads the provider's list, from the address the connection test already calls, and the list shows under it. **(call)**
+The current form stays. The model box still takes any typed name. The provider's list, from the address the connection test already calls, shows under it. Entering the box reads it only for the provider's own address, an address on this computer, or the saved address with nothing new in the key box. Otherwise a List models button reads it, so that a typed key is never sent to a typed address unasked. **(call)**
 
 ## How it works
 ```mermaid

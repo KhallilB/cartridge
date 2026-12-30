@@ -447,6 +447,9 @@ describe("AgentOnboarding model list", () => {
     return { reply, answer: (list: Found) => act(async () => answer(list)) };
   };
   const said = (words: RegExp) => screen.findByText(words);
+  const listButton = () => screen.getByRole("button", { name: "List models" });
+  const typeAddress = (value: string) =>
+    fireEvent.change(screen.getByLabelText("Endpoint URL (optional)"), { target: { value } });
 
   it("a failed list leaves the box usable, says why, and is tried again", async () => {
     const listModels = vi.fn().mockRejectedValue({
@@ -549,12 +552,56 @@ describe("AgentOnboarding model list", () => {
     fireEvent.focus(modelBox());
     await said(/^enter an api key to list models/i);
 
-    const address = screen.getByLabelText("Endpoint URL (optional)");
-    fireEvent.change(address, { target: { value: "http://example.com/v1" } });
+    typeAddress("http://example.com/v1");
     listModels.mockClear();
-    fireEvent.focus(modelBox());
+    fireEvent.click(listButton());
     await said(/must use https/i);
     expect(listModels).not.toHaveBeenCalled();
+  });
+
+  const proxy = { ...local, configured: true, base_url: "https://proxy.example/v1" };
+
+  it.each([
+    ["a typed address, with a typed key", undefined, "https://typed.example/v1", "made-up-key"],
+    ["a typed address, with no key", undefined, "https://typed.example/v1", ""],
+    ["the saved address, with a new key", proxy, "", "made-up-key"],
+  ])("waits for List models before asking %s", async (_, status, address, key) => {
+    const listModels = vi.fn(async () => found(named("made-up-one")));
+    render(
+      <AgentOnboarding
+        agent={makeAgent({ listModels })}
+        initialStatus={status ?? local}
+        onConfigured={vi.fn()}
+      />,
+    );
+    if (address) typeAddress(address);
+    if (key) typeKey(key);
+    fireEvent.focus(modelBox());
+    expect(listModels).not.toHaveBeenCalled();
+
+    fireEvent.click(listButton());
+    await listed();
+    expect(listModels).toHaveBeenCalledTimes(1);
+    // The button is gone, so the keyboard goes to the box.
+    expect(document.activeElement).toBe(modelBox());
+  });
+
+  it.each([
+    ["the saved address with the saved key", { ...proxy, has_key: true }, ""],
+    ["this computer, with a typed key", local, "made-up-key"],
+  ])("reads on entering the box for %s", async (_, status, key) => {
+    const listModels = vi.fn(async () => found(named("made-up-one")));
+    render(
+      <AgentOnboarding
+        agent={makeAgent({ listModels })}
+        initialStatus={status}
+        onConfigured={vi.fn()}
+      />,
+    );
+    if (key) typeKey(key);
+    expect(screen.queryByRole("button", { name: "List models" })).toBeNull();
+    fireEvent.focus(modelBox());
+    await listed();
   });
 
   it("says when not every model is listed", async () => {

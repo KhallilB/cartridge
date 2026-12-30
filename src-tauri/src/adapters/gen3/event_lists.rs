@@ -1,11 +1,11 @@
 //! Where maps keep their people, doors, triggers and signs, and proof that they may be there.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::adapters::gba_platform::FreeSpaceRange;
 use crate::adapters::gen3::map::*;
-use crate::adapters::gen3::script_spans::script_spans;
+use crate::adapters::gen3::script_spans::{ScriptWalk, Unread};
 use crate::adapters::gen3::sprite_import::verify_descendant_span;
 use crate::adapters::gen3_engine::gba_ptr_to_offset;
 use crate::sdk::*;
@@ -193,6 +193,7 @@ pub(crate) struct EventSpace {
 
 pub(crate) fn live_event_space(
     rom: &[u8],
+    base: &[u8],
     maps: &MapTableConfig,
     free_space: &[FreeSpaceRange],
 ) -> Result<EventSpace, AdapterError> {
@@ -207,23 +208,28 @@ pub(crate) fn live_event_space(
                 .extend(span.filter(|span| in_free_space(span.start)));
         }
     }
-    let mut seen = BTreeSet::new();
+    let mut walk = ScriptWalk::new(rom, base, free_space);
     for user in script_uses(rom, maps)? {
-        if !in_free_space(user.script) || !seen.insert(user.script) {
+        if !in_free_space(user.script) {
             continue;
         }
-        match script_spans(rom, user.script, free_space) {
-            Some(spans) => space.scripts.extend(spans),
-            None => {
-                let ((bank, index), nth) = (user.place, user.nth.saturating_add(1));
-                let one = user.list.one;
-                space.unreadable.get_or_insert(format!(
-                    "{one} {nth} on map {bank}:{index} runs a script Cartridge can't read to its end"
-                ));
-            }
+        let ((bank, index), nth) = (user.place, user.nth.saturating_add(1));
+        let who = || format!("{} {nth} on map {bank}:{index}", user.list.one);
+        if let Err(unread) = walk.follow(user.script) {
+            space
+                .unreadable
+                .get_or_insert_with(|| why_unread(unread, &who()));
         }
     }
+    space.scripts = walk.spans;
     Ok(space)
+}
+
+fn why_unread(unread: Unread, who: &str) -> String {
+    match unread {
+        Unread::Script => format!("{who} runs a script Cartridge can't read to its end"),
+        Unread::TooMany => "The scripts in this game are too long to check".into(),
+    }
 }
 
 /// Each list must be where rev-0 has it with no more entries, or on its own in empty free space.
@@ -262,7 +268,7 @@ pub(crate) fn verify_event_lists(
             ledger.push(span);
         }
     }
-    let scripts = live_event_space(rom, maps, free_space)
+    let scripts = live_event_space(rom, base, maps, free_space)
         .map_err(text)?
         .scripts;
     let taken = |script: &Range<usize>| ledger.iter().any(|used| overlaps(used, script));

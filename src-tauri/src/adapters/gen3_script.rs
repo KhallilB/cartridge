@@ -786,7 +786,19 @@ fn encode_direction_byte(dir: Direction) -> u8 {
     }
 }
 
-pub(crate) fn read_instruction(
+/// The command at `at`, its values and where the next one is. `None` if its size isn't known.
+pub(crate) fn instruction_at(rom: &[u8], at: usize) -> Option<(u8, &[u8], usize)> {
+    let opcode = *rom.get(at)?;
+    let args = at.checked_add(1)?;
+    let len = match opcode {
+        OP_TRAINERBATTLE => trainerbattle_arg_len(*rom.get(args)?)?,
+        _ => lookup_opcode_spec(opcode)?.fixed_arg_len(),
+    };
+    let next = args.checked_add(len)?;
+    Some((opcode, rom.get(args..next)?, next))
+}
+
+fn read_instruction(
     rom: &[u8],
     cursor: usize,
 ) -> Result<(u8, Vec<u8>, usize), Box<AuthoringDiagnostic>> {

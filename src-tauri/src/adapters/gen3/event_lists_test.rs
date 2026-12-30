@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::adapters::gba_platform::GbaPlatformAdapter;
-use crate::adapters::gen3::script_spans::script_spans;
+use crate::adapters::gen3::script_spans::{script_spans, ScriptWalk, MOST_COMMANDS};
 use crate::adapters::gen3_engine::{Gen3Adapter, Gen3Profile, GBA_ROM_BASE_ADDR};
 use crate::practice_fixture::{
     build_practice_game_for_authoring, build_practice_game_for_authoring_with, PRACTICE_FREE_SPACE,
@@ -223,8 +223,13 @@ fn a_compiled_script_is_measured_to_its_last_byte() {
     let mut after = Game::new();
     after.save(&staged.patches);
     let patch = &staged.patches[0];
-    let mut spans = script_spans(&after.rom, patch.offset, &game.adapter.profile().free_space)
-        .expect("readable");
+    let mut spans = script_spans(
+        &after.rom,
+        &game.base,
+        patch.offset,
+        &game.adapter.profile().free_space,
+    )
+    .expect("readable");
     spans.sort_by_key(|span| span.start);
     let mut at = patch.offset;
     for span in spans {
@@ -397,7 +402,12 @@ fn ordinary_commands_are_measured_with_all_they_lead_to() {
     ] {
         let mut game = person_runs(&script);
         game.rom[FREE + 0x160] = 0x03;
-        let spans = script_spans(&game.rom, FREE + 0x40, &game.adapter.profile().free_space);
+        let spans = script_spans(
+            &game.rom,
+            &game.base,
+            FREE + 0x40,
+            &game.adapter.profile().free_space,
+        );
         let mut spans = spans.unwrap_or_else(|| panic!("{what} can't be read"));
         spans.sort_by_key(|span| span.start);
         spans.dedup();
@@ -431,4 +441,58 @@ fn a_party_that_cant_grow_beside_an_unread_script_says_why() {
         .collect();
     let is_true = |why: &&str| why.contains("can't read to its end");
     assert!(reasons.iter().any(is_true), "{reasons:?}");
+}
+
+#[test]
+fn a_command_is_read_once_however_many_scripts_share_it() {
+    const LEN: usize = 0x3000;
+    let mut game = Game::new();
+    let from = FREE + 0x100;
+    game.rom[from..from + LEN].fill(0);
+    game.rom[from + LEN - 1] = 0x02;
+    let free_space = &game.adapter.profile().free_space;
+    let mut walk = ScriptWalk::new(&game.rom, &game.base, free_space);
+    for start in from..from + 64 {
+        walk.follow(start).expect("readable");
+    }
+    assert_eq!(walk.commands_read(), LEN);
+    let whole = from..from + LEN;
+    assert_eq!(walk.spans, [whole]);
+}
+
+#[test]
+fn scripts_too_long_to_check_stop_additions_and_say_so() {
+    let end = FREE + MOST_COMMANDS + 0x1000;
+    let mut game = Game::with(|rom, profile| {
+        rom.resize(end, 0xFF);
+        profile.free_space[0].end = end;
+        profile.signatures.rom_size = end;
+    });
+    game.rom[FREE + 0x100..end - 0x100].fill(0);
+    game.point(0x1200 + 0x10, FREE + 0x100);
+    assert!(game.is_known());
+    let refused = try_growing_a_party(&game).expect_err("refused").to_string();
+    assert!(refused.contains("too long to check"), "{refused}");
+}
+
+#[test]
+#[ignore = "only prints times"]
+fn time_opening_a_large_made_up_game() {
+    for size in [PRACTICE_FREE_SPACE.end, 0x0100_0000] {
+        let mut game = Game::with(|rom, profile| {
+            rom.resize(size, 0xFF);
+            profile.free_space[0].end = size;
+            profile.signatures.rom_size = size;
+        });
+        let time = |what: &str, game: &Game| {
+            let start = std::time::Instant::now();
+            for _ in 0..5 {
+                assert!(game.is_known());
+            }
+            println!("{size:#x} {what}: {:.1?} each", start.elapsed() / 5);
+        };
+        time("as it came", &game);
+        game.rom[FIRST_EVENTS] = 0;
+        time("edited", &game);
+    }
 }

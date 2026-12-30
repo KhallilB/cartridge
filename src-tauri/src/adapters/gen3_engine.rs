@@ -426,10 +426,10 @@ impl Gen3Adapter {
                 id,
             }));
         };
-        if let Some(blocked) = self.blocked_free_space(rom) {
+        let base_rom = base.map_or(rom, |prov| prov.rom);
+        if let Some(blocked) = self.blocked_free_space(rom, base_rom) {
             return Err(SpriteImportError::Diagnostics(vec![blocked]));
         }
-        let base_rom = base.map_or(rom, |prov| prov.rom);
         let mut session = self.seeded_session(base_rom, rom);
         let plan = plan_sprite_import(
             rom,
@@ -984,10 +984,11 @@ impl GameAdapter for Gen3Adapter {
                 "Leave id out.",
             )]));
         }
-        if let Some(blocked) = self.blocked_free_space(rom) {
+        let base = base.map_or(rom, |b| b.rom);
+        if let Some(blocked) = self.blocked_free_space(rom, base) {
             return Ok(refused(vec![blocked]));
         }
-        let mut session = self.seeded_session(base.map_or(rom, |b| b.rom), rom);
+        let mut session = self.seeded_session(base, rom);
         let compiled = match compile_script(program, &mut session, &self.script_config()) {
             Ok(compiled) => compiled,
             Err(diagnostics) => return Ok(refused(diagnostics)),
@@ -1116,7 +1117,7 @@ impl Gen3Adapter {
         {
             session.reserve_span(span);
         }
-        let events = self.event_space(rom);
+        let events = self.event_space(rom, base_rom);
         for span in events.lists.into_iter().chain(events.scripts) {
             session.reserve_span(span);
         }
@@ -1127,19 +1128,19 @@ impl Gen3Adapter {
     }
 
     /// A map that can't be read counts as holding a script of unknown size.
-    fn event_space(&self, rom: &[u8]) -> EventSpace {
+    fn event_space(&self, rom: &[u8], base: &[u8]) -> EventSpace {
         let Some(maps) = self.profile.tables.maps.as_ref() else {
             return EventSpace::default();
         };
-        live_event_space(rom, maps, &self.profile.free_space).unwrap_or_else(|_| EventSpace {
+        live_event_space(rom, base, maps, &self.profile.free_space).unwrap_or_else(|_| EventSpace {
             unreadable: Some("Cartridge can't read this game's maps".into()),
             ..EventSpace::default()
         })
     }
 
     /// Why nothing can be added to free space, if a script there has an unknown size.
-    fn blocked_free_space(&self, rom: &[u8]) -> Option<AuthoringDiagnostic> {
-        let why = self.event_space(rom).unreadable?;
+    fn blocked_free_space(&self, rom: &[u8], base: &[u8]) -> Option<AuthoringDiagnostic> {
+        let why = self.event_space(rom, base).unreadable?;
         Some(problem(
             "LIVE_SCRIPT_UNREADABLE",
             "",

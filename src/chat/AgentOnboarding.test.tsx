@@ -648,6 +648,58 @@ describe("AgentOnboarding model list", () => {
     await waitFor(() => expect(said?.textContent).toBe(words));
   });
 
+  it("drops an old answer that arrives while the new read loads", async () => {
+    const [before, after] = [later(), later()];
+    const listModels = vi.fn().mockReturnValueOnce(before.reply).mockReturnValue(after.reply);
+    render(
+      <AgentOnboarding
+        agent={makeAgent({ listModels })}
+        initialStatus={local}
+        onConfigured={vi.fn()}
+      />,
+    );
+    fireEvent.focus(modelBox());
+    typeKey("made-up-key");
+    fireEvent.focus(modelBox());
+    await before.answer(found(named("made-up-stale")));
+    noList();
+    await after.answer(found(named("made-up-fresh")));
+    expect((await openList()).map((row) => row.textContent)).toEqual(["made-up-fresh"]);
+  });
+
+  it("drops the list when a local server at another address is chosen", async () => {
+    const agent = makeAgent({
+      listModels: vi.fn(async () => found(named("made-up-one"))),
+      findLocalModels: vi.fn(async () => [
+        { server: "Made Up", baseUrl: "http://127.0.0.1:10/v1", model: "made-up-other" },
+      ]),
+    });
+    render(<AgentOnboarding agent={agent} initialStatus={local} onConfigured={vi.fn()} />);
+    fireEvent.focus(modelBox());
+    await listed();
+    fireEvent.click(screen.getByRole("button", { name: "Find local models" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Use made-up-other/ }));
+    noList();
+  });
+
+  it("no longer says Saved after a pick from the list", async () => {
+    const listModels = vi.fn(async () => found(named("made-up-one")));
+    render(
+      <AgentOnboarding
+        agent={makeAgent({ listModels })}
+        initialStatus={local}
+        onConfigured={vi.fn()}
+      />,
+    );
+    fireEvent.focus(modelBox());
+    await listed();
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await screen.findByText("Saved");
+    pick((await openList())[0] as HTMLElement);
+    await waitFor(() => expect(modelBox().value).toBe("made-up-one"));
+    expect(screen.queryByText("Saved")).toBeNull();
+  });
+
   it("says when not every model is listed", async () => {
     const listModels = vi.fn(async () => ({ models: [named("made-up-one")], partial: true }));
     render(

@@ -264,6 +264,7 @@ describe("AgentMenu", () => {
     fireEvent.click(other);
     press("ArrowDown");
     press("Enter");
+    expect(effort("High").getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(effort("High"));
     await act(async () => {});
     expect(agents.choose).not.toHaveBeenCalled();
@@ -334,6 +335,15 @@ describe("AgentMenu", () => {
       type("");
       expect(active()).toBe("Drift Birch");
       expect(seen.at(-1)).toBe("Drift Birch");
+    });
+
+    it("goes back to the first match when the search changes after the arrows moved", async () => {
+      await opened();
+      press("ArrowUp");
+      press("ArrowUp");
+      expect(active()).toBe("Drift Birch");
+      type("b");
+      expect(active()).toBe("Birch");
     });
 
     it("moves with the arrows and picks with Enter, from the search box or the list", async () => {
@@ -452,6 +462,9 @@ describe("AgentMenu", () => {
       expect(agents.choose).not.toHaveBeenCalled();
       expect(effort("Default (low)").getAttribute("aria-checked")).toBe("true");
 
+      fireEvent.keyDown(effort("High"), { key: "Enter", repeat: true });
+      await act(async () => {});
+      expect(agents.choose).not.toHaveBeenCalled();
       press("Enter", effort("High"));
       await trigger("Codex · Made-up Large · High");
       await moveTo("High", "X-high");
@@ -552,6 +565,15 @@ describe("AgentMenu", () => {
 
     it("saves an effort for the model picked just before it", async () => {
       const { agents } = show({ status: saved({ cli: "codex" }) });
+      await open();
+      fireEvent.click(await item("Made-up Small"));
+      fireEvent.click(effort("Low"));
+      await waitFor(() => expect(agents.choose).toHaveBeenCalledTimes(2));
+      expect(agents.choose).toHaveBeenLastCalledWith("codex", "made-small", "low");
+    });
+
+    it("saves on top of the last save, before the app has drawn it", async () => {
+      const { agents } = show({ status: saved({ cli: "codex" }), onStatus: () => {} });
       await open();
       fireEvent.click(await item("Made-up Small"));
       fireEvent.click(effort("Low"));

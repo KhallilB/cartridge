@@ -507,6 +507,41 @@ async fn the_model_list_uses_the_key_saved_for_that_address_only() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+struct LockedKeychain;
+
+impl SecretStore for LockedKeychain {
+    fn get_secret(&self, _: &str) -> Result<Option<String>, AgentError> {
+        Err(AgentError::Keychain(
+            "Platform secure storage failure: -25308".into(),
+        ))
+    }
+    fn set_secret(&self, _: &str, _: &str) -> Result<(), AgentError> {
+        unreachable!("listing saves nothing")
+    }
+    fn delete_secret(&self, _: &str) -> Result<(), AgentError> {
+        unreachable!("listing saves nothing")
+    }
+}
+
+#[tokio::test]
+async fn a_locked_keychain_is_said_in_plain_words() {
+    let (dir, host, ..) = setup_host_with("list-locked", Arc::new(LockedKeychain)).await;
+    let err = host
+        .list_models(AgentConfigureInput {
+            provider: ProviderKind::Anthropic,
+            model: String::new(),
+            base_url: None,
+            api_key: None,
+        })
+        .await
+        .expect_err("no key");
+    assert_eq!(
+        err.to_string(),
+        "Couldn't read the saved key from the keychain. Unlock it, or type the key again."
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn includes_project_id_in_provider_context_and_blocks_control_tools_before_dispatch() {
     use crate::runtime::registry::{CommandMeta, RiskLevel};

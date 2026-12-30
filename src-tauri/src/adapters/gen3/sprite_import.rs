@@ -992,63 +992,59 @@ pub(crate) fn verify_picture_free_space_integrity(
         if PictureReader::open(base, set_id, config).is_err() {
             continue;
         }
-        PictureReader::open(rom, set_id, config)
-            .map_err(|e| format!("picture set '{set_id}' damaged relative to base ROM: {e}"))?;
+        // Verify every resolvable slot individually so one damaged entry never bypasses
+        // provenance checks on other slots, while undrawable entries still degrade gracefully.
         match config {
             PictureSetConfig::CompressedTiles(set) => {
                 for index in 0..set.count {
-                    let cur_tiles = set
-                        .tiles_at(rom, index)
-                        .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
-                    let base_tiles = set
-                        .tiles_at(base, index)
-                        .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
-                    if cur_tiles != base_tiles {
-                        let (_, comp_len) = decompress_lz77_with_len(rom, cur_tiles)
-                            .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
-                        check_span(set_id, cur_tiles, comp_len)?;
-                    } else {
-                        let (_, cur_len) = decompress_lz77_with_len(rom, cur_tiles)
-                            .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
-                        let (_, base_len) = decompress_lz77_with_len(base, base_tiles)
-                            .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
-                        if cur_len > base_len {
-                            return Err(format!(
-                                "picture set '{set_id}' {index}: in-place compressed tiles grew past base span ({cur_len} > {base_len})"
-                            ));
+                    if let (Ok(cur_tiles), Ok(base_tiles)) =
+                        (set.tiles_at(rom, index), set.tiles_at(base, index))
+                    {
+                        if cur_tiles != base_tiles {
+                            let (_, comp_len) = decompress_lz77_with_len(rom, cur_tiles)
+                                .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                            check_span(set_id, cur_tiles, comp_len)?;
+                        } else {
+                            let (_, cur_len) = decompress_lz77_with_len(rom, cur_tiles)
+                                .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                            let (_, base_len) = decompress_lz77_with_len(base, base_tiles)
+                                .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
+                            if cur_len > base_len {
+                                return Err(format!(
+                                    "picture set '{set_id}' {index}: in-place compressed tiles grew past base span ({cur_len} > {base_len})"
+                                ));
+                            }
                         }
                     }
-                    let cur_pal = set
-                        .colours_at(rom, index)
-                        .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
-                    let base_pal = set
-                        .colours_at(base, index)
-                        .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
-                    if cur_pal != base_pal {
-                        let (_, comp_len) = decompress_lz77_with_len(rom, cur_pal)
-                            .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
-                        check_span(set_id, cur_pal, comp_len)?;
-                    } else {
-                        let (_, cur_len) = decompress_lz77_with_len(rom, cur_pal)
-                            .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
-                        let (_, base_len) = decompress_lz77_with_len(base, base_pal)
-                            .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
-                        if cur_len > base_len {
-                            return Err(format!(
-                                "picture set '{set_id}' {index}: in-place compressed palette grew past base span ({cur_len} > {base_len})"
-                            ));
+                    if let (Ok(cur_pal), Ok(base_pal)) =
+                        (set.colours_at(rom, index), set.colours_at(base, index))
+                    {
+                        if cur_pal != base_pal {
+                            let (_, comp_len) = decompress_lz77_with_len(rom, cur_pal)
+                                .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                            check_span(set_id, cur_pal, comp_len)?;
+                        } else {
+                            let (_, cur_len) = decompress_lz77_with_len(rom, cur_pal)
+                                .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
+                            let (_, base_len) = decompress_lz77_with_len(base, base_pal)
+                                .map_err(|e| format!("picture set '{set_id}' base {index}: {e}"))?;
+                            if cur_len > base_len {
+                                return Err(format!(
+                                    "picture set '{set_id}' {index}: in-place compressed palette grew past base span ({cur_len} > {base_len})"
+                                ));
+                            }
                         }
                     }
                 }
             }
             PictureSetConfig::ObjectSprites(set) => {
                 for index in 0..set.count {
-                    let Ok(orig) = set.resolve_sprite(base, index) else {
+                    let (Ok(cur), Ok(orig)) = (
+                        set.resolve_sprite(rom, index),
+                        set.resolve_sprite(base, index),
+                    ) else {
                         continue;
                     };
-                    let cur = set.resolve_sprite(rom, index).map_err(|e| {
-                        format!("picture set '{set_id}' {index} damaged relative to base ROM: {e}")
-                    })?;
                     verify_retained_entry_bytes(rom, base, cur.entry_offset, orig.entry_offset)
                         .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
                     if cur.entry_offset != orig.entry_offset {

@@ -39,9 +39,11 @@ import {
   parsePlanUsage,
   parseStudioEvent,
 } from "./contracts";
-import { madeUpGame, recordChange } from "./madeUpGames";
+import { listMadeUp, reconcileMadeUp } from "./madeUpAuthoring";
+import { type MadeUpGame, madeUpGame, recordChange } from "./madeUpGames";
 import { type MadeUpRecord, previewMadeUp } from "./madeUpPatrols";
 import { drawMadeUpPictures } from "./madeUpPictures";
+import type { EntityResource } from "./types";
 
 export type Unsubscribe = () => void;
 
@@ -416,32 +418,37 @@ const PREVIEW_COMMANDS: readonly CommandMeta[] = [
 
 const PREVIEW_BYTES: readonly number[] = Array.from({ length: 256 }, (_, i) => (i * 31) & 0xff);
 const UNKNOWN_GAME = "Cartridge doesn't know this game yet";
-const snapshotOf = (known: boolean): ProjectSnapshot => ({
+const snapshotOf = ({ known, isAuthored = false }: MadeUpGame): ProjectSnapshot => ({
   ...PREVIEW_SNAPSHOT,
-  capabilities: PREVIEW_SNAPSHOT.capabilities.map((cap) =>
-    !known && (cap.kind === "entity_read" || cap.kind === "entity_edit")
-      ? { ...cap, available: false, reason: UNKNOWN_GAME }
-      : cap,
-  ),
+  capabilities: [
+    ...PREVIEW_SNAPSHOT.capabilities.map((cap) =>
+      !known && (cap.kind === "entity_read" || cap.kind === "entity_edit")
+        ? { ...cap, available: false, reason: UNKNOWN_GAME }
+        : cap,
+    ),
+    ...(["entity_create", "entity_delete"] as const).map((kind) => ({
+      kind,
+      available: isAuthored,
+      reason: isAuthored ? null : "this made-up game can only change what it has",
+    })),
+  ],
 });
 
 /** `game` picks which made-up game is open. */
 export function createPreviewStudioClient(game: string | null = null): StudioClient {
-  const {
-    known,
-    schemas,
-    items,
-    names: nameLists,
-    records,
-    rulesFor,
-    suggestions,
-  } = madeUpGame(game);
-  const snapshot = snapshotOf(known);
+  const opened = madeUpGame(game);
+  const { known, schemas, names: nameLists, records, rulesFor, suggestions } = opened;
+  const snapshot = snapshotOf(opened);
+  const listAt = (version: unknown, schemaId: string) => {
+    if (!opened.isAuthored) return opened.items[schemaId] ?? [];
+    return listMadeUp(versions[Number(version ?? rev)] ?? {}, schemaId);
+  };
   const nameOf = (schemaId: string, id: string) =>
-    items[schemaId]?.find((item) => item.id === id)?.label ?? null;
+    listAt(rev, schemaId).find((item) => item.id === id)?.label ?? null;
   const listeners = new Set<(event: StudioEvent) => void>();
   let rev = 0;
   let lastProposal = 0;
+  let lastEvent = 0;
   /** The records of each version, oldest first. */
   const versions: Record<string, Readonly<Record<string, unknown>>>[] = [records];
   /** The bytes of each version, oldest first. */
@@ -465,11 +472,13 @@ export function createPreviewStudioClient(game: string | null = null): StudioCli
     );
   };
   const proposals = new Map<unknown, ProposalSummary>();
-  const suggest = (id: string, change: Readonly<Record<string, unknown>>) =>
+  /** The records once such a suggestion is saved, by its id. */
+  const reconciled = new Map<unknown, (typeof versions)[number]>();
+  const suggest = (id: string, change: Readonly<Record<string, unknown>>, requestId = id) =>
     proposals.set(id, {
       id,
       project_id: PREVIEW_PROJECT_ID,
-      request_id: id,
+      request_id: requestId,
       expected_revision: rev,
       patch_json: JSON.stringify({ kind: "byte_patches", ...change }),
       status: "pending",
@@ -481,6 +490,17 @@ export function createPreviewStudioClient(game: string | null = null): StudioCli
   const close = (id: unknown, closed: Partial<ProposalSummary>) => {
     const proposal = proposals.get(id);
     if (proposal) proposals.set(id, { ...proposal, ...closed });
+  };
+
+  const tellCreated = (id: string) => {
+    for (const listener of listeners)
+      listener({
+        seq: ++lastEvent,
+        project_id: PREVIEW_PROJECT_ID,
+        kind: "proposal.created",
+        payload: { proposal_id: id },
+        timestamp_ms: 0,
+      });
   };
 
   return {
@@ -547,22 +567,50 @@ export function createPreviewStudioClient(game: string | null = null): StudioCli
           const id = `preview-prop-${++lastProposal}`;
           const fields = params.fields as MadeUpRecord["fields"];
           suggest(id, recordChange({ schema_id: String(params.schema_id), id: entityId, fields }));
-          for (const listener of listeners)
-            listener({
-              seq: lastProposal,
-              project_id: PREVIEW_PROJECT_ID,
-              kind: "proposal.created",
-              payload: { proposal_id: id },
-              timestamp_ms: 0,
-            });
+          tellCreated(id);
           return { id };
+        }
+        case "authoring_reconcile": {
+          const { mode, expected_revision: at } = params;
+          if (mode === "propose" && at !== rev)
+            throw {
+              code: "REVISION_CONFLICT",
+              message: `expected revision ${at}, but head is ${rev}`,
+            } satisfies ErrorPayload;
+          const [resource] = params.resources as readonly EntityResource[];
+          const now = versions[Number(at)];
+          if (!resource || !now)
+            throw { code: "INVALID_PARAMS", message: "It is empty" } satisfies ErrorPayload;
+          const { answer, after } = reconcileMadeUp(resource, schemas, now);
+          const response = { project_id: PREVIEW_PROJECT_ID, rev: Number(at), mode, ...answer };
+          if (mode === "dry_run") return response;
+          const { diagnostics } = answer;
+          if (!answer.ok)
+            throw {
+              code: "INVALID_PARAMS",
+              message: diagnostics[0]?.message ?? "It failed",
+              diagnostics,
+            } satisfies ErrorPayload;
+          const id = `prop-${params.request_id}`;
+          if (!proposals.has(id)) {
+            const what_changes = `Authoring bundle (1 resource(s): ${resource.ref})`;
+            suggest(
+              id,
+              { patches: [{ offset: 0, bytes: [rev] }], what_changes },
+              String(params.request_id),
+            );
+            reconciled.set(id, after);
+            tellCreated(id);
+          }
+          return { ...response, proposal: proposals.get(id) };
         }
         case "changes_commit": {
           const proposal = proposals.get(params.proposal_id);
           if (proposal) {
             const { entity_id: id, fields, patches } = JSON.parse(proposal.patch_json);
             const records = versions[rev] ?? {};
-            versions.push(id ? { ...records, [id]: { ...records[id], ...fields } } : records);
+            const edited = id ? { ...records, [id]: { ...records[id], ...fields } } : records;
+            versions.push(reconciled.get(params.proposal_id) ?? edited);
             const game = [...(games[rev] ?? [])];
             for (const { offset, bytes } of patches) game.splice(offset, bytes.length, ...bytes);
             games.push(game);
@@ -581,22 +629,25 @@ export function createPreviewStudioClient(game: string | null = null): StudioCli
           const schemaId =
             typeof params.schema_id === "string" ? params.schema_id : (schemas[0]?.id ?? "");
           const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
-          const filtered = (items[schemaId] ?? []).filter(
+          const filtered = listAt(params.rev, schemaId).filter(
             (item) =>
               query.length === 0 ||
               item.label.toLowerCase().includes(query) ||
               item.id.toLowerCase().includes(query),
           );
+          const offset = Number(params.offset ?? 0);
+          const limit = Number(params.limit ?? 50);
+          const end = offset + limit;
           const response: EntitySearchResponse = {
             project_id: PREVIEW_PROJECT_ID,
-            rev: 0,
+            rev: Number(params.rev ?? rev),
             schema_id: schemaId,
-            items: filtered,
+            items: filtered.slice(offset, end),
             total: filtered.length,
-            offset: 0,
-            limit: 50,
-            truncated: false,
-            next_offset: null,
+            offset,
+            limit,
+            truncated: end < filtered.length,
+            next_offset: end < filtered.length ? end : null,
           };
           return response;
         }

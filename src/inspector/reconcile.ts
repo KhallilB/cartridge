@@ -7,11 +7,12 @@ import type {
   CapabilityDescriptor,
   EntityResource,
   EntitySchema,
+  FieldDescriptor,
   FieldValue,
   ProposalSummary,
   ReconcileMode,
 } from "../ipc/types";
-import { shownValue } from "../outcome/model";
+import { type NameEntry, shownValue } from "../outcome/model";
 import { type RefSourceValue, linkText } from "./RefSource";
 
 export interface RecordAction {
@@ -105,7 +106,8 @@ export async function suggestRecord(
     const { code, message, diagnostics } = parseErrorPayload(error);
     if (code === "REVISION_CONFLICT") return { kind: "conflict" };
     if (diagnostics?.length) return { kind: "refused", diagnostics };
-    return { kind: isSent && !REFUSALS.has(code) ? "unknown" : "failed", message };
+    const kind = isSent && !REFUSALS.has(code) ? "unknown" : "failed";
+    return { kind, message: withoutPlaces(message) };
   }
 }
 
@@ -139,11 +141,17 @@ export function createAttempts() {
 
 const FIELD_PATH = /^(?:\/resources\/0)?\/fields\/([^/]+)(?:\/|$)/;
 
+/** A place in the file means nothing to a person, and what is left without it isn't a sentence. */
+const PLACE = /\b0x[0-9a-f]+/i;
+const withoutPlaces = (text: string) =>
+  PLACE.test(text) ? "The game's data doesn't allow it." : text;
+
 export const asSentence = (text: string) => text.trim().replace(/([^.!?])$/, "$1.");
 
 /** What went wrong, with how to mend it. */
 export function diagnosticText({ message, suggested_fix }: AuthoringDiagnostic): string {
-  return [asSentence(message), suggested_fix?.trim()].filter(Boolean).join(" ");
+  const fix = suggested_fix?.trim() ?? "";
+  return [asSentence(withoutPlaces(message)), PLACE.test(fix) ? "" : fix].filter(Boolean).join(" ");
 }
 
 export interface PlacedDiagnostics {
@@ -171,10 +179,29 @@ export function placeDiagnostics(
 /** Longer than this, a suggestion's own words are cut. */
 const MAX_WORDS = 200;
 
+/** As `one_line` in `byte_suggestions.rs` allows, or a record's own name could get it refused. */
+const TURNS_TEXT = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const clip = (words: string) => {
-  const line = words.replace(/\s+/g, " ").trim();
-  return line.length > MAX_WORDS ? `${line.slice(0, MAX_WORDS - 1).trimEnd()}…` : line;
+  const line = words
+    .replace(TURNS_TEXT, "")
+    .replace(/[\s\p{Cc}]+/gu, " ")
+    .trim();
+  const letters = [...line];
+  if (letters.length <= MAX_WORDS) return line;
+  return `${letters
+    .slice(0, MAX_WORDS - 1)
+    .join("")
+    .trimEnd()}…`;
 };
+
+/** Whether a value has no words, only what is stored. */
+const isRaw = (value: FieldValue | undefined, field?: FieldDescriptor): boolean => {
+  if (value?.kind === "list") return value.value.some((item) => isRaw(item));
+  if (value?.kind === "bitset") return field?.field_type.kind !== "bitset";
+  if (value?.kind === "scaled_int") return value.value.display == null;
+  return value?.kind === "pointer" || value?.kind === "bytes";
+};
+type NamesOf = (field: FieldDescriptor) => readonly NameEntry[] | undefined;
 
 /** Each value by its label, as a person reads it. The runtime repeats these words on the suggestion. */
 function listValues(
@@ -182,12 +209,15 @@ function listValues(
   values: Readonly<Record<string, FieldValue>>,
   links: RefSourceValue | null,
   between: string,
+  namesOf: NamesOf = () => undefined,
 ): string {
   return fields
     .filter(({ name, display }) => Object.hasOwn(values, name) && !display?.technical)
     .map((field) => {
       const value = values[field.name];
-      return `${field.label}${between}${linkText(links, field, value) ?? shownValue(value, undefined, field)}`;
+      const names = namesOf(field);
+      if (isRaw(value, field) || (field.display?.names && !names)) return `${field.label} changed`;
+      return `${field.label}${between}${linkText(links, field, value) ?? shownValue(value, names, field)}`;
     })
     .join(", ");
 }
@@ -213,8 +243,9 @@ export const updateWords = (
   title: string,
   values: Readonly<Record<string, FieldValue>>,
   links: RefSourceValue | null,
+  namesOf?: NamesOf,
 ): string => {
-  const said = listValues(schema, values, links, " to ");
+  const said = listValues(schema, values, links, " to ", namesOf);
   return clip(`Change ${title}${said ? `: ${said}` : ""}`);
 };
 

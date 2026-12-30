@@ -734,3 +734,31 @@ describe("two suggestions that wait", () => {
     );
   });
 });
+
+describe("the title of a suggestion", () => {
+  it("calls a value by its name in the game", async () => {
+    const display = {
+      short_label: null,
+      group: null,
+      member: null,
+      names: "ages",
+      picture: null,
+      technical: false,
+    };
+    const names = Array.from({ length: 99 }, (_, i) => ({ value: i, name: `Year ${i} of Pell` }));
+    await open(
+      { entity_names: ({ project_id, rev, list }) => ({ project_id, rev, list, names }) },
+      undefined,
+      (schemas) =>
+        schemas.map((s) => ({
+          ...s,
+          fields: s.fields.map((f) => (f.name === "age" ? { ...f, display } : f)),
+        })),
+    );
+    await openRecord(/^Pell/);
+    await pick("Age", "year 7 of", /Year 7 of Pell/);
+    await pick("Home", "tall forge", /Tall Forge/);
+    press("Suggest changes");
+    await suggestion("Change Pell: Age to Year 7 of Pell, Home to Tall Forge");
+  });
+});

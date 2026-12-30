@@ -1,10 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
-import type { AuthoringDiagnostic, EntityResource, EntitySchema } from "../ipc/types";
+import type {
+  AuthoringDiagnostic,
+  EntityResource,
+  EntitySchema,
+  FieldDescriptor,
+  FieldType,
+  FieldValue,
+} from "../ipc/types";
 import {
   createAttempts,
   createWords,
   deleteWords,
+  diagnosticText,
   placeDiagnostics,
   recordAction,
   suggestRecord,
@@ -36,6 +44,21 @@ const LAMPS: EntitySchema = {
   ],
   operations: ["read", "update", "create", "delete"],
 };
+const GLOW = LAMPS.fields[1] as FieldDescriptor;
+const PLAIN = {
+  short_label: null,
+  group: null,
+  member: null,
+  names: null,
+  picture: null,
+  technical: false,
+};
+const LIST = {
+  kind: "list",
+  item_constraints: GLOW.constraints,
+  min_len: 0,
+  max_len: 3,
+} as const;
 const problem = (over: Partial<AuthoringDiagnostic> = {}): AuthoringDiagnostic => ({
   code: "FIELD_OUT_OF_RANGE",
   severity: "error",
@@ -266,5 +289,68 @@ describe("what a suggestion is called", () => {
     const words = createWords(LAMPS, { name: { kind: "text", value: "a\nb".repeat(200) } }, links);
     expect(words).not.toContain("\n");
     expect(words.length).toBeLessThanOrEqual(200);
+  });
+
+  it.each<[string, FieldType, FieldValue, string]>([
+    ["a pointer", { kind: "pointer" }, { kind: "pointer", value: 0x8123456 }, "changed"],
+    ["bytes", { kind: "bytes", len: 2 }, { kind: "bytes", value: [1, 171] }, "changed"],
+    [
+      "a list of flags",
+      { ...LIST, item_type: { kind: "bitset", bits: [] } },
+      { kind: "list", value: [{ kind: "bitset", value: 171 }] },
+      "changed",
+    ],
+    [
+      "an amount only the game can read",
+      { kind: "scaled_int", unit: null } as unknown as FieldType,
+      { kind: "scaled_int", value: { raw: 171 } } as FieldValue,
+      "changed",
+    ],
+    ["a named number", { kind: "u8" }, { kind: "u8", value: 45 }, "to Rope"],
+    [
+      "a list of them",
+      { ...LIST, item_type: { kind: "u8" } },
+      { kind: "list", value: [{ kind: "u8", value: 45 }] },
+      "to Rope",
+    ],
+  ])("never says %s as it is stored", (_, field_type, value, said) => {
+    const schema = {
+      ...LAMPS,
+      fields: [{ ...GLOW, name: "x", label: "Prize", field_type }],
+    };
+    const isNamed = said === "to Rope";
+    const rope = () => (isNamed ? [{ value: 45, name: "Rope" }] : undefined);
+    expect(updateWords(schema, "Pier", { x: value }, null, rope)).toBe(
+      `Change Pier: Prize ${said}`,
+    );
+  });
+
+  it("doesn't say the number while its name isn't known", () => {
+    const display = { ...PLAIN, names: "items" };
+    const schema = { ...LAMPS, fields: [{ ...GLOW, display }] };
+    expect(
+      updateWords(schema, "Pier", { glow: { kind: "u8", value: 45 } }, null, () => undefined),
+    ).toBe("Change Pier: Glow changed");
+  });
+
+  it("passes the runtime's rules for such words, whatever a record is called", () => {
+    const name = `\u202e${"\u{1f600}".repeat(300)}\u0007`;
+    const words = deleteWords(LAMPS, name);
+    expect(words).toMatch(/^Delete \u{1f600}+…$/u);
+    expect([...words]).toHaveLength(200);
+  });
+});
+
+describe("a problem that names a place in the file", () => {
+  it.each([
+    ["pointer site 0x81A3F0 holds 0x08123456", "Try 0x100.", "The game's data doesn't allow it."],
+    ["Glow 99 is too high", "Use 0x3F or less", "Glow 99 is too high."],
+  ])("is said without it: %s", (message, suggested_fix, said) => {
+    expect(diagnosticText(problem({ message, suggested_fix }))).toBe(said);
+  });
+
+  it("nor when the whole request failed", async () => {
+    const { result } = run([fail({ code: "INVALID_PARAMS", message: "bad header at 0x1F0" })]);
+    expect(await result).toMatchObject({ message: "The game's data doesn't allow it." });
   });
 });

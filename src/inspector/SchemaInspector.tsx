@@ -20,6 +20,7 @@ import {
   type RecordRef,
   type RecordView,
   isStillThere,
+  namesFor,
 } from "../outcome/model";
 import { scrollPaneTo } from "../outcome/showRow";
 import { latestRecords, usePreview } from "../outcome/usePreview";
@@ -393,7 +394,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     // One suggestion holds the whole draft, so none of it is saved without the rest.
     const linked = Object.entries(changedFields).filter(([name]) => isLink(name));
     const fields = { ...values, ...Object.fromEntries(linked) };
-    const ref = updateWords(p.schema, title, fields, links);
+    const views = shown.after ? [shown.before, shown.after] : [shown.before];
+    const ref = updateWords(p.schema, title, fields, links, (f) => namesFor(f, names, views));
     void suggestion.suggest({ ...suggested, ref, op: "update", fields });
   });
 

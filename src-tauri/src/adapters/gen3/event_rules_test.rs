@@ -360,3 +360,20 @@ async fn a_record_says_it_cant_move_to_another_map() {
             .is_some_and(|shown| shown.contains(why)));
     }
 }
+
+#[tokio::test]
+async fn a_door_the_game_aims_while_running_holds_no_other_door_in_place() {
+    let mut project = Project::new().await;
+    let aimed = json!({"map_id": link("0:1"), "x": u16_(1), "y": u16_(1), "dest_map": link("0:0"), "dest_warp": u8_(127)});
+    let away = json!({"dest_map": link("127:127"), "dest_warp": u8_(127)});
+    project
+        .save(json!([
+            create("d", "map_warps", aimed),
+            update("e", "map_warps", json!("0:1:0"), away)
+        ]))
+        .await;
+    project
+        .save(json!([delete("g", "map_warps", json!("0:0:0"))]))
+        .await;
+    assert_eq!(project.ids("map_warps", "0:0").await, Vec::<String>::new());
+}

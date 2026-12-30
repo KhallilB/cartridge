@@ -353,7 +353,8 @@ impl EventEditor<'_> {
                 let &[_, _, _, _, _, arrives, index, bank] = entry;
                 let to = (usize::from(bank), usize::from(index));
                 let is_itself = from == place && door == nth;
-                if to == place && usize::from(arrives) >= nth && !is_itself {
+                let is_aimed_later = self.cfg.special_warp_ids.contains(&arrives);
+                if to == place && usize::from(arrives) >= nth && !is_itself && !is_aimed_later {
                     let map = self.names.map_name(from.0, from.1);
                     doors.push(format!("{map} ({}:{}:{door})", from.0, from.1));
                 }

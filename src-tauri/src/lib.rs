@@ -181,6 +181,11 @@ fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunE
             eprintln!("{e}");
         }
     }
+    if let Some(workspaces) =
+        app.try_state::<Arc<runtime::source_workspace::SourceWorkspaceRegistry>>()
+    {
+        workspaces.shutdown_active_builds();
+    }
     if let Some(agent_host) = app.try_state::<Arc<agent::host::AgentHost>>() {
         tauri::async_runtime::block_on(agent_host.shut_down());
     }

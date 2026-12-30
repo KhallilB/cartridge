@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -106,11 +107,46 @@ struct RegisteredWorkspace {
     approved_profiles: BTreeMap<String, BuildProfile>,
 }
 
+#[derive(Clone)]
+struct ActiveBuildHandle {
+    cancel: CancellationToken,
+    #[cfg(unix)]
+    pgid: Option<libc::pid_t>,
+    #[cfg(windows)]
+    job: Arc<std::os::windows::io::OwnedHandle>,
+}
+
+impl ActiveBuildHandle {
+    fn terminate(&self) {
+        self.cancel.cancel();
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid {
+            // SAFETY: `pgid` was created by `process_group(0)` and remains tracked until disarmed.
+            unsafe {
+                let _ = libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            // SAFETY: `self.job` holds an open job handle for the tracked build process tree.
+            unsafe {
+                let _ = TerminateJobObject(self.job.as_raw_handle(), 1);
+            }
+        }
+    }
+}
+
+type ActiveBuildMap = Arc<RwLock<BTreeMap<u64, ActiveBuildHandle>>>;
+
 /// Locally approved source workspaces and build profiles, indexed by `project_id`.
 #[derive(Clone, Default)]
 pub struct SourceWorkspaceRegistry {
     inner: Arc<RwLock<BTreeMap<String, RegisteredWorkspace>>>,
     build_locks: Arc<RwLock<BTreeMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>,
+    active_builds: ActiveBuildMap,
+    next_build_id: Arc<AtomicU64>,
 }
 
 impl SourceWorkspaceRegistry {
@@ -193,6 +229,30 @@ impl SourceWorkspaceRegistry {
                 .entry(canonical_root.to_path_buf())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
         )
+    }
+
+    fn track_active_build(&self, handle: ActiveBuildHandle) -> u64 {
+        let id = self.next_build_id.fetch_add(1, Ordering::Relaxed);
+        let mut guard = self
+            .active_builds
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.insert(id, handle);
+        id
+    }
+
+    /// Terminates every tracked active workspace build process group (used on app exit).
+    pub fn shutdown_active_builds(&self) {
+        let handles: Vec<ActiveBuildHandle> = {
+            let mut guard = self
+                .active_builds
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *guard).into_values().collect()
+        };
+        for handle in handles {
+            handle.terminate();
+        }
     }
 }
 
@@ -567,6 +627,16 @@ pub async fn run_sandboxed_build(
     timeout_override: Option<Duration>,
     cancel: CancellationToken,
 ) -> Result<WorkspaceBuildResult, SourceWorkspaceError> {
+    run_sandboxed_build_tracked(workspace_root, profile, timeout_override, cancel, None).await
+}
+
+async fn run_sandboxed_build_tracked(
+    workspace_root: &Path,
+    profile: &BuildProfile,
+    timeout_override: Option<Duration>,
+    cancel: CancellationToken,
+    registry: Option<&SourceWorkspaceRegistry>,
+) -> Result<WorkspaceBuildResult, SourceWorkspaceError> {
     let canonical_root = canonicalize_workspace_root(workspace_root)?;
     validate_build_profile(&canonical_root, profile)?;
 
@@ -574,7 +644,13 @@ pub async fn run_sandboxed_build(
     let started = Instant::now();
     let deadline = tokio::time::Instant::now() + limit;
 
-    let mut proc = match BuildProcess::spawn(&profile.command, &profile.args, &canonical_root) {
+    let mut proc = match BuildProcess::spawn(
+        &profile.command,
+        &profile.args,
+        &canonical_root,
+        registry,
+        &cancel,
+    ) {
         Ok(proc) => proc,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(WorkspaceBuildResult {
@@ -632,7 +708,7 @@ pub async fn run_sandboxed_build(
     } else {
         tokio::select! {
             () = drain_both(&mut stdout_slot, &mut stderr_slot) => {
-                proc.disarm();
+                proc.terminate_remaining_descendants_and_disarm();
             }
             () = tokio::time::sleep_until(deadline) => {
                 timed_out = true;
@@ -704,13 +780,20 @@ struct BuildProcess {
     #[cfg(windows)]
     child: std::process::Child,
     #[cfg(windows)]
-    job: std::os::windows::io::OwnedHandle,
+    job: Arc<std::os::windows::io::OwnedHandle>,
+    tracking: Option<(u64, ActiveBuildMap)>,
     armed: bool,
 }
 
 impl BuildProcess {
     #[cfg(not(windows))]
-    fn spawn(command: &str, args: &[String], current_dir: &Path) -> io::Result<Self> {
+    fn spawn(
+        command: &str,
+        args: &[String],
+        current_dir: &Path,
+        registry: Option<&SourceWorkspaceRegistry>,
+        cancel: &CancellationToken,
+    ) -> io::Result<Self> {
         let mut cmd = Command::new(command);
         cmd.args(args)
             .current_dir(current_dir)
@@ -723,21 +806,36 @@ impl BuildProcess {
         let child = cmd.spawn()?;
         #[cfg(unix)]
         let pgid = child.id().map(u32::cast_signed);
+        let tracking = registry.map(|reg| {
+            let id = reg.track_active_build(ActiveBuildHandle {
+                cancel: cancel.clone(),
+                #[cfg(unix)]
+                pgid,
+            });
+            (id, Arc::clone(&reg.active_builds))
+        });
         Ok(Self {
             child,
             #[cfg(unix)]
             pgid,
+            tracking,
             armed: true,
         })
     }
 
     /// Starts suspended so the process joins the kill-on-close job before spawning any descendants.
     #[cfg(windows)]
-    fn spawn(command: &str, args: &[String], current_dir: &Path) -> io::Result<Self> {
+    fn spawn(
+        command: &str,
+        args: &[String],
+        current_dir: &Path,
+        registry: Option<&SourceWorkspaceRegistry>,
+        cancel: &CancellationToken,
+    ) -> io::Result<Self> {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
-        let job = create_kill_on_close_job()?;
+        let job = Arc::new(create_kill_on_close_job()?);
         let mut cmd = std::process::Command::new(command);
         cmd.args(args)
             .current_dir(current_dir)
@@ -748,15 +846,23 @@ impl BuildProcess {
         let child = cmd.spawn()?;
         let mut proc = Self {
             child,
-            job,
+            job: Arc::clone(&job),
+            tracking: None,
             armed: true,
         };
         if let Err(err) = proc.join_job_and_resume() {
             proc.kill_group_sync();
             let _ = proc.child.wait();
-            proc.armed = false;
+            proc.disarm();
             return Err(err);
         }
+        proc.tracking = registry.map(|reg| {
+            let id = reg.track_active_build(ActiveBuildHandle {
+                cancel: cancel.clone(),
+                job,
+            });
+            (id, Arc::clone(&reg.active_builds))
+        });
         Ok(proc)
     }
 
@@ -856,11 +962,25 @@ impl BuildProcess {
         {
             let _ = self.child.wait();
         }
-        self.armed = false;
+        self.disarm();
+    }
+
+    /// Reaps any detached descendants still in the process group / job before releasing the workspace.
+    fn terminate_remaining_descendants_and_disarm(&mut self) {
+        self.kill_group_sync();
+        self.disarm();
     }
 
     fn disarm(&mut self) {
         self.armed = false;
+        self.untrack();
+    }
+
+    fn untrack(&mut self) {
+        if let Some((id, active)) = self.tracking.take() {
+            let mut guard = active.write().unwrap_or_else(|e| e.into_inner());
+            guard.remove(&id);
+        }
     }
 }
 
@@ -869,6 +989,7 @@ impl Drop for BuildProcess {
         if self.armed {
             self.kill_group_sync();
         }
+        self.untrack();
     }
 }
 
@@ -1034,10 +1155,15 @@ pub fn register_source_workspace_commands(
                 let build_lock = workspaces.build_lock_for(&workspace_root);
                 let _build_permit = build_lock.lock().await;
 
-                let mut result =
-                    run_sandboxed_build(&workspace_root, &profile, None, CancellationToken::new())
-                        .await
-                        .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?;
+                let mut result = run_sandboxed_build_tracked(
+                    &workspace_root,
+                    &profile,
+                    None,
+                    CancellationToken::new(),
+                    Some(workspaces.as_ref()),
+                )
+                .await
+                .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?;
 
                 if !result.succeeded {
                     return to_json(&result);
@@ -2004,5 +2130,113 @@ src/legacy.c:77: error: undeclared identifier 'foo'
         assert!(result.succeeded);
         assert_eq!(result.artifact_sha256.as_deref(), Some(built_sha.as_str()));
         assert_eq!(result.committed_rev, Some(1));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn clean_exit_terminates_detached_background_descendant_with_redirected_stdio() {
+        let dir = TempDir::new().expect("tempdir");
+        let marker_pid_file = dir.path().join("detached_child.pid");
+        let script = dir.path().join("detach_and_exit.sh");
+        // Spawn a background descendant with stdio redirected so pipes reach EOF on parent exit.
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nsleep 30 </dev/null >/dev/null 2>&1 &\necho $! > \"{}\"\nexit 0\n",
+                marker_pid_file.display()
+            ),
+        )
+        .expect("write detach script");
+
+        let profile = BuildProfile {
+            id: "detach".into(),
+            label: "Detach Build".into(),
+            command: "/bin/sh".into(),
+            args: vec![script.to_string_lossy().into_owned()],
+            artifact_rel_path: "out.gba".into(),
+            timeout_secs: 15,
+        };
+
+        let result = run_sandboxed_build(dir.path(), &profile, None, CancellationToken::new())
+            .await
+            .expect("detached build result");
+        assert!(result.succeeded);
+        assert_eq!(result.exit_code, Some(0));
+
+        let pid: libc::pid_t = fs::read_to_string(&marker_pid_file)
+            .expect("read detached pid")
+            .trim()
+            .parse()
+            .expect("parse detached pid");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_process_exited(pid, "clean exit detached descendant cleanup");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_active_builds_terminates_in_flight_build_process_group() {
+        let data_dir = TempDir::new().expect("data dir");
+        let ws_dir = TempDir::new().expect("ws dir");
+        let base_rom = build_homebrew_rom();
+        let (reg, ctx, _emulator, workspaces) =
+            setup_workspace_runtime(data_dir.path(), &base_rom).await;
+
+        let marker_pid_file = ws_dir.path().join("shutdown_child.pid");
+        let script = ws_dir.path().join("long_build.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > \"{}\"\nwait\n",
+                marker_pid_file.display()
+            ),
+        )
+        .expect("write long build script");
+
+        workspaces
+            .register_workspace(
+                "proj-src",
+                ws_dir.path().to_path_buf(),
+                vec![BuildProfile {
+                    id: "long".into(),
+                    label: "Long Build".into(),
+                    command: "/bin/sh".into(),
+                    args: vec![script.to_string_lossy().into_owned()],
+                    artifact_rel_path: "build/game.gba".into(),
+                    timeout_secs: 30,
+                }],
+            )
+            .expect("register workspace");
+
+        let reg_clone = Arc::clone(&reg);
+        let ctx_clone = ctx.clone();
+        let build_task = tokio::spawn(async move {
+            reg_clone
+                .dispatch(
+                    "workspace_build",
+                    json!({"project_id": "proj-src", "profile_id": "long", "reload_emulator": false}),
+                    &ctx_clone,
+                )
+                .await
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut grandchild_pid = None;
+        while Instant::now() < deadline {
+            if let Ok(text) = fs::read_to_string(&marker_pid_file) {
+                if let Ok(pid) = text.trim().parse::<libc::pid_t>() {
+                    grandchild_pid = Some(pid);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let pid = grandchild_pid.expect("grandchild pid should appear while build is running");
+
+        workspaces.shutdown_active_builds();
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_process_exited(pid, "shutdown_active_builds");
+
+        let _ = tokio::time::timeout(Duration::from_secs(2), build_task).await;
     }
 }

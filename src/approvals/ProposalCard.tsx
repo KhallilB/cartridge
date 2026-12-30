@@ -36,6 +36,7 @@ import {
   parseProposalPayload,
   patchesToShow,
   recordEditsIn,
+  stagedByPlayer,
 } from "./model";
 import { approveWords, nameOf, peopleIn, personAt } from "./people";
 import { usePointedCard } from "./pointedAt";
@@ -48,7 +49,6 @@ import {
   commitEdit,
   revisionOf,
   stageEdits,
-  stagedByPlayer,
   whyNotSaved,
 } from "./versionActions";
 import "./approvals.css";
@@ -199,12 +199,13 @@ export function ProposalCard(p: ProposalCardProps) {
     latestNewer.current = newer;
   }, [newer]);
   const inBytes = payload?.kind === "byte_patches" ? payload : null;
+  const bundle = payload?.kind === "bundle" ? payload : null;
   const description = inBytes?.description ?? null;
   const people = peopleIn(records);
   const named = (records.length > 1 ? undefined : p.subject) ?? nameOf(people);
   const unnamed = payload ? SUBJECTS[payload.kind] : "this game";
   const subject = named ?? unnamed;
-  const words = description?.whatChanges;
+  const words = bundle?.words ?? description?.whatChanges;
   const title = words ?? named ?? unnamed.charAt(0).toUpperCase() + unnamed.slice(1);
   const changes = records.reduce((sum, { changeCount }) => sum + changeCount, 0);
   const listsRecords = records.length > 0 && records.every(({ schema }) => schema);
@@ -465,14 +466,15 @@ export function ProposalCard(p: ProposalCardProps) {
   const article = (
     <article
       ref={card}
+      data-proposal={proposal.id}
       {...pointing}
       // Half-typed text stays in it.
       hidden={isFolded}
       tabIndex={-1}
       className="crt-proposal-card"
       aria-label={
-        inBytes
-          ? `Suggestion: ${title}`
+        inBytes || bundle
+          ? `${bundle && isOwn ? "Your suggestion" : "Suggestion"}: ${title}`
           : `${isOwn ? "Your change to" : "Suggestion for"} ${subject}`
       }
       // Turned down, it lifts away. Approved, it goes into the game below it.
@@ -528,8 +530,18 @@ export function ProposalCard(p: ProposalCardProps) {
           />
         </>
       )}
-      {payload && payload.kind !== "record_edits" && payload.kind !== "byte_patches" && (
+      {payload && payload.kind !== "record_edits" && payload.kind !== "byte_patches" && !bundle && (
         <p className="crt-proposal-summary">{summarize(payload, p.checkpoints)}</p>
+      )}
+      {bundle && !isOwn && (
+        <>
+          <p className="crt-proposal-summary">
+            These are the agent's words. Cartridge can't check them.
+          </p>
+          <ShowBytes>
+            <ByteChange {...made} patches={bundle.patches} onOpenBytes={p.onOpenBytes} />
+          </ShowBytes>
+        </>
       )}
       {inBytes && description && (
         <WhatChanges {...made} patches={inBytes.patches} parts={description.parts} />

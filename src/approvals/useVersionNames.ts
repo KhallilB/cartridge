@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import { parseVersionNames } from "../ipc/contracts";
 import type { VersionName } from "../ipc/types";
+import { bundleWords } from "./model";
 
 /** The most versions the runtime names in one reply. */
 const PAGE = 200;
@@ -60,7 +61,10 @@ export function useVersionNames(
         asking.current = null;
         setHeld((prev) => {
           const known = prev.projectId === projectId ? prev.names : NO_VERSION_NAMES;
-          const added = versions.map((version) => [version.rev, version] as const);
+          const added = versions.map((version) => {
+            const name = bundleWords(version.name) ?? version.name;
+            return [version.rev, { ...version, name }] as const;
+          });
           return { projectId, names: new Map([...known, ...added]) };
         });
       });

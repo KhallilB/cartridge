@@ -1,8 +1,8 @@
 import type { StatusTone } from "@kb.ui/react";
 import type { ReactNode } from "react";
-import { OLDER_APPROVED, wasReplaced } from "../approvals/model";
+import { OLDER_APPROVED, stagedByPlayer, wasReplaced } from "../approvals/model";
 import { SUBJECTS, summarize, useSuggestionWords } from "../approvals/suggestionWords";
-import { APPROVED_WITH_EDITS, stagedByPlayer } from "../approvals/versionActions";
+import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import { type StudioEvent, parseProposalList } from "../ipc/contracts";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";

@@ -1,7 +1,6 @@
 import { buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { ProposalSummary } from "../ipc/types";
 import { KEPT_OLDER, type RecordEdit, buildRevertProposePayload } from "./model";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -23,10 +22,6 @@ export function whyNotSaved(error: unknown): string {
 
 let requestSeq = 1;
 export const newRequestId = (prefix: "edit" | "undo") => `${prefix}-${Date.now()}-${requestSeq++}`;
-
-/** The player's own edits and undos are staged too, a moment before they are saved. */
-export const stagedByPlayer = (p: ProposalSummary) =>
-  /^(edit|undo)-\d+-\d+(?::kept:.+)?$/.test(p.request_id);
 
 /** Stored with the original suggestion once an edited version of it was approved instead. */
 export const APPROVED_WITH_EDITS = "Approved with edits";

@@ -75,6 +75,7 @@ pub(crate) fn plan_sprite_import(
     base_rom: &[u8],
     set_id: &str,
     config: &PictureSetConfig,
+    picture_sets: &BTreeMap<String, PictureSetConfig>,
     id: u32,
     spec: &AssetSpec,
     free_space: &[FreeSpaceRange],
@@ -94,7 +95,16 @@ pub(crate) fn plan_sprite_import(
             rom, base_rom, set_id, set, id, index, spec, free_space, session,
         ),
         PictureSetConfig::ObjectSprites(set) => import_object_sprite(
-            rom, base_rom, set_id, set, id, index, spec, free_space, session,
+            rom,
+            base_rom,
+            set_id,
+            set,
+            picture_sets,
+            id,
+            index,
+            spec,
+            free_space,
+            session,
         ),
     }
 }
@@ -201,6 +211,7 @@ fn import_object_sprite(
     base_rom: &[u8],
     set_id: &str,
     set: &ObjectSprites,
+    picture_sets: &BTreeMap<String, PictureSetConfig>,
     id: u32,
     index: usize,
     spec: &AssetSpec,
@@ -214,7 +225,7 @@ fn import_object_sprite(
         verify_retained_entry_bytes(
             rom,
             base_rom,
-            set,
+            picture_sets,
             layout.entry_offset,
             base_layout.entry_offset,
         )
@@ -222,9 +233,9 @@ fn import_object_sprite(
         if layout.entry_offset != base_layout.entry_offset {
             verify_descendant_span(base_rom, free_space, layout.entry_offset, SPRITE_SIZE)?;
         }
-        let cur_frames_len = verified_frame_table_len(rom, set, &layout)
+        let cur_frames_len = verified_frame_table_len(rom, picture_sets, &layout)
             .map_err(|reason| frame_table_diag(set_id, id, reason))?;
-        let base_frames_len = verified_frame_table_len(base_rom, set, &base_layout)
+        let base_frames_len = verified_frame_table_len(base_rom, picture_sets, &base_layout)
             .map_err(|reason| frame_table_diag(set_id, id, reason))?;
         if cur_frames_len != base_frames_len {
             return Err(AdapterError::CodecError(format!(
@@ -281,7 +292,7 @@ fn import_object_sprite(
         ));
     }
 
-    let sharing = object_sprite_sharing(rom, set, index, &layout);
+    let sharing = object_sprite_sharing(rom, picture_sets, set_id, set, index, &layout);
     let existing_pal = rom_slice(rom, layout.palette_offset, BYTES_PER_PALETTE)?;
     let palette_changed = encoded.palette_bgr555.as_slice() != existing_pal;
     if palette_changed && sharing.palette_tag_users > 1 {
@@ -302,7 +313,7 @@ fn import_object_sprite(
 
     let mut patches = Vec::new();
     let tiles_offset = if need_new_entry {
-        let frame_table_len = verified_frame_table_len(rom, set, &layout)
+        let frame_table_len = verified_frame_table_len(rom, picture_sets, &layout)
             .map_err(|reason| frame_table_diag(set_id, id, reason))?;
         let new_tiles_offset = session
             .allocate_default(encoded.tiles_4bpp.len())
@@ -332,7 +343,7 @@ fn import_object_sprite(
         });
         new_tiles_offset
     } else if need_new_frames {
-        let frame_table_len = verified_frame_table_len(rom, set, &layout)
+        let frame_table_len = verified_frame_table_len(rom, picture_sets, &layout)
             .map_err(|reason| frame_table_diag(set_id, id, reason))?;
         let new_tiles_offset = session
             .allocate_default(encoded.tiles_4bpp.len())
@@ -445,7 +456,9 @@ fn contiguous_frame_span(rom: &[u8], layout: &ObjectSpriteLayout) -> Range<usize
 
 fn object_sprite_sharing(
     rom: &[u8],
-    set: &ObjectSprites,
+    picture_sets: &BTreeMap<String, PictureSetConfig>,
+    target_set_id: &str,
+    target_set: &ObjectSprites,
     target_index: usize,
     target: &ObjectSpriteLayout,
 ) -> ObjectSpriteSharing {
@@ -453,23 +466,37 @@ fn object_sprite_sharing(
     let mut frames_shared = false;
     let mut palette_tag_users = 1usize;
     let target_span = contiguous_frame_span(rom, target);
-    for idx in 0..set.count {
-        if idx == target_index {
+    for (other_set_id, other_cfg) in picture_sets {
+        let PictureSetConfig::ObjectSprites(other_set) = other_cfg else {
             continue;
-        }
-        if let Ok(entry_off) = set.entry_offset(rom, idx) {
-            if entry_off == target.entry_offset {
-                entry_shared = true;
+        };
+        for idx in 0..other_set.count {
+            if other_set_id == target_set_id && idx == target_index {
+                continue;
             }
-            if let Ok(entry) = rom_slice(rom, entry_off, SPRITE_SIZE) {
-                if u16_at(entry, 2).ok() == Some(target.palette_tag) {
-                    palette_tag_users = palette_tag_users.saturating_add(1);
+            if let Ok(entry_off) = other_set.entry_offset(rom, idx) {
+                if entry_off == target.entry_offset {
+                    entry_shared = true;
                 }
-            }
-            if let Ok(other) = set.resolve_sprite(rom, idx) {
-                let other_span = contiguous_frame_span(rom, &other);
-                if other_span.start < target_span.end && target_span.start < other_span.end {
-                    frames_shared = true;
+                let mut counted_pal = false;
+                if let Ok(other) = other_set.resolve_sprite(rom, idx) {
+                    if other.palette_entry_offset == target.palette_entry_offset
+                        || other.palette_offset == target.palette_offset
+                    {
+                        palette_tag_users = palette_tag_users.saturating_add(1);
+                        counted_pal = true;
+                    }
+                    let other_span = contiguous_frame_span(rom, &other);
+                    if other_span.start < target_span.end && target_span.start < other_span.end {
+                        frames_shared = true;
+                    }
+                }
+                if !counted_pal && other_set.palettes == target_set.palettes {
+                    if let Ok(entry) = rom_slice(rom, entry_off, SPRITE_SIZE) {
+                        if u16_at(entry, 2).ok() == Some(target.palette_tag) {
+                            palette_tag_users = palette_tag_users.saturating_add(1);
+                        }
+                    }
                 }
             }
         }
@@ -481,30 +508,39 @@ fn object_sprite_sharing(
     }
 }
 
-/// Upper byte bound for an animation-pointer table so scanning never spills into adjacent tables.
-fn anim_table_upper_bound(rom: &[u8], set: &ObjectSprites, anims_off: usize) -> usize {
+/// Upper byte bound for an animation-pointer table across all configured `ObjectSprites` sets.
+fn anim_table_upper_bound(
+    rom: &[u8],
+    picture_sets: &BTreeMap<String, PictureSetConfig>,
+    anims_off: usize,
+) -> usize {
     let mut bound = rom.len();
     let mut tighten = |candidate: usize| {
         if candidate > anims_off && candidate < bound {
             bound = candidate;
         }
     };
-    for idx in 0..set.count {
-        if let Ok(entry_off) = set.entry_offset(rom, idx) {
-            tighten(entry_off);
-            if let Ok(entry) = rom_slice(rom, entry_off, SPRITE_SIZE) {
-                if let Ok(ptr) = u32_at(entry, 24) {
-                    if ptr != 0 {
-                        if let Ok(off) = gba_ptr_to_offset(ptr, rom.len()) {
-                            tighten(off);
+    for cfg in picture_sets.values() {
+        let PictureSetConfig::ObjectSprites(set) = cfg else {
+            continue;
+        };
+        for idx in 0..set.count {
+            if let Ok(entry_off) = set.entry_offset(rom, idx) {
+                tighten(entry_off);
+                if let Ok(entry) = rom_slice(rom, entry_off, SPRITE_SIZE) {
+                    if let Ok(ptr) = u32_at(entry, 24) {
+                        if ptr != 0 {
+                            if let Ok(off) = gba_ptr_to_offset(ptr, rom.len()) {
+                                tighten(off);
+                            }
                         }
                     }
                 }
             }
-        }
-        if let Ok(other) = set.resolve_sprite(rom, idx) {
-            tighten(other.frames_offset);
-            tighten(other.tiles_offset);
+            if let Ok(other) = set.resolve_sprite(rom, idx) {
+                tighten(other.frames_offset);
+                tighten(other.tiles_offset);
+            }
         }
     }
     bound
@@ -513,7 +549,7 @@ fn anim_table_upper_bound(rom: &[u8], set: &ObjectSprites, anims_off: usize) -> 
 /// Computes the verified byte length of an object sprite's contiguous `SpriteFrameImage` table.
 fn verified_frame_table_len(
     rom: &[u8],
-    set: &ObjectSprites,
+    picture_sets: &BTreeMap<String, PictureSetConfig>,
     layout: &ObjectSpriteLayout,
 ) -> Result<usize, String> {
     let frame0 = rom_slice(rom, layout.frames_offset, ENTRY_SIZE)
@@ -559,7 +595,7 @@ fn verified_frame_table_len(
     if anims_ptr != 0 {
         let anims_off = gba_ptr_to_offset(anims_ptr, rom.len())
             .map_err(|err| format!("invalid anims table pointer: {err}"))?;
-        let anim_bound = anim_table_upper_bound(rom, set, anims_off);
+        let anim_bound = anim_table_upper_bound(rom, picture_sets, anims_off);
         for slot in 0..MAX_ANIM_ENTRIES {
             let Some(slot_off) = slot.checked_mul(4).and_then(|d| anims_off.checked_add(d)) else {
                 break;
@@ -916,8 +952,8 @@ pub(crate) fn live_picture_free_space_spans(
             PictureSetConfig::ObjectSprites(set) => {
                 for index in 0..set.count {
                     if let Ok(layout) = set.resolve_sprite(rom, index) {
-                        let frames_len =
-                            verified_frame_table_len(rom, set, &layout).unwrap_or(ENTRY_SIZE);
+                        let frames_len = verified_frame_table_len(rom, picture_sets, &layout)
+                            .unwrap_or(ENTRY_SIZE);
                         maybe_push(layout.entry_offset, SPRITE_SIZE);
                         maybe_push(layout.frames_offset, frames_len);
                         if let Ok(frame_spans) =
@@ -953,7 +989,7 @@ pub(crate) fn live_picture_free_space_spans(
 fn verify_retained_entry_bytes(
     rom: &[u8],
     base: &[u8],
-    set: &ObjectSprites,
+    picture_sets: &BTreeMap<String, PictureSetConfig>,
     cur_entry_offset: usize,
     orig_entry_offset: usize,
 ) -> Result<(), String> {
@@ -973,7 +1009,7 @@ fn verify_retained_entry_bytes(
     }
     let anims_off = gba_ptr_to_offset(anims_ptr, base.len())
         .map_err(|e| format!("invalid base anims table pointer: {e}"))?;
-    let anim_bound = anim_table_upper_bound(base, set, anims_off);
+    let anim_bound = anim_table_upper_bound(base, picture_sets, anims_off);
     for slot in 0..MAX_ANIM_ENTRIES {
         let Some(slot_off) = slot.checked_mul(4).and_then(|d| anims_off.checked_add(d)) else {
             break;
@@ -1159,7 +1195,7 @@ pub(crate) fn verify_picture_free_space_integrity(
                     verify_retained_entry_bytes(
                         rom,
                         base,
-                        set,
+                        picture_sets,
                         cur.entry_offset,
                         orig.entry_offset,
                     )
@@ -1167,7 +1203,8 @@ pub(crate) fn verify_picture_free_space_integrity(
                     if cur.entry_offset != orig.entry_offset {
                         check_span(set_id, cur.entry_offset, SPRITE_SIZE)?;
                     }
-                    let orig_frames_len = match verified_frame_table_len(base, set, &orig) {
+                    let orig_frames_len = match verified_frame_table_len(base, picture_sets, &orig)
+                    {
                         Ok(len) => len,
                         Err(e) if cur.frames_offset != orig.frames_offset => {
                             return Err(format!("picture set '{set_id}' base {index}: {e}"));
@@ -1185,7 +1222,7 @@ pub(crate) fn verify_picture_free_space_integrity(
                             continue;
                         }
                     };
-                    let cur_frames_len = verified_frame_table_len(rom, set, &cur)
+                    let cur_frames_len = verified_frame_table_len(rom, picture_sets, &cur)
                         .map_err(|e| format!("picture set '{set_id}' {index}: {e}"))?;
                     if cur_frames_len != orig_frames_len {
                         return Err(format!(
@@ -2675,5 +2712,104 @@ mod tests {
         assert!(!adapter
             .match_rom_with_base(&header, &tampered, Some(prov))
             .is_matched());
+    }
+
+    #[test]
+    fn import_object_sprite_detects_sharing_across_multiple_picture_sets() {
+        let (base_rom, base_adapter, base_sha) = sprite_fixture(true);
+        // Split map_people into two separate 1-sprite ObjectSprites sets that both reference
+        // OW_ENTRY_SHARED_AT (and OW_TAG_SHARED).
+        let mut profile = base_adapter.profile().clone();
+        profile.picture_sets.remove("map_people");
+        profile.picture_sets.insert(
+            "overworld_a".to_string(),
+            PictureSetConfig::ObjectSprites(ObjectSprites {
+                sprites: OW_SPRITES_AT,
+                count: 1,
+                palettes: OW_PALS_AT,
+                palette_count: 2,
+            }),
+        );
+        profile.picture_sets.insert(
+            "overworld_b".to_string(),
+            PictureSetConfig::ObjectSprites(ObjectSprites {
+                sprites: OW_SPRITES_AT + 4,
+                count: 1,
+                palettes: OW_PALS_AT,
+                palette_count: 2,
+            }),
+        );
+        let adapter = Gen3Adapter::from_profile(profile).expect("rebuild split sets adapter");
+        let prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base_rom,
+        };
+
+        let before_b = adapter.picture(&base_rom, "overworld_b", 0).expect("set b");
+
+        // Changing palette on overworld_a must fail closed because overworld_b shares the tag.
+        let mut new_pal_rgba = vec![0u8; 16 * 32 * 4];
+        for px in new_pal_rgba.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[200, 40, 220, 255]);
+        }
+        let err = adapter
+            .import_sprite(
+                &base_rom,
+                "overworld_a",
+                0,
+                &AssetSpec {
+                    input: AssetInput::Rgba {
+                        width: 16,
+                        height: 32,
+                        bytes: new_pal_rgba,
+                    },
+                    palette_mode: PaletteMode::Quantize,
+                    vram_safe_lz77: true,
+                },
+                Some(prov),
+            )
+            .expect_err("reject palette change shared with another picture set");
+        let SpriteImportError::Diagnostics(diags) = err else {
+            panic!("expected Diagnostics, got {err:?}");
+        };
+        assert_eq!(diags[0].code, "SHARED_PALETTE_TAG");
+
+        // PreservePalette import into overworld_a must detach without modifying overworld_b.
+        let existing_pal = adapter
+            .picture_palette(&base_rom, "overworld_a", 0)
+            .expect("palette");
+        let pal_rgba = decode_bgr555_palette(&base_palette_bytes()).expect("decode pal");
+        let mut rgba = vec![0u8; 16 * 32 * 4];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&pal_rgba[8..12]);
+        }
+        let plan = adapter
+            .import_sprite(
+                &base_rom,
+                "overworld_a",
+                0,
+                &AssetSpec {
+                    input: AssetInput::Rgba {
+                        width: 16,
+                        height: 32,
+                        bytes: rgba,
+                    },
+                    palette_mode: PaletteMode::PreservePalette {
+                        palette_bgr555: existing_pal,
+                    },
+                    vram_safe_lz77: true,
+                },
+                Some(prov),
+            )
+            .expect("detach overworld_a across sets");
+        let patched = apply_patches(&base_rom, &plan.patches);
+        assert_eq!(
+            adapter.picture(&patched, "overworld_a", 0).expect("set a"),
+            plan.preview
+        );
+        assert_eq!(
+            adapter.picture(&patched, "overworld_b", 0).expect("set b"),
+            before_b
+        );
     }
 }

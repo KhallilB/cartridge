@@ -407,6 +407,7 @@ impl Gen3Adapter {
             base_rom,
             set_name,
             config,
+            &self.profile.picture_sets,
             id,
             spec,
             &self.profile.free_space,

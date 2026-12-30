@@ -129,6 +129,17 @@ describe("A still picture of a map", () => {
   });
 
   it("isn't drawn again for pictures it already has", async () => {
+    // jsdom has none, and without it no picture can be read.
+    vi.stubGlobal(
+      "ImageData",
+      class {
+        constructor(
+          readonly data: Uint8ClampedArray,
+          readonly width: number,
+          readonly height: number,
+        ) {}
+      },
+    );
     const { still, moved } = await start([], (name, found) => {
       if (name !== "map_look") return found;
       const { look, ...more } = found as { look: { marks: object[] } };
@@ -137,9 +148,11 @@ describe("A still picture of a map", () => {
       return { ...more, look: { ...look, marks } };
     });
     const records = await moved(4);
+    copied = [];
     const { rerender } = render(still(records));
-    await waitFor(() => expect(frames.at(-1)?.length).toBeGreaterThan(0));
-    await rest();
+    // The map is drawn before its pictures are read. Each of those is one dot wide.
+    const isIn = (from: unknown) => (from as HTMLCanvasElement).width === 1;
+    await waitFor(() => expect(copied.some(isIn)).toBe(true));
     const drawn = frames.length;
     rerender(still(records));
     await rest();

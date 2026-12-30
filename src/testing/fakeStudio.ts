@@ -561,6 +561,16 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     status: async () => agentStatus,
     testConnection: async (input) => ({ ok: true, provider: input.provider, model: input.model }),
     findLocalModels: async () => [],
+    listModels: async () => ({
+      partial: false,
+      models: ["Orchard", "Lantern", "Tidepool"].map((name) => ({
+        id: `made-up-${name.toLowerCase()}`,
+        name: `Made Up ${name}`,
+        isDefault: false,
+        efforts: [],
+        defaultEffort: null,
+      })),
+    }),
     cancelTurn: async () => {
       cancelled = true;
       return true;

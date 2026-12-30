@@ -469,6 +469,80 @@ async fn testing_a_connection_never_changes_the_saved_settings() {
 }
 
 #[tokio::test]
+async fn the_model_list_uses_the_key_saved_for_that_address_only() {
+    let (dir, host, _writer, events) = setup_host("list-models").await;
+    let app = Router::new().route(
+        "/v1/models",
+        get(|headers: HeaderMap| async move {
+            assert!(headers.get("x-api-key").is_some_and(|k| k == "made-up-key"));
+            Json(json!({"data": [{"id": "made-up-model"}]}))
+        }),
+    );
+    let base_url = spawn_mock(app).await;
+    let saved = host
+        .configure(AgentConfigureInput {
+            provider: ProviderKind::Anthropic,
+            model: "my-own-model".into(),
+            base_url: Some(base_url.clone()),
+            api_key: Some("made-up-key".into()),
+        })
+        .expect("configure");
+    let mut rx = events.subscribe();
+    let ask = |base_url: &str| {
+        host.list_models(AgentConfigureInput {
+            provider: ProviderKind::Anthropic,
+            model: String::new(),
+            base_url: Some(base_url.into()),
+            api_key: None,
+        })
+    };
+
+    let models = ask(&base_url).await.expect("listed");
+    assert_eq!(models.models[0].id, "made-up-model");
+    // Another address has no saved key, so nothing is sent to it.
+    let err = ask(&format!("{base_url}/other")).await.expect_err("no key");
+    assert_eq!(err.code(), "INVALID_PARAMS");
+    assert_eq!(host.status().expect("status"), saved);
+    assert!(rx.try_recv().is_err(), "listing tells nobody");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct LockedKeychain;
+
+impl SecretStore for LockedKeychain {
+    fn get_secret(&self, _: &str) -> Result<Option<String>, AgentError> {
+        Err(AgentError::Keychain(
+            "Platform secure storage failure: -25308".into(),
+        ))
+    }
+    fn set_secret(&self, _: &str, _: &str) -> Result<(), AgentError> {
+        unreachable!("listing saves nothing")
+    }
+    fn delete_secret(&self, _: &str) -> Result<(), AgentError> {
+        unreachable!("listing saves nothing")
+    }
+}
+
+#[tokio::test]
+async fn a_locked_keychain_is_said_in_plain_words() {
+    let (dir, host, ..) = setup_host_with("list-locked", Arc::new(LockedKeychain)).await;
+    let err = host
+        .list_models(AgentConfigureInput {
+            provider: ProviderKind::Anthropic,
+            model: String::new(),
+            base_url: None,
+            api_key: None,
+        })
+        .await
+        .expect_err("no key");
+    assert_eq!(
+        err.to_string(),
+        "Couldn't read the saved key from the keychain. Unlock it, or type the key again."
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn includes_project_id_in_provider_context_and_blocks_control_tools_before_dispatch() {
     use crate::runtime::registry::{CommandMeta, RiskLevel};
     use std::sync::atomic::AtomicBool;

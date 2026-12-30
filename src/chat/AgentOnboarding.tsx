@@ -4,6 +4,7 @@ import type { AgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentConfigureInput, AgentStatus, LocalModel, ProviderKind } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
+import { ModelBox } from "./ModelBox";
 import "./chat.css";
 
 const PROVIDER_OPTIONS: readonly { value: ProviderKind; label: string }[] = [
@@ -15,6 +16,16 @@ const PROVIDER_OPTIONS: readonly { value: ProviderKind; label: string }[] = [
 
 const isProviderKind = (v: string | null): v is ProviderKind =>
   PROVIDER_OPTIONS.some((o) => o.value === v);
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+function isOnThisComputer(address: string): boolean {
+  try {
+    return LOOPBACK.has(new URL(address).hostname);
+  } catch {
+    return false;
+  }
+}
 
 function validateBaseUrl(provider: ProviderKind, raw: string): string | null {
   const value = raw.trim();
@@ -30,9 +41,7 @@ function validateBaseUrl(provider: ProviderKind, raw: string): string | null {
     return "Endpoint URL is not valid.";
   }
   if (parsed.username || parsed.password) return "Endpoint URL must not contain credentials.";
-  const host = parsed.hostname;
-  const loopback =
-    host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+  const loopback = LOOPBACK.has(parsed.hostname);
   if (!(parsed.protocol === "https:" || (parsed.protocol === "http:" && loopback))) {
     return "Endpoint URL must use https (or http only for localhost/127.0.0.1).";
   }
@@ -61,10 +70,16 @@ export function AgentOnboarding({
   const [notice, setNotice] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [localModels, setLocalModels] = useState<readonly LocalModel[] | null>(null);
+  /** Counts changes of provider, key and address, to drop a model list read before one. */
+  const [source, setSource] = useState(0);
+  /** Whether the key box holds anything. The key itself stays out of state. */
+  const [hasTypedKey, setHasTypedKey] = useState(false);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
   const providerRef = useRef(provider);
   const searchSeqRef = useRef(0);
   const editsRef = useRef(0);
+  /** Settles when the last save has ended, well or not. */
+  const savingRef = useRef<Promise<unknown>>(Promise.resolve());
   providerRef.current = provider;
 
   useEffect(() => {
@@ -80,11 +95,43 @@ export function AgentOnboarding({
 
   const clearSecretInput = () => {
     if (apiKeyRef.current) apiKeyRef.current.value = "";
+    setHasTypedKey(false);
   };
 
   const noteEdit = () => {
     editsRef.current += 1;
     setSaved(false);
+  };
+
+  const forgetList = () => setSource((count) => count + 1);
+
+  // Entering the model box must never send a typed key to a typed address.
+  const address = baseUrl.trim();
+  const isSaved =
+    !hasTypedKey &&
+    initialStatus?.configured === true &&
+    initialStatus.provider === provider &&
+    // As the desktop stores it, with no slash at the end.
+    (initialStatus.base_url ?? "") === address.replace(/\/+$/, "");
+  const isDefault = !address && provider !== "open_ai_compatible";
+  const readsOnEntry = isDefault || isSaved || isOnThisComputer(address);
+
+  /** Rejects with the words to show under the model box. */
+  const listModels = async () => {
+    const urlError = validateBaseUrl(provider, baseUrl);
+    if (urlError) throw urlError;
+    const key = apiKeyRef.current?.value.trim() || null;
+    try {
+      // A key being saved isn't in the keychain yet.
+      await savingRef.current;
+      const base_url = baseUrl.trim() || null;
+      return await agent.listModels({ provider, model, base_url, api_key: key });
+    } catch (err) {
+      const { code, message } = parseErrorPayload(err);
+      // Refused before anything was sent: there is no typed key, and none saved for this address.
+      const needsKey = code === "INVALID_PARAMS" && !key && provider !== "open_ai_compatible";
+      throw needsKey ? "Enter an API key to list models." : `Couldn't list models. ${message}`;
+    }
   };
 
   const readForm = (): AgentConfigureInput | null => {
@@ -119,7 +166,9 @@ export function AgentOnboarding({
       if (!input) return;
       clearSecretInput();
       const edits = editsRef.current;
-      onConfigured(await agent.configure(input));
+      const save = agent.configure(input);
+      savingRef.current = save.catch(() => {});
+      onConfigured(await save);
       // An edit made meanwhile isn't saved.
       setSaved(editsRef.current === edits);
     } catch (err) {
@@ -169,7 +218,10 @@ export function AgentOnboarding({
 
   const applyLocalModel = (found: LocalModel) => {
     // A key typed for another endpoint must not go to this one.
-    if (found.baseUrl !== baseUrl.trim()) clearSecretInput();
+    if (found.baseUrl !== baseUrl.trim()) {
+      clearSecretInput();
+      forgetList();
+    }
     noteEdit();
     setModel(found.model);
     setBaseUrl(found.baseUrl);
@@ -214,6 +266,7 @@ export function AgentOnboarding({
             // The old endpoint would otherwise receive the new provider's key, and vice versa.
             setBaseUrl("");
             clearSecretInput();
+            forgetList();
           }}
         />
         {provider === "open_ai_compatible" && (
@@ -252,22 +305,13 @@ export function AgentOnboarding({
           </div>
         )}
         <Input
-          label="Model"
-          size="sm"
-          value={model}
-          onChange={(e) => {
-            setModel(e.target.value);
-            setNotice(null);
-          }}
-          placeholder={provider === "anthropic" ? "claude-sonnet-4-20250514" : "gpt-4.1"}
-        />
-        <Input
           label="Endpoint URL (optional)"
           size="sm"
           value={baseUrl}
           onChange={(e) => {
             setBaseUrl(e.target.value);
             setNotice(null);
+            forgetList();
           }}
           placeholder={
             provider === "open_ai_compatible" ? "http://127.0.0.1:11434/v1" : "Default endpoint"
@@ -279,10 +323,27 @@ export function AgentOnboarding({
           type="password"
           size="sm"
           autoComplete="off"
-          onChange={() => setNotice(null)}
+          onChange={(e) => {
+            setHasTypedKey(Boolean(e.target.value.trim()));
+            setNotice(null);
+            forgetList();
+          }}
           placeholder={
             initialStatus?.has_key ? "Saved in keychain (leave blank to keep)" : "sk-..."
           }
+        />
+        <ModelBox
+          value={model}
+          source={source}
+          readsOnEntry={readsOnEntry}
+          load={listModels}
+          placeholder={provider === "anthropic" ? "claude-sonnet-4-20250514" : "gpt-4.1"}
+          onChange={(next) => {
+            setModel(next);
+            setNotice(null);
+            // A pick from the list raises no change event on the form.
+            noteEdit();
+          }}
         />
         <div className="crt-agent-actions">
           <Button type="submit" variant="primary" size="sm" loading={busy === "saving"}>

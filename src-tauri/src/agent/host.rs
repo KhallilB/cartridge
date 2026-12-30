@@ -18,7 +18,7 @@ use crate::agent::config::{
     SecretString,
 };
 use crate::agent::conversation::{ActiveTurn, Conversation};
-use crate::agent::providers::{self, ChatMessage};
+use crate::agent::providers::{self, ChatMessage, ModelList};
 use crate::agent::usage::{ChatTokens, ChatUsage, PlanUsage};
 use crate::mcp::chat_key::ChatKey;
 use crate::mcp::outside_agents::AgentPlaces;
@@ -349,6 +349,19 @@ impl AgentHost {
         let (cfg, secret) = self.config.load_draft(&input)?;
         providers::test_connection(&self.client, &cfg, secret.as_ref()).await?;
         Ok(json!({ "ok": true, "provider": cfg.provider, "model": cfg.model }))
+    }
+
+    /// The models at these settings' address. Saves nothing and tells nobody.
+    pub async fn list_models(&self, input: AgentConfigureInput) -> Result<ModelList, AgentError> {
+        let (cfg, secret) = self.config.load_endpoint(&input).map_err(|e| match e {
+            AgentError::Keychain(_) => AgentError::NoModelList(
+                "Couldn't read the saved key from the keychain. Unlock it, or type the key again."
+                    .into(),
+            ),
+            other => other,
+        })?;
+        let limit = providers::LIST_TIMEOUT;
+        providers::list_models(limit, &self.client, &cfg, secret.as_ref()).await
     }
 
     pub fn cancel_turn(&self) -> bool {

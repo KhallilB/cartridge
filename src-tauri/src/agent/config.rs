@@ -91,6 +91,8 @@ pub enum AgentError {
     Provider(String),
     /// HTTP 400 or 413: the provider refused this request, often for its size.
     Rejected(String),
+    /// Why a provider's models can't be listed, in words to show as they are.
+    NoModelList(String),
     /// The agent program ended, or had to be ended. Its chat is over.
     Stopped(String),
     SignedOut,
@@ -107,7 +109,7 @@ impl AgentError {
             Self::NotConfigured => "AGENT_NOT_CONFIGURED",
             Self::DamagedSettings | Self::DamagedPrograms => "AGENT_SETTINGS_DAMAGED",
             Self::Cancelled => "TURN_CANCELLED",
-            Self::Provider(_) | Self::Rejected(_) => "PROVIDER_ERROR",
+            Self::Provider(_) | Self::Rejected(_) | Self::NoModelList(_) => "PROVIDER_ERROR",
             Self::Stopped(_) => "AGENT_STOPPED",
             Self::SignedOut => "AGENT_SIGNED_OUT",
             Self::NotLimited(_) => "AGENT_NOT_LIMITED",
@@ -126,7 +128,7 @@ impl AgentError {
 impl fmt::Display for AgentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidParams(m) | Self::Stopped(m) => f.write_str(m),
+            Self::InvalidParams(m) | Self::NoModelList(m) | Self::Stopped(m) => f.write_str(m),
             Self::NotConfigured => f.write_str("agent provider is not configured"),
             Self::DamagedSettings => f.write_str(
                 "Cartridge can't read its saved agent settings. Set up your agent again.",
@@ -345,7 +347,20 @@ impl AgentConfigStore {
         &self,
         input: &AgentConfigureInput,
     ) -> Result<(AgentConfig, Option<SecretString>), AgentError> {
-        let cfg = parse_config(input)?;
+        parse_config(input)?;
+        self.load_endpoint(input)
+    }
+
+    /// `load_draft` that lets the model be empty, for listing models.
+    pub fn load_endpoint(
+        &self,
+        input: &AgentConfigureInput,
+    ) -> Result<(AgentConfig, Option<SecretString>), AgentError> {
+        let cfg = AgentConfig {
+            provider: input.provider,
+            model: input.model.trim().into(),
+            base_url: validate_base_url(input.provider, input.base_url.as_deref())?,
+        };
         let key = match input.api_key.as_deref().map(str::trim) {
             Some(key) => Some(key.to_owned()).filter(|k| !k.is_empty()),
             None => self

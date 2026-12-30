@@ -65,6 +65,44 @@ describe("createTauriStudioClient", () => {
     ]);
   });
 
+  it("lists an API provider's models by the desktop's own names, and refuses another shape", async () => {
+    const model = {
+      id: "made-up-one",
+      name: "Made Up One",
+      is_default: false,
+      efforts: [],
+      default_effort: null,
+    };
+    const invoke = vi.fn(
+      async (_command: string, _args: unknown): Promise<unknown> => ({
+        models: [model],
+        partial: true,
+      }),
+    );
+    const client = createTauriStudioClient({ invoke, listen: async () => () => {} } as never);
+    const input = { provider: "open_ai" as const, model: "", base_url: null, api_key: null };
+
+    expect(await client.agent?.listModels(input)).toEqual({
+      models: [
+        {
+          id: "made-up-one",
+          name: "Made Up One",
+          isDefault: false,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+      partial: true,
+    });
+    expect(invoke.mock.calls).toEqual([["agent_list_models", { input }]]);
+    for (const reply of [[model], { models: [model] }, { models: ["made-up"], partial: false }]) {
+      invoke.mockResolvedValueOnce(reply);
+      await expect(client.agent?.listModels(input)).rejects.toMatchObject({
+        code: "INVALID_RESPONSE",
+      });
+    }
+  });
+
   it("reads an agent's plan, and calls whatever goes wrong not available", async () => {
     const invoke = vi.fn(
       async (_command: string, _args: unknown): Promise<unknown> => ({ status: "no_plan_limit" }),

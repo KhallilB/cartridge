@@ -38,6 +38,7 @@ import type {
   McpConnection,
   MemberCapabilities,
   MemberSchema,
+  ModelList,
   NumberKind,
   OutsideAgent,
   ParseResult,
@@ -1093,6 +1094,13 @@ export function parseCliAgent(raw: unknown): ParseResult<CliAgent> {
   if (!state.ok) return state;
   const models = parseArray(raw.models, "models", parseCliModel);
   return models.ok ? ok({ kind: raw.kind, state: state.value, models: models.value }) : models;
+}
+
+/** An API provider's models. They have no effort levels. */
+export function parseModelList(raw: unknown): ParseResult<ModelList> {
+  if (!isRecord(raw) || typeof raw.partial !== "boolean") return fail("invalid model list");
+  const models = parseArray(raw.models, "models", parseCliModel);
+  return models.ok ? ok({ models: models.value, partial: raw.partial }) : models;
 }
 
 /** Null means the file picker was cancelled. */

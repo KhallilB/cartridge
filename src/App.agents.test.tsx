@@ -813,7 +813,7 @@ describe("Agent settings", () => {
     fireEvent.change(field, { target: { value: "made-up-two" } });
     // Read out only if the words arrive in an <output> that was already there.
     const connect = dialog.getByRole("button", { name: "Connect" });
-    const said = connect.closest("form")?.querySelector("output");
+    const said = connect.parentElement?.querySelector("output");
     expect(said?.textContent).toBe("");
     expect(dialog.queryByText("Saved")).toBeNull();
 

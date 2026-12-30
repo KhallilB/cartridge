@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -7,12 +8,15 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use reqwest::Client;
 use serde_json::{json, Value};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::{AgentConfig, AgentError, ProviderKind, SecretString};
 use crate::agent::guidance::GUIDANCE;
-use crate::agent::providers::{http_client, stream_turn, test_connection, ChatMessage};
+use crate::agent::providers::{
+    http_client, list_models, stream_turn, test_connection, ChatMessage, LIST_TIMEOUT,
+};
 use crate::runtime::registry::{CommandMeta, RiskLevel};
 
 async fn spawn_mock(router: Router) -> String {
@@ -600,4 +604,366 @@ async fn stop_works_during_the_try_without_the_token_count() {
     let reply = tokio::time::timeout(limit, turn(&cfg, &[], &cancel)).await;
 
     assert_eq!(reply.expect("in time"), Err(AgentError::Cancelled));
+}
+
+fn page_of(uri: axum::http::Uri, name: &str) -> String {
+    let url = url::Url::parse(&format!("http://mock{uri}")).expect("url");
+    let found = url.query_pairs().find(|(key, _)| key == name);
+    found
+        .map(|(_, value)| value.into_owned())
+        .unwrap_or_default()
+}
+
+async fn listed(provider: ProviderKind, base: &str, key: Option<&str>) -> Vec<(String, String)> {
+    let client = http_client().expect("client");
+    let key = key.map(SecretString::new);
+    let models = list_models(LIST_TIMEOUT, &client, &cfg(provider, base), key.as_ref())
+        .await
+        .expect("listed")
+        .models;
+    models.into_iter().map(|m| (m.id, m.name)).collect()
+}
+
+fn pairs(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |(id, name): &(&str, &str)| (id.to_string(), name.to_string());
+    rows.iter().map(owned).collect()
+}
+
+#[tokio::test]
+async fn lists_models_from_each_provider() {
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|headers: HeaderMap, uri: axum::http::Uri| async move {
+                assert_eq!(headers["x-api-key"], "made-up-key");
+                assert!(!uri.to_string().contains("made-up-key"));
+                Json(match page_of(uri, "after_id").as_str() {
+                    "" => json!({"data": [{"id": "made-up-one", "display_name": "Made Up One"}],
+                                 "has_more": true, "last_id": "made-up-one"}),
+                    "made-up-one" => json!({"data": [{"id": "made-up-two"}],
+                                            "has_more": false, "last_id": "made-up-two"}),
+                    other => panic!("after {other}"),
+                })
+            }),
+        )
+        .route(
+            "/v1beta/models",
+            get(|headers: HeaderMap, uri: axum::http::Uri| async move {
+                assert_eq!(headers["x-goog-api-key"], "made-up-key");
+                assert!(!uri.to_string().contains("made-up-key"));
+                Json(match page_of(uri, "pageToken").as_str() {
+                    "" => json!({"models": [
+                        {"name": "models/made-up-chat", "displayName": "Made Up Chat",
+                         "supportedGenerationMethods": ["generateContent", "countTokens"]},
+                        {"name": "models/made-up-vectors",
+                         "supportedGenerationMethods": ["embedContent"]}
+                    ], "nextPageToken": "p 2&"}),
+                    // Says nothing about what it can do, so it stays.
+                    "p 2&" => json!({"models": [{"name": "models/made-up-quiet"}]}),
+                    other => panic!("token {other}"),
+                })
+            }),
+        )
+        .route(
+            "/models",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer made-up-key");
+                Json(json!({"object": "list", "data": [
+                    {"id": "made-up-embed"}, {"id": "made-up-chat"}, {"id": "made-up-chat"}, {"id": " "}
+                ]}))
+            }),
+        )
+        // Ollama's answer with nothing installed.
+        .route("/none/models", get(|| async { Json(json!({"object": "list", "data": null})) }));
+    let base = spawn_mock(app).await;
+    let key = Some("made-up-key");
+
+    assert_eq!(
+        listed(ProviderKind::Anthropic, &base, key).await,
+        pairs(&[
+            ("made-up-one", "Made Up One"),
+            ("made-up-two", "made-up-two")
+        ])
+    );
+    assert_eq!(
+        listed(ProviderKind::Gemini, &base, key).await,
+        pairs(&[
+            ("made-up-chat", "Made Up Chat"),
+            ("made-up-quiet", "made-up-quiet")
+        ])
+    );
+    for provider in [ProviderKind::OpenAi, ProviderKind::OpenAiCompatible] {
+        assert_eq!(
+            listed(provider, &base, key).await,
+            pairs(&[
+                ("made-up-embed", "made-up-embed"),
+                ("made-up-chat", "made-up-chat")
+            ])
+        );
+    }
+    let none = format!("{base}/none");
+    assert_eq!(
+        listed(ProviderKind::OpenAiCompatible, &none, None).await,
+        pairs(&[])
+    );
+}
+
+#[tokio::test]
+async fn a_model_list_that_cannot_be_read_says_why_without_the_reply() {
+    let elsewhere = spawn_mock(Router::new().route(
+        "/models",
+        get(|| async { panic!("the key followed a redirect") as &str }),
+    ))
+    .await;
+    let reply = |status: StatusCode, body: String| get(move || async move { (status, body) });
+    let big = json!({"data": [{"id": "x".repeat(1024 * 1024)}]}).to_string();
+    let app = Router::new()
+        .route(
+            "/denied/models",
+            reply(StatusCode::UNAUTHORIZED, "no made-up-key".into()),
+        )
+        .route(
+            "/missing/models",
+            reply(StatusCode::NOT_FOUND, "made-up-key".into()),
+        )
+        .route(
+            "/broken/models",
+            reply(StatusCode::INTERNAL_SERVER_ERROR, "made-up-key".into()),
+        )
+        .route(
+            "/page/models",
+            reply(StatusCode::OK, "<p>made-up-key</p>".into()),
+        )
+        .route(
+            "/other/models",
+            reply(StatusCode::OK, "{\"made-up-key\": []}".into()),
+        )
+        .route("/big/models", reply(StatusCode::OK, big))
+        .route(
+            "/moved/models",
+            get(move || async move {
+                (
+                    StatusCode::FOUND,
+                    [("location", format!("{elsewhere}/models"))],
+                )
+            }),
+        );
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    let key = SecretString::new("made-up-key");
+    for (at, why) in [
+        ("denied", "didn't accept the API key"),
+        ("missing", "no model list"),
+        ("broken", "HTTP 500"),
+        ("page", "wasn't a model list"),
+        ("other", "wasn't a model list"),
+        ("big", "too large"),
+        ("moved", "redirects"),
+    ] {
+        let cfg = cfg(ProviderKind::OpenAiCompatible, &format!("{base}/{at}"));
+        let err = list_models(LIST_TIMEOUT, &client, &cfg, Some(&key))
+            .await
+            .expect_err(at);
+        assert_eq!(err.code(), "PROVIDER_ERROR", "{at}");
+        assert!(err.to_string().contains(why), "{at}: {err}");
+        assert!(!err.to_string().contains("made-up-key"), "{at}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_list_stops_at_its_page_and_time_limits() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(move || {
+                let page = count.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let last = format!("made-up-{page}");
+                    Json(json!({"data": [{"id": last}], "has_more": true, "last_id": last}))
+                }
+            }),
+        )
+        .route(
+            "/slow/models",
+            get(|| async { std::future::pending::<&str>().await }),
+        );
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    let endless = cfg(ProviderKind::Anthropic, &base);
+    let key = SecretString::new("made-up-key");
+    let models = list_models(LIST_TIMEOUT, &client, &endless, Some(&key))
+        .await
+        .expect("listed");
+    assert_eq!(
+        (asked.load(Ordering::SeqCst), models.models.len()),
+        (10, 10)
+    );
+    assert!(models.partial, "more was left");
+
+    let slow = cfg(ProviderKind::OpenAiCompatible, &format!("{base}/slow"));
+    let limit = Duration::from_millis(50);
+    let read = list_models(limit, &client, &slow, None);
+    // One request alone may take much longer than this.
+    let read = tokio::time::timeout(limit * 50, read).await;
+    let err = read.expect("stopped in time").expect_err("slow");
+    assert!(err.to_string().contains("too long"), "{err}");
+}
+
+#[tokio::test]
+async fn openai_pages_are_followed_and_a_list_with_more_left_says_so() {
+    let app = Router::new()
+        .route(
+            "/paged/models",
+            get(|uri: axum::http::Uri| async move {
+                Json(match page_of(uri, "after").as_str() {
+                    "" => json!({"data": [{"id": "made-up-one"}], "has_more": true,
+                                 "last_id": "made-up-one"}),
+                    "made-up-one" => json!({"data": [{"id": "made-up-two"}], "has_more": false,
+                                            "last_id": "made-up-two"}),
+                    other => panic!("after {other}"),
+                })
+            }),
+        )
+        .route(
+            "/plain/models",
+            get(|| async { Json(json!({"data": [{"id": "made-up-one"}], "last_id": "x"})) }),
+        )
+        // Says there is more, but not where.
+        .route(
+            "/lost/models",
+            get(|| async { Json(json!({"data": [{"id": "made-up-one"}], "has_more": true})) }),
+        )
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(json!({"data": [{"id": "made-up-one"}], "has_more": true, "last_id": ""}))
+            }),
+        );
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    let key = SecretString::new("made-up-key");
+    for (provider, at, count, partial) in [
+        (ProviderKind::OpenAi, "/paged", 2, false),
+        (ProviderKind::OpenAiCompatible, "/plain", 1, false),
+        (ProviderKind::OpenAi, "/lost", 1, true),
+        (ProviderKind::Anthropic, "", 1, true),
+    ] {
+        let cfg = cfg(provider, &format!("{base}{at}"));
+        let list = list_models(LIST_TIMEOUT, &client, &cfg, Some(&key))
+            .await
+            .expect(at);
+        assert_eq!((list.models.len(), list.partial), (count, partial), "{at}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_of_the_wrong_shape_is_not_an_empty_list() {
+    let reply = |body: serde_json::Value| get(move || async move { Json(body) });
+    let app = Router::new()
+        .route(
+            "/failed/v1beta/models",
+            reply(json!({"error": {"message": "made up"}})),
+        )
+        .route("/said/v1beta/models", reply(json!({"message": "made up"})))
+        .route(
+            "/names/v1beta/models",
+            reply(json!({"models": ["made-up"]})),
+        )
+        .route("/names/models", reply(json!({"data": ["made-up"]})))
+        .route(
+            "/other/models",
+            reply(json!({"data": [{"model": "made-up"}]})),
+        )
+        .route("/none/v1beta/models", reply(json!({})))
+        .route("/none/models", reply(json!({"data": []})));
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    for (provider, at, is_list) in [
+        (ProviderKind::Gemini, "failed", false),
+        (ProviderKind::Gemini, "said", false),
+        (ProviderKind::Gemini, "names", false),
+        (ProviderKind::OpenAiCompatible, "names", false),
+        (ProviderKind::OpenAiCompatible, "other", false),
+        (ProviderKind::Gemini, "none", true),
+        (ProviderKind::OpenAiCompatible, "none", true),
+    ] {
+        let cfg = cfg(provider, &format!("{base}/{at}"));
+        match list_models(LIST_TIMEOUT, &client, &cfg, None).await {
+            Ok(list) => assert!(is_list && list.models.is_empty(), "{at}: {list:?}"),
+            Err(err) => {
+                assert!(!is_list, "{at}: {err}");
+                assert_eq!(err.to_string(), "The reply wasn't a model list.", "{at}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_row_that_cannot_be_read_is_skipped_and_the_list_says_so() {
+    let reply = |body: serde_json::Value| get(move || async move { Json(body) });
+    let app = Router::new()
+        .route(
+            "/models",
+            reply(json!({"data": [{"id": "a"}, {"id": null}, {"id": "c"}]})),
+        )
+        .route(
+            "/v1beta/models",
+            reply(json!({"models": [{"name": "models/a"}, "b", {"name": "models/c"}]})),
+        );
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    for provider in [ProviderKind::OpenAiCompatible, ProviderKind::Gemini] {
+        let list = list_models(LIST_TIMEOUT, &client, &cfg(provider, &base), None)
+            .await
+            .expect("listed");
+        let ids: Vec<_> = list.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!((ids, list.partial), (vec!["a", "c"], true), "{provider}");
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_move_on_is_not_asked_again_and_again() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (deaf, stuck) = (Arc::clone(&asked), Arc::clone(&asked));
+    let app = Router::new()
+        // Ignores `after`: the same page every time.
+        .route(
+            "/deaf/models",
+            get(move || {
+                let n = deaf.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let last = format!("made-up-cursor-{n}");
+                    Json(json!({"data": [{"id": "a"}], "has_more": true, "last_id": last}))
+                }
+            }),
+        )
+        // New models, but never a new place to go on from.
+        .route(
+            "/stuck/models",
+            get(move || {
+                let n = stuck.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let id = format!("made-up-{n}");
+                    Json(json!({"data": [{"id": id}], "has_more": true, "last_id": "same"}))
+                }
+            }),
+        );
+    let base = spawn_mock(app).await;
+    let client = http_client().expect("client");
+    for (at, count) in [("deaf", 1), ("stuck", 2)] {
+        asked.store(0, Ordering::SeqCst);
+        let cfg = cfg(ProviderKind::OpenAiCompatible, &format!("{base}/{at}"));
+        let list = list_models(LIST_TIMEOUT, &client, &cfg, None)
+            .await
+            .expect(at);
+        let seen = (
+            asked.load(Ordering::SeqCst),
+            list.models.len(),
+            list.partial,
+        );
+        // It says there is more, so the list may not be whole.
+        assert_eq!(seen, (2, count, true), "{at}");
+    }
 }

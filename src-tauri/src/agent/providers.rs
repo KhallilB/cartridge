@@ -1,14 +1,19 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
+use serde::Serialize;
 use serde_json::{json, Value};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
+use crate::agent::cli::AgentModel;
 use crate::agent::config::{redact_secrets, AgentConfig, AgentError, ProviderKind, SecretString};
 use crate::agent::guidance::GUIDANCE;
+use crate::agent::local::body_within;
 use crate::agent::usage::AnthropicTokens;
 use crate::runtime::registry::CommandMeta;
 
@@ -64,6 +69,13 @@ const COUNT_TOKENS: &str = "stream_options";
 /// Thinking counts toward this, so a low limit can end a turn before any answer.
 const MAX_OUTPUT_TOKENS: u32 = 16_000;
 
+pub const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_LIST_PAGES: usize = 10;
+/// For each page.
+const MAX_LIST_BYTES: usize = 1024 * 1024;
+const TOO_SLOW: &str = "The provider took too long to answer.";
+const NOT_A_LIST: &str = "The reply wasn't a model list.";
+
 pub fn http_client() -> Result<Client, AgentError> {
     Client::builder()
         .connect_timeout(Duration::from_secs(15))
@@ -78,18 +90,181 @@ pub async fn test_connection(
     cfg: &AgentConfig,
     secret: Option<&SecretString>,
 ) -> Result<(), AgentError> {
+    let resp = models_request(client, cfg, secret, &[])?
+        .send()
+        .await
+        .map_err(|e| provider_err(e.to_string(), secret))?;
+    check_status(resp, secret).await.map(|_| ())
+}
+
+/// The one place a key is sent to list models, for the connection test and the list.
+fn models_request(
+    client: &Client,
+    cfg: &AgentConfig,
+    secret: Option<&SecretString>,
+    query: &[(&str, &str)],
+) -> Result<RequestBuilder, AgentError> {
     let path = match cfg.provider {
         ProviderKind::Anthropic => "/v1/models",
         ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => "/models",
         ProviderKind::Gemini => "/v1beta/models",
     };
-    let url = format!("{}{path}", cfg.effective_base_url()?);
-    let resp = auth(client.get(&url), cfg.provider, secret)
-        .timeout(Duration::from_secs(30))
-        .send()
+    let mut url = format!("{}{path}", cfg.effective_base_url()?);
+    if !query.is_empty() {
+        url = Url::parse_with_params(&url, query)
+            .map_err(|_| AgentError::InvalidParams("invalid base_url".into()))?
+            .into();
+    }
+    Ok(auth(client.get(url), cfg.provider, secret).timeout(LIST_TIMEOUT))
+}
+
+#[derive(Debug, Serialize)]
+pub struct ModelList {
+    pub models: Vec<AgentModel>,
+    /// The provider has more than were read.
+    pub partial: bool,
+}
+
+/// The provider's models that can chat; `cfg.model` is not used. `limit` covers all the pages.
+pub async fn list_models(
+    limit: Duration,
+    client: &Client,
+    cfg: &AgentConfig,
+    secret: Option<&SecretString>,
+) -> Result<ModelList, AgentError> {
+    timeout(limit, read_model_pages(client, cfg, secret))
         .await
-        .map_err(|e| provider_err(e.to_string(), secret))?;
-    check_status(resp, secret).await.map(|_| ())
+        .unwrap_or_else(|_| Err(no_list(TOO_SLOW)))
+}
+
+async fn read_model_pages(
+    client: &Client,
+    cfg: &AgentConfig,
+    secret: Option<&SecretString>,
+) -> Result<ModelList, AgentError> {
+    // The query that names a page, and what the first page is asked with.
+    let (size, after) = match cfg.provider {
+        ProviderKind::Anthropic => (Some(("limit", "1000")), "after_id"),
+        ProviderKind::Gemini => (Some(("pageSize", "1000")), "pageToken"),
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => (None, "after"),
+    };
+    let mut models = Vec::new();
+    let mut next: Option<String> = None;
+    let mut partial = false;
+    let (mut readable, mut skipped) = (false, false);
+    for _ in 0..MAX_LIST_PAGES {
+        let mut query: Vec<_> = size.into_iter().collect();
+        query.extend(next.as_deref().map(|token| (after, token)));
+        let page = read_page(models_request(client, cfg, secret, &query)?).await?;
+        let had = models.len();
+        let rows = match cfg.provider {
+            // Gemini leaves an empty list out, so then nothing else may be there but the next page.
+            ProviderKind::Gemini => page.as_object().and_then(|page| {
+                let bare = page.keys().all(|key| key == "nextPageToken");
+                Some(page.get("models")).filter(|rows| rows.is_some() || bare)
+            }),
+            _ => page.get("data").map(Some),
+        };
+        match rows.ok_or_else(|| no_list(NOT_A_LIST))? {
+            Some(Value::Array(rows)) => {
+                for row in rows {
+                    match chat_model(cfg.provider, row) {
+                        Some(model) => {
+                            readable = true;
+                            models.extend(model);
+                        }
+                        None => skipped = true,
+                    }
+                }
+            }
+            // Older Ollama says `null`, not `[]`, when nothing is installed.
+            None | Some(Value::Null) => {}
+            Some(_) => return Err(no_list(NOT_A_LIST)),
+        }
+        let mut seen = BTreeSet::new();
+        models.retain(|model: &AgentModel| seen.insert(model.id.clone()));
+        let has_more = page["has_more"] == true;
+        let asked_with = next.take();
+        next = match cfg.provider {
+            ProviderKind::Gemini => page["nextPageToken"].as_str(),
+            _ if has_more => page["last_id"].as_str(),
+            _ => None,
+        }
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned);
+        partial = has_more || next.is_some();
+        // A server that ignores `after` gives it all again. A Gemini page may hold no chat model.
+        let is_repeat =
+            cfg.provider != ProviderKind::Gemini && asked_with.is_some() && models.len() == had;
+        if is_repeat || next.is_none() || next == asked_with {
+            break;
+        }
+    }
+    if skipped && !readable {
+        return Err(no_list(NOT_A_LIST));
+    }
+    partial |= skipped;
+    Ok(ModelList { models, partial })
+}
+
+/// One page of a model list. Errors never repeat the provider's words, which may hold the key.
+async fn read_page(request: RequestBuilder) -> Result<Value, AgentError> {
+    let unreachable = |e: reqwest::Error| {
+        no_list(if e.is_timeout() {
+            TOO_SLOW
+        } else {
+            "Couldn't reach the provider."
+        })
+    };
+    let reply = request.send().await.map_err(unreachable)?;
+    let code = reply.status();
+    if !code.is_success() {
+        return Err(match code.as_u16() {
+            400 => no_list("The provider refused the request. Check the API key and address."),
+            401 | 403 => no_list("The provider didn't accept the API key."),
+            404 => no_list("This address has no model list."),
+            429 => no_list("The provider says there were too many requests. Try again shortly."),
+            _ if code.is_redirection() => {
+                no_list("This address redirects elsewhere, which Cartridge doesn't follow.")
+            }
+            number => no_list(&format!("The provider answered with HTTP {number}.")),
+        });
+    }
+    let body = body_within(reply, MAX_LIST_BYTES)
+        .await
+        .map_err(unreachable)?
+        .ok_or_else(|| no_list("The model list is too large."))?;
+    serde_json::from_slice(&body).map_err(|_| no_list(NOT_A_LIST))
+}
+
+fn no_list(why: &str) -> AgentError {
+    AgentError::NoModelList(why.into())
+}
+
+/// `None` for a row that can't be read. `Some(None)` if the provider says it can't chat.
+fn chat_model(provider: ProviderKind, row: &Value) -> Option<Option<AgentModel>> {
+    let (id, name) = match provider {
+        ProviderKind::Gemini => {
+            let methods = row["supportedGenerationMethods"].as_array();
+            if methods.is_some_and(|all| !all.iter().any(|one| one == "generateContent")) {
+                return Some(None);
+            }
+            let id = row["name"].as_str()?;
+            (id.strip_prefix("models/").unwrap_or(id), "displayName")
+        }
+        _ => (row["id"].as_str()?, "display_name"),
+    };
+    if id.trim().is_empty() {
+        return None;
+    }
+    let name = row[name].as_str().filter(|name| !name.trim().is_empty());
+    Some(Some(AgentModel {
+        id: id.into(),
+        name: name.unwrap_or(id).into(),
+        is_default: false,
+        efforts: Vec::new(),
+        default_effort: None,
+    }))
 }
 
 pub async fn stream_turn<F: FnMut(&str)>(

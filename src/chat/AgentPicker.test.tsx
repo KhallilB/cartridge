@@ -66,6 +66,7 @@ function show(agents: CliAgentAccess, status: AgentStatus = NOTHING_SAVED) {
   const onBusyChange = vi.fn();
   const agent = {
     findLocalModels: vi.fn(async () => []),
+    listModels: vi.fn(async () => ({ models: [], partial: false })),
     configure: vi.fn(() => new Promise(() => {})),
   } as unknown as AgentAccess;
   const screenWith = (access: CliAgentAccess) => (

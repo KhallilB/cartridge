@@ -12,6 +12,7 @@ use crate::agent::cli::{choosable, CliAgent, CliKind, Effort};
 use crate::agent::config::{AgentConfigureInput, AgentStatus};
 use crate::agent::host::{AgentHost, AgentSendInput, AgentTurnReply};
 use crate::agent::local::{find_models, local_client, LocalModel, LOCAL_SERVERS};
+use crate::agent::providers::ModelList;
 use crate::agent::usage::PlanUsage;
 use crate::mcp::connection::current_connection;
 use crate::mcp::McpServerHandle;
@@ -206,6 +207,14 @@ pub async fn agent_test_connection(
         .test_connection(input)
         .await
         .map_err(|e| e.to_payload())
+}
+
+#[tauri::command]
+pub async fn agent_list_models(
+    input: AgentConfigureInput,
+    agent: State<'_, Arc<AgentHost>>,
+) -> Result<ModelList, ErrorPayload> {
+    agent.list_models(input).await.map_err(|e| e.to_payload())
 }
 
 #[tauri::command]

@@ -26,6 +26,19 @@ export interface StudioEvent {
 export interface ErrorPayload {
   readonly code: string;
   readonly message: string;
+  /** Only on a refused `authoring_reconcile`. */
+  readonly diagnostics?: readonly AuthoringDiagnostic[];
+}
+
+export interface AuthoringDiagnostic {
+  readonly code: string;
+  readonly severity: "error" | "warning" | "info";
+  readonly resource_ref: string | null;
+  /** `/resources/N/fields/<name>` or `/fields/<name>` when it is about one value. */
+  readonly field_path: string | null;
+  readonly message: string;
+  readonly constraints: Readonly<Record<string, string>>;
+  readonly suggested_fix: string | null;
 }
 
 export type RiskLevel = "read_only" | "stage_proposal" | "commit_mutation" | "control";
@@ -43,9 +56,15 @@ export type CapabilityKind =
   | "byte_diff"
   | "entity_read"
   | "entity_edit"
+  | "entity_create"
+  | "entity_delete"
+  | "script_edit"
+  | "asset_import"
   | "map_view"
+  | "map_author"
   | "patch_export"
-  | "playtest";
+  | "playtest"
+  | "source_build";
 
 export interface CapabilityDescriptor {
   readonly kind: CapabilityKind;
@@ -268,10 +287,15 @@ export interface MemberSchema {
   readonly resize_reason?: string | null;
 }
 
+export type SchemaOperation = "read" | "update" | "create" | "delete";
+
 export interface EntitySchema {
   readonly id: string;
   readonly label: string;
   readonly fields: readonly FieldDescriptor[];
+  /** Missing from an older runtime, which can't create or delete. */
+  readonly operations?: readonly SchemaOperation[];
+  readonly creation_template?: Readonly<Record<string, FieldValue>> | null;
   readonly members?: MemberSchema | null;
 }
 
@@ -349,6 +373,42 @@ export interface ProposalSummary {
   readonly reject_reason: string | null;
   readonly expires_at: number;
   readonly created_at: number;
+}
+
+export type ReconcileMode = "dry_run" | "propose";
+
+/** One record in a bundle. The runtime refuses any other key. */
+export interface EntityResource {
+  readonly kind: "entity";
+  readonly ref: string;
+  readonly op: "create" | "update" | "delete";
+  readonly schema_id: string;
+  readonly id?: string;
+  readonly fields?: Readonly<Record<string, FieldValue>>;
+}
+
+export interface PlannedOperation {
+  readonly resource_ref: string;
+  readonly kind: string;
+  readonly schema_id: string;
+  readonly resolved_op: string;
+  readonly resolved_id: string;
+  readonly patch_count: number;
+  readonly bytes_changed: number;
+}
+
+export interface AuthoringReconcileResponse {
+  readonly project_id: string;
+  readonly rev: number;
+  readonly mode: ReconcileMode;
+  readonly ok: boolean;
+  readonly resolved_order: readonly string[];
+  readonly resolved_refs: Readonly<Record<string, string>>;
+  readonly planned_operations: readonly PlannedOperation[];
+  readonly patch_count: number;
+  readonly bytes_changed: number;
+  readonly diagnostics: readonly AuthoringDiagnostic[];
+  readonly proposal?: ProposalSummary;
 }
 
 export type CheckpointKind = "manual" | "auto";

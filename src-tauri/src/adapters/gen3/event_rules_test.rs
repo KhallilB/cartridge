@@ -424,3 +424,116 @@ async fn a_door_only_says_it_cant_change_where_it_cant() {
         Some("Goes to Courtyard (0:0). Doors can't be changed yet.")
     );
 }
+
+#[tokio::test]
+async fn ids_in_the_answer_are_the_ones_after_every_delete() {
+    let mut project = Project::new().await;
+    let out = project
+        .save(json!([
+            update(
+                "second",
+                "map_events",
+                json!("0:0:1"),
+                json!({"x": u16_(5)})
+            ),
+            person("new", "0:0", (0, 0)),
+            delete("gone", "map_events", json!("0:0:0")),
+            update(
+                "later",
+                "map_events",
+                json!({"$ref": "new"}),
+                json!({"elevation": u8_(4)})
+            ),
+        ]))
+        .await;
+    // Each asked value is looked for where its record is now, so the last one isn't refused.
+    assert_eq!(out.resolved_refs["second"], "0:0:0");
+    assert_eq!(out.resolved_refs["new"], "0:0:1");
+    let ids: Vec<_> = out
+        .planned_operations
+        .iter()
+        .map(|op| &*op.resolved_id)
+        .collect();
+    assert_eq!(ids, ["0:0:0", "0:0:1", "0:0:0", "0:0:1"]);
+    assert_eq!(
+        project.read("map_events", "0:0:0").await["x"],
+        FieldValue::U16(5)
+    );
+}
+
+#[tokio::test]
+async fn a_value_is_still_kept_once_its_record_has_moved() {
+    let project = Project::new().await;
+    let x = |name, x| update(name, "map_events", json!("0:0:1"), json!({"x": u16_(x)}));
+    let bundle = json!([
+        x("a", 5),
+        delete("gone", "map_events", json!("0:0:0")),
+        x("b", 4)
+    ]);
+    assert_eq!(project.codes(bundle).await[0].0, "CONFLICTING_CHANGE");
+}
+
+#[tokio::test]
+async fn a_saved_suggestion_that_names_a_map_as_text_still_loads() {
+    let mut project = Project::new().await;
+    let fields = json!({"map_id": text("0:0"), "x": u16_(3)});
+    let one = json!({"project_id": "p", "request_id": "one", "expected_revision": 0,
+        "schema_id": "map_events", "entity_id": "0:0:1", "fields": {"x": u16_(3)}});
+    let asked = project
+        .reg
+        .dispatch("entity_propose", one, &project.ctx)
+        .await
+        .expect("ask");
+    let mut stored: Value =
+        serde_json::from_str(asked["patch_json"].as_str().expect("json")).expect("json");
+    stored["fields"] = fields.clone();
+    let draft = crate::runtime::writer::ProposalDraft {
+        id: "old".into(),
+        project_id: "p".into(),
+        request_id: "old".into(),
+        expected_revision: 0,
+        patch_json: stored.to_string(),
+        replaces: None,
+    };
+    let old = project.ctx.writer.propose(draft).await.expect("stored");
+    let read = project
+        .ctx
+        .writer
+        .get_proposal_with_now("p", &old.id)
+        .await
+        .expect("loads")
+        .0;
+    let read: Value = serde_json::from_str(&read.patch_json).expect("json");
+    assert_eq!(read["fields"], fields);
+    project.rev = project
+        .ctx
+        .writer
+        .commit_proposal("p", &old.id)
+        .await
+        .expect("saves")
+        .rev;
+    assert_eq!(
+        project.read("map_events", "0:0:1").await["x"],
+        FieldValue::U16(3)
+    );
+}
+
+#[tokio::test]
+#[ignore = "only prints a time"]
+async fn time_a_full_bundle() {
+    let project = Project::new().await;
+    let crowd: Vec<_> = (0..62)
+        .map(|n| person(&format!("n{n}"), "0:0", (n % 6, n % 4)))
+        .collect();
+    let mut bundle = crowd;
+    bundle.push(script("s", "HELLO"));
+    bundle.push(delete("gone", "map_events", json!("0:0:0")));
+    let start = std::time::Instant::now();
+    let out = project.dry_run(&json!(bundle)).await;
+    println!(
+        "{} resources in {:.1?}, ok {}",
+        bundle.len(),
+        start.elapsed(),
+        out.ok
+    );
+}

@@ -49,7 +49,7 @@ For multi-resource authoring (sprites, scripts, and linked records), call `autho
 To add, move, change or remove people (`map_events`, also `map_npcs`), doors (`map_warps`) and triggers (`map_triggers`), use `authoring_reconcile`. It works only if `authoring_capabilities` lists create and delete for them.
 
 - Someone new needs `map_id` (a link to a map, `{"kind":"entity_ref","value":"0:0"}`), `x` and `y`. Nothing can move to another map later. Give them a `sprite` and a `script`, either an id from `entity_search` or a `$ref` to one in the bundle.
-- A door also needs `dest_map` and `dest_warp`, the number of the door it arrives at, from 0. That door must already be there, so two new doors that lead to each other take two suggestions.
+- A door also needs `dest_map` and `dest_warp`, the number of the door it arrives at, from 0. That door must be in the game already or added earlier in the same bundle. Two new doors that lead to each other take two suggestions.
 - A trigger also needs `var` and `script`.
 - An id is a place in the map's list. In a bundle it means the record as it was before the bundle. After a delete is saved, later ids on that map move down by one, so search again.
 - Leave `local_id` out for someone new, unless a script names it. It never changes afterwards.

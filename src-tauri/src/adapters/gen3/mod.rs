@@ -1,5 +1,7 @@
 pub mod derived;
 #[cfg(test)]
+mod event_actor_test;
+#[cfg(test)]
 mod event_app_test;
 #[cfg(test)]
 mod event_bundle_test;
@@ -28,6 +30,7 @@ pub mod pictures;
 #[cfg(test)]
 mod records_test;
 pub mod reverse_usage;
+pub(crate) mod script_actors;
 pub(crate) mod script_spans;
 pub mod shape_check;
 pub mod sprite_import;

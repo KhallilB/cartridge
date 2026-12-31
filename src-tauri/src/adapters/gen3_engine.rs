@@ -54,6 +54,7 @@ use crate::adapters::gen3::reverse_usage::{
     derive_related_records, validate_related_records, validate_used_by, RelatedRecordConfig,
     ReverseUsageReader, UsedByConfig,
 };
+use crate::adapters::gen3::script_actors::{warn_of_other_maps, with_numbers};
 use crate::adapters::gen3::shape_check::{
     check_table_shape, validate_shape_check, TableShapeCheck,
 };
@@ -1268,8 +1269,12 @@ impl GameAdapter for Gen3Adapter {
         if let Some(blocked) = self.blocked_free_space(rom, base) {
             return Ok(refused(vec![blocked]));
         }
+        let program = match with_numbers(rom, self.maps_cfg()?, program) {
+            Ok(program) => program,
+            Err(diagnostics) => return Ok(refused(diagnostics)),
+        };
         let mut session = self.seeded_session(base, rom);
-        let compiled = match compile_script(program, &mut session, &self.script_config()) {
+        let compiled = match compile_script(&program, &mut session, &self.script_config()) {
             Ok(compiled) => compiled,
             Err(diagnostics) => return Ok(refused(diagnostics)),
         };
@@ -1278,6 +1283,16 @@ impl GameAdapter for Gen3Adapter {
             patches: compiled.patches,
             diagnostics: Vec::new(),
         })
+    }
+
+    fn check_script_links(
+        &self,
+        rom: &[u8],
+        id: &EntityId,
+        program: &ScriptProgram,
+    ) -> Result<Vec<AuthoringDiagnostic>, AdapterError> {
+        let maps = self.maps_cfg()?;
+        warn_of_other_maps(rom, maps, &self.map_names(rom, maps), id, program)
     }
 
     fn stage_asset(

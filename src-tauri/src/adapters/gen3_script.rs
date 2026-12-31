@@ -512,7 +512,7 @@ pub fn gen3_script_verbs() -> Vec<ScriptVerbDescriptor> {
                 ScriptParamType::EntityRef {
                     target_schema: "map_events".to_string(),
                 },
-                "Actor local ID (e.g. actors:1)",
+                "A person's record id or $ref, or a local_id on the map where the script runs (e.g. actors:1)",
             )],
         ),
         verb(
@@ -1296,8 +1296,13 @@ fn parse_valid_gen3_flag(raw: &str, field_path: String) -> Result<u16, Box<Autho
     Ok(id)
 }
 
+/// `7` or `kind:7`. A longer id means a record that its last number alone doesn't.
 fn parse_u16_ref(raw: &str) -> Option<u16> {
-    let after_colon = raw.rsplit_once(':').map_or(raw, |(_, tail)| tail);
+    let after_colon = match raw.split_once(':') {
+        Some((kind, tail)) if kind.parse::<u16>().is_err() && !tail.contains(':') => tail,
+        Some(_) => return None,
+        None => raw,
+    };
     let token = after_colon
         .rsplit_once('.')
         .map_or(after_colon, |(_, tail)| tail);
@@ -1312,12 +1317,15 @@ fn parse_u16_ref(raw: &str) -> Option<u16> {
 }
 
 fn parse_map_ref(raw: &str) -> Option<(u8, u8, u8)> {
-    let body = raw.strip_prefix("maps:").unwrap_or(raw);
+    let named = raw.strip_prefix("maps:");
+    let body = named.unwrap_or(raw);
     let mut parts = body.split(':');
     let bank = parts.next()?.parse::<u8>().ok()?;
     let map = parts.next()?.parse::<u8>().ok()?;
     let warp_id = match parts.next() {
-        Some(w) => w.parse::<u8>().ok()?,
+        // Without `maps:` this is the id of something on the map.
+        Some(w) if named.is_some() => w.parse::<u8>().ok()?,
+        Some(_) => return None,
         None => WARP_ID_USE_COORDS,
     };
     if parts.next().is_some() {
@@ -1765,7 +1773,7 @@ pub fn compile_script(
                         format!("{op_path}/actor"),
                         "actor",
                         actor,
-                        "Use an actor local ID such as 'actors:1' or '1'.",
+                        "Use a person's record id or $ref, or a local_id such as 'actors:1' or '1'.",
                     )),
                 },
                 ScriptOp::Warp {

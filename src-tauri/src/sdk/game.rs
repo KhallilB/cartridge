@@ -619,6 +619,17 @@ pub trait GameAdapter: Send + Sync {
         })
     }
 
+    /// Warnings about what a script made in a bundle links to, once all of the bundle is in `rom`.
+    fn check_script_links(
+        &self,
+        rom: &[u8],
+        id: &EntityId,
+        program: &ScriptProgram,
+    ) -> Result<Vec<AuthoringDiagnostic>, AdapterError> {
+        let _ = (rom, id, program);
+        Ok(Vec::new())
+    }
+
     /// Script verbs supported by this adapter; empty by default (fail-closed).
     fn script_verbs(&self) -> Vec<ScriptVerbDescriptor> {
         Vec::new()

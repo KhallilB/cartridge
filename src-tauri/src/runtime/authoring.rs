@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use crate::persistence::store::Proposal;
 use crate::runtime::authoring_merge::{was_there, Clash, Writes};
+use crate::runtime::authoring_steps::{check_step_links, step_links, StepLink};
 use crate::runtime::byte_suggestions::{one_line, MAX_WORDS};
 use crate::runtime::entities::{read_matched_revision, validate_rev, AdapterCatalog, CatalogMatch};
 use crate::runtime::registry::{
@@ -921,6 +922,45 @@ fn is_ref(given: &Value) -> bool {
     given.get("$ref").is_some()
 }
 
+/// Refuses a `$ref` to anything but a record of this kind, as an id only means one within a kind.
+pub(super) fn check_ref_kind(
+    planned: &[PlannedOperation],
+    target: &str,
+    schema_id: &str,
+    path: &str,
+) -> Result<(), Box<AuthoringDiagnostic>> {
+    let mut planned = planned.iter();
+    let planned = planned.find(|planned| planned.resource_ref == target);
+    match planned.filter(|planned| planned.schema_id != schema_id) {
+        None => Ok(()),
+        Some(PlannedOperation {
+            resource_ref,
+            schema_id: other,
+            ..
+        }) => Err(Box::new(diag_error(
+            "REF_WRONG_KIND",
+            None,
+            Some(path.into()),
+            format!("'{resource_ref}' is in '{other}', not '{schema_id}'."),
+            BTreeMap::from([("target_ref".into(), resource_ref.clone())]),
+            format!("Use the $ref of a resource whose schema_id is '{schema_id}'."),
+        ))),
+    }
+}
+
+fn check_ref_kinds(
+    planned: &[PlannedOperation],
+    (id, key_id): (Option<&Value>, Option<&Value>),
+    schema_id: &str,
+) -> Result<(), Box<AuthoringDiagnostic>> {
+    for (given, path) in [(id, "/id"), (key_id, "/match_key/id")] {
+        if let Some(target) = given.and_then(|given| given.get("$ref")?.as_str()) {
+            check_ref_kind(planned, target, schema_id, path)?;
+        }
+    }
+    Ok(())
+}
+
 struct ReconcileState {
     working_rom: Vec<u8>,
     writes: Writes,
@@ -1080,33 +1120,6 @@ impl ReconcileState {
         }
     }
 
-    /// Refuses a `$ref` to anything but a record of this kind, as an id only means one within a kind.
-    fn check_ref_kind(
-        &self,
-        given: Option<&Value>,
-        schema_id: &str,
-        path: &str,
-    ) -> Result<(), Box<AuthoringDiagnostic>> {
-        let target = given.and_then(|given| given.get("$ref")?.as_str());
-        let mut planned = self.planned_operations.iter();
-        let planned = planned.find(|planned| Some(&*planned.resource_ref) == target);
-        match planned.filter(|planned| planned.schema_id != schema_id) {
-            None => Ok(()),
-            Some(PlannedOperation {
-                resource_ref,
-                schema_id: other,
-                ..
-            }) => Err(Box::new(diag_error(
-                "REF_WRONG_KIND",
-                None,
-                Some(path.into()),
-                format!("'{resource_ref}' is in '{other}', not '{schema_id}'."),
-                BTreeMap::from([("target_ref".into(), resource_ref.clone())]),
-                format!("Use the $ref of a resource whose schema_id is '{schema_id}'."),
-            ))),
-        }
-    }
-
     /// Where the record `id` meant before the bundle is now. A `$ref` is already up to date.
     fn find_given(
         &self,
@@ -1123,6 +1136,85 @@ impl ReconcileState {
         self.writes
             .current_id(adapter, schema_id, &id)
             .ok_or_else(|| Box::new(deleted_in_bundle(id.as_str(), schema_id, "/id")))
+    }
+
+    /// `program` with the id that each record its steps link to has now.
+    fn resolve_steps(
+        &self,
+        (adapter, before): (&dyn GameAdapter, &[u8]),
+        program: &Value,
+        verbs: &[ScriptVerbDescriptor],
+    ) -> Result<Value, Vec<AuthoringDiagnostic>> {
+        let links = step_links(program, verbs);
+        let mut problems = check_step_links(&self.planned_operations, &links);
+        let mut resolved = resolve_refs_in_value(program, &self.resolved_refs, false);
+        for StepLink {
+            at,
+            target_schema,
+            given,
+        } in links
+        {
+            let Some(id) = given.as_str().map(EntityId::from) else {
+                continue;
+            };
+            if let Err(missing) = was_there(adapter, before, target_schema, &id) {
+                // Steps also take other words for a record, which only the adapter knows.
+                if was_there(adapter, &self.working_rom, target_schema, &id).is_ok() {
+                    let mut problem = adapter_err_to_diagnostic(missing, "");
+                    problem.resource_ref = None;
+                    problem.field_path = Some(at);
+                    problem.suggested_fix =
+                        Some("Use the $ref of the resource that adds it.".into());
+                    problems.push(problem);
+                }
+                continue;
+            }
+            match self.writes.current_id(adapter, target_schema, &id) {
+                None => problems.push(deleted_in_bundle(id.as_str(), target_schema, &at)),
+                Some(now) => {
+                    if let Some(step) = resolved.pointer_mut(&at) {
+                        *step = Value::String(now.0);
+                    }
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(resolved)
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// Looks at the bundle's scripts again, as what comes after one can say where it runs.
+    fn check_scripts(
+        &mut self,
+        game: (&dyn GameAdapter, &[u8]),
+        resources: &[AuthoringResource],
+        verbs: &[ScriptVerbDescriptor],
+    ) {
+        for res in resources {
+            let AuthoringResource::Script { program, .. } = res else {
+                continue;
+            };
+            let Some(id) = self.resolved_refs.get(res.resource_ref()) else {
+                continue;
+            };
+            let found = self
+                .resolve_steps(game, program, verbs)
+                .and_then(|program| {
+                    // It was read once already.
+                    let Ok(program) = serde_json::from_value(program) else {
+                        return Ok(Vec::new());
+                    };
+                    let id = EntityId::from(id.as_str());
+                    let checked = game.0.check_script_links(&self.working_rom, &id, &program);
+                    checked.map_err(|err| vec![adapter_err_to_diagnostic(err, "")])
+                });
+            for mut diagnostic in found.unwrap_or_else(|problems| problems) {
+                diagnostic.resource_ref = Some(res.resource_ref().to_string());
+                self.diagnostics.push(diagnostic);
+            }
+        }
     }
 
     /// Where the record that fitted an upsert's key before the bundle is now, or `None` when none did.
@@ -1446,8 +1538,19 @@ pub fn register_authoring_commands(
                             program,
                             ..
                         } => {
-                            let resolved_prog =
-                                resolve_refs_in_value(program, &state.resolved_refs, false);
+                            let before = (adapter, &game.rom[..]);
+                            let resolved = state.resolve_steps(before, program, &adapter_verbs);
+                            let resolved_prog = match resolved {
+                                Ok(resolved) => resolved,
+                                Err(problems) => {
+                                    for mut problem in problems {
+                                        problem.resource_ref = Some(res_ref.clone());
+                                        state.diagnostics.push(problem);
+                                    }
+                                    state.failed_refs.insert(res_ref);
+                                    continue;
+                                }
+                            };
                             let parsed_prog: ScriptProgram =
                                 match serde_json::from_value(resolved_prog) {
                                     Ok(prog) => prog,
@@ -1529,9 +1632,8 @@ pub fn register_authoring_commands(
                                 continue;
                             }
                             let key_id = match_key.get("id");
-                            let kinds = state
-                                .check_ref_kind(id.as_ref(), schema_id, "/id")
-                                .and_then(|()| state.check_ref_kind(key_id, schema_id, "/match_key/id"));
+                            let planned = &state.planned_operations;
+                            let kinds = check_ref_kinds(planned, (id.as_ref(), key_id), schema_id);
                             if let Err(mut diagnostic) = kinds {
                                 diagnostic.resource_ref = Some(res_ref.clone());
                                 state.diagnostics.push(*diagnostic);
@@ -1675,6 +1777,7 @@ pub fn register_authoring_commands(
                     }
                 }
 
+                state.check_scripts((adapter, &game.rom), &bundle.resources, &adapter_verbs);
                 let patches = state.writes.merged(&game.rom, &state.working_rom);
                 let is_error = |d: &AuthoringDiagnostic| d.severity == DiagnosticSeverity::Error;
                 if patches.is_empty() && !state.diagnostics.iter().any(is_error) {

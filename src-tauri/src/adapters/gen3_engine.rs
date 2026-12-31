@@ -1415,7 +1415,9 @@ impl Gen3Adapter {
         let Some(maps) = self.profile.tables.maps.as_ref() else {
             return EventSpace::default();
         };
-        live_event_space(rom, base, maps, &self.profile.free_space).unwrap_or_else(|_| EventSpace {
+        let name = |(bank, index)| self.map_names(rom, maps).map_name(bank, index);
+        let space = live_event_space(rom, base, maps, &self.profile.free_space, name);
+        space.unwrap_or_else(|_| EventSpace {
             unreadable: Some("Cartridge can't read this game's maps".into()),
             ..EventSpace::default()
         })

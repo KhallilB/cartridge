@@ -385,7 +385,16 @@ async fn doors_and_triggers_are_added_changed_and_removed() {
     let refused = project.dry_run(&gone).await;
     let problem = &refused.diagnostics[0];
     assert_eq!(problem.code, "DOOR_STILL_USED");
-    assert!(problem.message.contains("0:1:0") && problem.message.contains("0:1:1"));
+    assert!(!problem.message.contains("0:1:"), "{}", problem.message);
+    assert!(
+        problem
+            .message
+            .contains("Door 2 on Courtyard (0:1), at 1 across and 3 down"),
+        "{}",
+        problem.message
+    );
+    // The ids are for whoever has to change those doors.
+    assert_eq!(problem.constraints["used_by"], "0:1:0, 0:1:1");
     project
         .save(json!([
             delete("one", "map_warps", json!("0:1:0")),

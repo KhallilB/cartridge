@@ -260,7 +260,9 @@ fn a_script_that_cant_be_measured_stops_additions_but_not_the_game() {
         panic!("one reason, got {:?}", staged.diagnostics);
     };
     assert_eq!(diagnostic.code, "LIVE_SCRIPT_UNREADABLE");
-    assert!(diagnostic.message.contains("Person 1 on map 0:0"));
+    assert!(diagnostic
+        .message
+        .contains("Person 1 on Courtyard (0:0) runs"));
 
     let edit = StagedEdit {
         schema_id: "trainers".into(),

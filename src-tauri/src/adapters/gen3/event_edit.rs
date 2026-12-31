@@ -344,19 +344,24 @@ impl EventEditor<'_> {
         place: Place,
         nth: usize,
     ) -> Result<Option<AuthoringDiagnostic>, AdapterError> {
-        let mut doors = Vec::new();
+        let (mut doors, mut ids) = (Vec::new(), Vec::new());
         for (&block, &from) in &events_blocks(self.rom, self.maps)? {
             let events = rom_slice(self.rom, block, MAP_EVENTS_SIZE)?;
             let span = DOORS.span(DOORS.read(events)?, self.rom.len());
             let entries = span.and_then(|span| self.rom.get(span)).unwrap_or_default();
             for (door, entry) in entries.as_chunks::<DOOR_SIZE>().0.iter().enumerate() {
-                let &[_, _, _, _, _, arrives, index, bank] = entry;
+                let &[x0, x1, y0, y1, _, arrives, index, bank] = entry;
                 let to = (usize::from(bank), usize::from(index));
                 let is_itself = from == place && door == nth;
                 let is_aimed_later = self.cfg.special_warp_ids.contains(&arrives);
                 if to == place && usize::from(arrives) >= nth && !is_itself && !is_aimed_later {
                     let map = self.names.map_name(from.0, from.1);
-                    doors.push(format!("{map} ({}:{}:{door})", from.0, from.1));
+                    let (x, y) = (u16::from_le_bytes([x0, x1]), u16::from_le_bytes([y0, y1]));
+                    let number = door.saturating_add(1);
+                    doors.push(format!(
+                        "Door {number} on {map}, at {x} across and {y} down"
+                    ));
+                    ids.push(format!("{}:{}:{door}", from.0, from.1));
                 }
             }
         }
@@ -364,10 +369,10 @@ impl EventEditor<'_> {
             let mut diagnostic = problem(
                 "DOOR_STILL_USED",
                 "/id",
-                format!("Doors on these maps arrive at this door or a later one, so removing it would send them to the wrong place: {}", doors.join(", ")),
+                format!("These doors arrive at this door or a later one, so removing it would send them to the wrong place: {}", doors.join("; ")),
                 "Point those doors somewhere else first. That can be in the same bundle, before this. To send a door to one that is left, remove this one first and do that in a second suggestion.",
             );
-            diagnostic.constraints = BTreeMap::from([("used_by".into(), doors.join(", "))]);
+            diagnostic.constraints = BTreeMap::from([("used_by".into(), ids.join(", "))]);
             diagnostic
         }))
     }

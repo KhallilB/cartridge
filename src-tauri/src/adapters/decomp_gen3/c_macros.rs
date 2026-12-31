@@ -4,7 +4,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use super::c_scan::{is_word, Built, CSource, Token, TokenKind};
+use super::c_scan::{Built, CSource, Token, TokenKind};
 use super::c_uses::Texts;
 use super::labels::join_lines;
 use super::macro_calls::Macros;
@@ -191,13 +191,21 @@ impl Reach {
         ways.map(|way| way.trim().to_string()).collect()
     }
 
-    /// Whether a name is a macro whose text nobody could find. A plain one looks like a
-    /// variable unless it is all in capitals.
+    /// Whether a name is a macro whose text nobody could find.
     fn is_lost(&self, symbols: &Symbols, name: &str, calls: bool) -> bool {
         use super::macro_text::Kind;
-        const BUILT_IN: &[&str] = &["_", "__", "sizeof", "defined", "TRUE", "FALSE", "NULL"];
-        let is_plain = name.bytes().all(|b| is_word(b) && !b.is_ascii_lowercase());
-        if !(calls || is_plain) || BUILT_IN.contains(&name) || name.starts_with("INCBIN_") {
+        const BUILT_IN: &[&str] = &[
+            "_", "sizeof", "offsetof", "typeof", "defined", "TRUE", "FALSE", "NULL", "const",
+            "struct", "union", "enum", "void", "char", "short", "int", "long", "signed",
+            "unsigned",
+        ];
+        // The compiler brings names such as `size_t` and `__builtin_...` itself.
+        let reserved = |b: &u8| *b == b'_' || b.is_ascii_uppercase();
+        let second = name
+            .strip_prefix('_')
+            .and_then(|rest| rest.as_bytes().first());
+        let is_own = name.ends_with("_t") || second.is_some_and(reserved);
+        if is_own || BUILT_IN.contains(&name) || name.starts_with("INCBIN_") {
             return false;
         }
         match self.macros.in_c(name) {
@@ -241,7 +249,8 @@ fn field_name<'a>(c: &CSource<'a>, tokens: &[Token]) -> Option<&'a str> {
     is_field.then(|| c.str(name))
 }
 
-/// Each member of an `enum`, and each variable that is given a value or a size.
+/// Each member of an `enum`, and each type, field and variable. One all in capitals may be
+/// a macro, so it counts only when it is given a value or a size.
 fn declared<'c>(c: &'c CSource<'_>) -> impl Iterator<Item = &'c str> {
     let (mut in_enum, mut open, mut depth) = (false, false, 0_usize);
     let after = c.tokens.iter().skip(1).map(|t| t.kind);
@@ -263,7 +272,14 @@ fn declared<'c>(c: &'c CSource<'_>) -> impl Iterator<Item = &'c str> {
                 TokenKind::Name if token.built != Built::Never => {
                     let name = c.str(token);
                     in_enum |= name == "enum";
-                    let is_variable = depth == 0 && matches!(after, TokenKind::Mark(b'[' | b'='));
+                    let has_value = matches!(after, TokenKind::Mark(b'[' | b'='));
+                    let is_plain = name.bytes().any(|b| b.is_ascii_lowercase());
+                    // One in a `struct` is a field, which `sizeof` can name.
+                    let is_field = matches!(after, TokenKind::Mark(b';' | b'['));
+                    let is_variable = match is_plain {
+                        true => depth == 0 || is_field,
+                        false => depth == 0 && has_value,
+                    };
                     let ends = matches!(after, TokenKind::Mark(b',' | b'=' | b'}'));
                     let is_member = open && (ends || after == TokenKind::Directive);
                     return (is_variable || is_member).then_some(name);

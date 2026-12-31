@@ -283,7 +283,7 @@ fn a_c_value_that_something_below_may_set_again_is_not_changed() {
         (whole, "    },\n    [5] = {0},\n};\n".into(), None),
     ] {
         let mut folder = emerald();
-        let known = "#define A 1\n#define B 1\n#define C 1\n#define DIVER 1\n#define F(x) x\n#define DEEP_DIVER(a, b) a\n";
+        let known = "typedef unsigned char u8;\n#define A 1\n#define B 1\n#define C 1\n#define DIVER 1\n#define F(x) x\n#define DEEP_DIVER(a, b) a\n";
         folder.put("include/known.h", known);
         folder.edit(TABLE, from, &to);
         let lines = folder.text(TABLE).lines().map(String::from);
@@ -500,7 +500,42 @@ fn a_macro_that_may_set_the_class_again_is_found_wherever_it_is() {
         ),
         ("nowhere", used, "", "", true),
         ("nowhere, without brackets", "PARTY_OF_WREN", "", "", true),
-        ("a variable", "sParty_Wren", "", "", false),
+        ("nowhere, in small letters", "party_of_wren", "", "", true),
+        (
+            "nowhere, and a part no build has defines it",
+            "party_of_wren",
+            "include/data.h",
+            "#if 0\n#define party_of_wren 0\n#endif\n",
+            true,
+        ),
+        (
+            "a variable",
+            "sParty_Moor",
+            "include/data.h",
+            "extern const struct Party sParty_Moor;\n",
+            false,
+        ),
+        (
+            "a size, in a type of C's own headers",
+            "COUNT(sParty_Moor)",
+            "include/data.h",
+            "extern u8 sParty_Moor[];\n#define COUNT(x) (size_t)(sizeof(x) / sizeof((x)[0]) + 0 * (_Bool)__alignof__(typeof(x)))\n",
+            false,
+        ),
+        (
+            "the size of a field",
+            "SIZE_OF(Party, moor)",
+            "include/data.h",
+            "struct Party {\n    int moor;\n};\n#define SIZE_OF(type, field) sizeof(((struct type *)0)->field)\n",
+            false,
+        ),
+        (
+            "a list",
+            "sParty_Moor",
+            "include/data.h",
+            "static const struct Party sParty_Moor[2];\n",
+            false,
+        ),
         (
             "a name an enum has",
             "PARTY_OF_WREN",

@@ -1,6 +1,6 @@
 //! The last number, place or byte that still counts when people, doors and triggers change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::json;
 
@@ -132,4 +132,120 @@ async fn a_sprite_has_one_id() {
         let codes = project.codes(wears(id)).await;
         assert_eq!(codes[0].0, "ENTITY_REF_MISSING", "{id}");
     }
+}
+
+#[tokio::test]
+async fn a_changed_byte_is_shown_under_the_value_it_changes() {
+    const AT: [(usize, usize, usize); 2] = [(0x3000, 0x2060, 8), (0x3040, 0x2068, 16)];
+    // `0:1` has two doors and two triggers here.
+    let (before, adapter) = build_practice_game_for_authoring_with(|rom, _| {
+        for (nth, (to, from, size)) in AT.into_iter().enumerate() {
+            rom.copy_within(from..from + size, to);
+            rom.copy_within(from..from + size, to + size);
+            rom[0x2021 + nth] = 2;
+            let pointer = 0x2028 + nth * 4;
+            rom[pointer..pointer + 4].copy_from_slice(&(0x0800_0000 + to as u32).to_le_bytes());
+        }
+    });
+    for (schema, (at, _, size)) in ["map_warps", "map_triggers"].into_iter().zip(AT) {
+        let mut seen = 0;
+        for offset in at..at + 2 * size {
+            let id = format!("0:1:{}", (offset - at) / size);
+            let mut after = before.clone();
+            after[offset] ^= 2;
+            let read = |rom: &[u8], id: &str| {
+                let read = adapter.read_entity(rom, schema, &id.into());
+                read.expect("read").fields
+            };
+            let changed = std::slice::from_ref(&(offset..offset + 1)).to_vec();
+            let located = [&before, &after].into_iter().flat_map(|rom| {
+                let found = adapter.locate_fields(rom, &changed).expect("locate");
+                found.into_iter().filter(|at| at.schema_id == schema)
+            });
+            let located: BTreeSet<_> = located.map(|at| (at.id.0, at.field)).collect();
+            let (old, new) = (read(&before, &id), read(&after, &id));
+            let names = old.keys().chain(new.keys());
+            let differs = names.filter(|name| old.get(*name) != new.get(*name));
+            let differs: BTreeSet<_> = differs.map(|name| (id.clone(), name.clone())).collect();
+            seen += differs.len();
+            assert!(
+                differs.is_subset(&located) && located.iter().all(|(found, _)| *found == id),
+                "{schema} {offset:#x}: {differs:?}, shown as {located:?}"
+            );
+        }
+        assert!(seen > size, "{schema}: most bytes are a value");
+    }
+}
+
+#[tokio::test]
+async fn a_script_says_who_runs_it() {
+    let project = Project::new().await;
+    let rom = project.rom().await;
+    let read = |id: &str| {
+        let read = project.adapter.read_entity(&rom, "map_scripts", &id.into());
+        read.map(|record| record.fields)
+    };
+    let script = read("0x001280").expect("the first person's");
+    let used_by = FieldValue::Text("Person 1 on Courtyard (0:0)".into());
+    assert_eq!(script["used_by"], used_by);
+    assert_eq!(script["script_offset"], FieldValue::U32(0x1280));
+
+    let FieldValue::Text(all) = &read("0x002078").expect("shared")["used_by"] else {
+        panic!("words");
+    };
+    let all: Vec<_> = all.split(", ").collect();
+    assert!(all.contains(&"Person 1 on Courtyard (0:1)"), "{all:?}");
+    assert!(all.contains(&"Trigger 1 on Courtyard (0:1)"), "{all:?}");
+    assert!(!all.contains(&"Person 1 on Courtyard (0:0)"), "{all:?}");
+
+    // Another way to write it, and a place nobody runs.
+    for id in ["0x1280", "0x001281"] {
+        let found = read(id);
+        let is_unknown = matches!(found, Err(AdapterError::UnknownEntity { .. }));
+        assert!(is_unknown, "{id}: {found:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_value_of_the_wrong_kind_says_which_kind_it_needs() {
+    let project = Project::new().await;
+    for (schema, id, name, value, wanted) in [
+        ("map_events", "0:0:0", "x", u8_(1), "a u16"),
+        ("map_events", "0:0:0", "elevation", u16_(1), "a u8"),
+        ("map_events", "0:0:0", "local_id", text("1"), "a u8"),
+        ("map_events", "0:0:0", "map_id", u8_(0), "a map"),
+        ("map_events", "0:0:0", "sprite", u8_(1), "an entity_ref"),
+        ("map_triggers", "0:1:0", "script", u8_(1), "an entity_ref"),
+        ("map_warps", "0:1:0", "dest_map", u8_(0), "an entity_ref"),
+    ] {
+        let bundle = json!([update("a", schema, json!(id), json!({name: value}))]);
+        let out = project.dry_run(&bundle).await;
+        let [problem] = &out.diagnostics[..] else {
+            panic!("one problem with {name}: {:?}", out.diagnostics);
+        };
+        let path = format!("/fields/{name}");
+        assert_eq!(problem.code, "TYPE_MISMATCH", "{name}");
+        assert_eq!(problem.field_path, Some(path));
+        assert_eq!(problem.message, format!("{name} needs {wanted}"));
+        let fix = format!("Send {name} as {wanted}.");
+        assert_eq!(problem.suggested_fix, Some(fix));
+    }
+}
+
+#[tokio::test]
+async fn a_list_that_no_longer_fits_says_the_space_is_used_up() {
+    let game = build_practice_game_for_authoring_with(|_, profile| {
+        // Three people take 72 bytes.
+        profile.free_space[0].end = PRACTICE_FREE_SPACE.start + 64;
+        profile.free_space[0].guard_bytes = 0;
+    });
+    let project = Project::of(game).await;
+    let out = project.dry_run(&json!([person("a", "0:0", (0, 0))])).await;
+    let [problem] = &out.diagnostics[..] else {
+        panic!("one problem: {:?}", out.diagnostics);
+    };
+    assert_eq!(problem.code, "FREE_SPACE_EXHAUSTED");
+    let fix = "Remove something else you added first.";
+    assert_eq!(problem.suggested_fix.as_deref(), Some(fix));
+    assert_eq!(out.patch_count, 0);
 }

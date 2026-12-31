@@ -327,6 +327,70 @@ async fn a_ref_only_means_a_record_of_the_kind_asked_for() {
 }
 
 #[tokio::test]
+async fn a_link_only_takes_a_ref_to_the_kind_it_links_to() {
+    let studio = Studio::with(emerald()).await;
+    let one = || json!({"kind": "i16", "value": 1});
+    let here = "MAP_HOLLOW_FEN:0";
+    let to = |target: Value| json!({"dest_map": {"kind": "entity_ref", "value": "MAP_HOLLOW_FEN"}, "dest_warp": target});
+    let new_door = |name: &str, target: Value| {
+        let mut fields = to(target);
+        fields["map_id"] = fields["dest_map"].clone();
+        (fields["x"], fields["y"]) = (one(), one());
+        json!({"ref": name, "kind": "entity", "op": "create", "schema_id": "map_warps", "fields": fields})
+    };
+    let old_door = |target: Value| {
+        let mut door = on("map_warps", change("door", here, "x", one()));
+        door["fields"] = to(target);
+        door
+    };
+    let keyed_door = |target: Value| {
+        let mut door = new_door("door", json!({"kind": "text", "value": "0"}));
+        door["op"] = json!("upsert");
+        door["match_key"] = json!({"dest_warp": target});
+        door["fields"]
+            .as_object_mut()
+            .expect("fields")
+            .remove("dest_warp");
+        door
+    };
+    let by_ref = || json!({"$ref": "a"});
+    let inside = || json!({"kind": "text", "value": {"$ref": "a"}});
+    let mut taken = Vec::new();
+    for kind in ["map_events", "map_triggers"] {
+        for (what, door) in [
+            ("new", new_door("door", by_ref())),
+            ("new, inside a value", new_door("door", inside())),
+            ("existing", old_door(by_ref())),
+            ("by key", keyed_door(by_ref())),
+        ] {
+            let bundle = json!([on(kind, change("a", here, "y", one())), door]);
+            if codes(&studio.dry_run(bundle).await) != ["REF_WRONG_KIND"] {
+                taken.push((kind, what));
+            }
+        }
+    }
+    assert_eq!(taken, []);
+    let mut talks = trigger("b", 2);
+    talks["fields"]["script"] = by_ref();
+    let bundle = json!([person("a", 2, keeper()), talks]);
+    assert_eq!(studio.refusals(bundle).await, ["REF_WRONG_KIND"]);
+
+    let first = new_door("a", json!({"kind": "text", "value": "0"}));
+    for (door, id) in [
+        (new_door("door", by_ref()), "MAP_HOLLOW_FEN:2"),
+        (old_door(by_ref()), here),
+    ] {
+        let answer = studio.dry_run(json!([first, door])).await;
+        assert_eq!(answer["resolved_refs"]["door"], id, "{answer:#}");
+        let diff = answer["file_changes"][0]["diff"].as_str().expect("diff");
+        let mut lines = diff
+            .lines()
+            .filter(|l| l.contains("\"dest_warp_id\": \"1\""));
+        assert!(lines.any(|line| !line.starts_with('-')), "{diff}");
+    }
+}
+
+#[tokio::test]
 async fn ids_in_the_answer_are_the_ones_after_every_delete() {
     let studio = Studio::with(two_triggers()).await;
     let gone = on("map_triggers", delete("gone", "MAP_HOLLOW_FEN:0"));

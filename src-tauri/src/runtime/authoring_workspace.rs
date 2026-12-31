@@ -447,7 +447,7 @@ impl<'a> Run<'a> {
                 schema_id,
                 id: given,
                 match_key,
-                fields,
+                fields: given_fields,
                 ..
             } => {
                 let mut problems = Vec::new();
@@ -455,7 +455,7 @@ impl<'a> Run<'a> {
                 let at = |part| format!("/resources/{idx}/{part}");
                 let id = parse_entity_id(given, refs, "", idx, &mut problems);
                 let key = parse_field_map(match_key, refs, "", &at("match_key"), &mut problems);
-                let fields = parse_field_map(fields, refs, "", &at("fields"), &mut problems);
+                let fields = parse_field_map(given_fields, refs, "", &at("fields"), &mut problems);
                 if !problems.is_empty() {
                     return Err(problems);
                 }
@@ -466,6 +466,10 @@ impl<'a> Run<'a> {
                     schema_id,
                 )
                 .map_err(|problem| vec![*problem])?;
+                self.check_links(
+                    schema_id,
+                    [("match_key", match_key), ("fields", given_fields)],
+                )?;
                 let by_ref = [given.as_ref(), key_id].into_iter().flatten().any(is_ref);
                 if let Some(id) = id.as_ref().filter(|_| !by_ref) {
                     let same = self.touched.get(&(schema_id.clone(), id.0.clone()));
@@ -531,6 +535,45 @@ impl<'a> Run<'a> {
                 }
                 Ok(Wanted { op, fields, staged })
             }
+        }
+    }
+
+    /// Refuses a `$ref` in a field that links to another kind, as its id could mean something there.
+    fn check_links(
+        &self,
+        schema_id: &str,
+        given: [(&str, &BTreeMap<String, Value>); 2],
+    ) -> WorkspaceResult<()> {
+        let mut refs = Vec::new();
+        for (part, fields) in given {
+            for (name, value) in fields {
+                let mut found = Vec::new();
+                let at = format!("/{part}/{name}");
+                collect_value_refs(value, &at, "", &mut found, &mut Vec::new());
+                refs.extend(found.into_iter().map(|(target, at)| (name, target, at)));
+            }
+        }
+        if refs.is_empty() {
+            return Ok(());
+        }
+        let schemas = self.adapter.schemas(self.files)?;
+        let schema = schemas.iter().find(|s| s.id == schema_id);
+        let mut problems = Vec::new();
+        for (name, target, at) in refs {
+            let name = self.adapter.canonical_field_name(name);
+            let field = schema.and_then(|s| s.fields.iter().find(|f| f.name == name));
+            let link = field.and_then(|field| match &field.field_type {
+                FieldType::EntityRef { target_schema } => Some(target_schema),
+                _ => field.display.link_schema.as_ref(),
+            });
+            let checked =
+                link.map(|link| check_ref_kind(&self.planned_operations, &target, link, &at));
+            problems.extend(checked.and_then(Result::err).map(|problem| *problem));
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems)
         }
     }
 

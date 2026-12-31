@@ -478,6 +478,10 @@ impl EventField {
             descriptor.constraints.min = Some(min);
             descriptor.constraints.max = max;
         }
+        // It holds a door's number, and a `$ref` to a door gives one.
+        if matches!(self.check, Check::Door) {
+            descriptor.display.link_schema = Some("map_warps".into());
+        }
         descriptor
     }
 

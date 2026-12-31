@@ -66,7 +66,7 @@ A project connected to a pokeemerald, pokeemerald-expansion or pokefirered sourc
 - A diff can be too long to show in full. Then `truncated` is true and a `DIFF_TRUNCATED` warning names the file. Applying it would make only part of the change, so say it is cut and use a smaller change.
 - Use the folder's own names, such as `OBJ_EVENT_GFX_...` and `FLAG_...`, not numbers. A wrong name comes back as `UNKNOWN_DECOMP_SYMBOL` with the closest match.
 - `authoring_capabilities` lists each kind of record's `fields`. No call lists or reads the folder's records.
-- A record's id is its map's name and its place in the list, such as `MAP_...:0`. `local_id` is a name in scripts here, not a number.
+- A record's id is its map's name and its place in the list, such as `MAP_...:0`. `local_id` is a name in scripts here, not a number, and it can be changed while no script uses it.
 - A `match_key` that fits several records is refused with `AMBIGUOUS_MATCH`. Add a field that only one of them has.
 - Often only the last person on a map can be removed (`LOCAL_IDS_WOULD_CHANGE`). Hide anyone else with `flag_id`.
 - Scripts that send the player to a door are checked here before it is removed.

@@ -891,8 +891,10 @@ fn collect_entity_ref_targets(schema: &EntitySchema) -> Vec<EntityRefTarget> {
     targets
 }
 
+/// Whether it is a `$ref`, on its own or as the value of a tagged one.
 fn is_ref(given: &Value) -> bool {
-    given.get("$ref").is_some()
+    let tagged = || given.get("value")?.get("$ref");
+    given.get("$ref").or_else(tagged).is_some()
 }
 
 struct ReconcileState {

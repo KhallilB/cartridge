@@ -404,6 +404,46 @@ async fn a_ref_in_a_key_means_the_record_as_it_is_now() {
 }
 
 #[tokio::test]
+async fn a_ref_in_a_tagged_key_means_the_same_as_one_on_its_own() {
+    let room = Room::new().await;
+    for kind in ["entity_ref", "text"] {
+        let key = json!({"id": {"kind": kind, "value": to("last")}});
+        let changes = |last: Value| {
+            json!([
+                last,
+                gone("a", "0"),
+                upsert("b", key.clone(), &[("shade", 5)])
+            ])
+        };
+        let bundle = changes(set("last", "3", &[("glow", 41)]));
+        let out = room.ask("dry_run", &bundle).await.expect("fine");
+        assert_eq!(out.resolved_refs["b"], "2", "{kind}: the lamp that was 3");
+        // Someone the bundle adds has no place in the game before it.
+        let bundle = changes(add("last", &[("glow", 50)]));
+        let out = room.ask("dry_run", &bundle).await.expect("fine");
+        assert_eq!(out.resolved_refs["b"], "3", "{kind}: the new lamp");
+    }
+    let key = json!({"id": {"kind": "entity_ref", "value": to("last")}});
+    let bundle = json!([
+        set("last", "3", &[("glow", 41)]),
+        gone("a", "0"),
+        upsert("b", key, &[("shade", 5)]),
+    ]);
+    let (_, lamps) = room.save(bundle).await;
+    assert_eq!(lamps, [LAMPS[1], LAMPS[2], [41, 5, 0]]);
+
+    // An id is a word, so there is no tagged form of it to miss.
+    let tagged = json!({"kind": "entity_ref", "value": to("last")});
+    let bundle = json!([
+        set("last", "3", &[("glow", 41)]),
+        gone("a", "0"),
+        set("b", tagged, &[("shade", 5)]),
+    ]);
+    let refused = one("b", "INVALID_ENTITY_ID", "/resources/2/id");
+    assert_eq!(room.problems(bundle).await, refused);
+}
+
+#[tokio::test]
 async fn ids_mean_the_records_before_the_bundle_and_are_told_as_they_end_up() {
     let room = Room::new().await;
     let bundle = json!([

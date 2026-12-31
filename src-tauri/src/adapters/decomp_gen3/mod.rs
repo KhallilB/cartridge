@@ -24,6 +24,7 @@ mod make_flags;
 mod map_scripts;
 mod maps;
 mod numbers;
+mod offsets;
 mod old_blocks;
 mod problem;
 mod run_ons;

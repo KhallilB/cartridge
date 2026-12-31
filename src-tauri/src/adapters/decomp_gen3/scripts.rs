@@ -10,6 +10,7 @@ use super::labels::{first_word, mask_asm, script_path, ScriptFile};
 use super::layout::{ALL_SCRIPTS, EVENT_MACROS};
 use super::macros::Macros;
 use super::map_scripts::owner;
+use super::offsets::at_offset;
 use super::old_blocks::{is_part, not_owned, own_parts, words, RunOns, Words};
 use super::problem::{keep, problem, unreadable, Details};
 use super::script_order::Order;
@@ -248,7 +249,7 @@ fn by_offset(
     owned: &BTreeSet<String>,
 ) -> WorkspaceResult<Option<AuthoringDiagnostic>> {
     let names = owned.iter().map(String::as_str).collect();
-    let found = c_uses::at_offset(source.texts()?, &names);
+    let found = at_offset(source, &names)?;
     Ok(found.map(|(label, path)| {
         let message = format!("{path} uses a place inside {label}, which this change may move.");
         let fix = format!("Check {label} in {path} before building.");

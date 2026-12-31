@@ -45,6 +45,8 @@ fn check(id: &str, rows: &[(&str, Added<'_>, &[&str])]) {
 }
 
 const INCLUDE: &str = "\t.include \"data/more/a.inc\"\n";
+const HEADER: &str = "include/a.h";
+const CATS: &str = "#define CAT(a, b) a##b\n#define XCAT(a, b) CAT(a, b)\n#define CAT3(a, b, c) XCAT(XCAT(a, b), c)\n";
 const MORE: &str = "data/more/a.inc";
 
 #[test]
@@ -72,6 +74,18 @@ fn every_way_to_use_a_part_of_a_script_counts() {
             ("a place in the script, in C", &[("src/a.c", "const u8 *a = &HollowFen_EventScript_Keeper[5];\n")], offset),
             ("a number and the script", &[(EXTRA, "\t.4byte 5 + HollowFen_EventScript_Keeper\n")], offset),
             ("the script as an array in C", &[("src/a.c", "extern const u8 HollowFen_EventScript_Keeper[];\n")], &[]),
+            ("joined twice", &[(HEADER, CATS), ("src/a.c", "extern u8 CAT3(HollowFen_EventScript, _Keeper, _Done)[];\n")], joined),
+            ("in a list the assembler writes out", &[(EXTRA, "\t.irp n, One, Done\n\t.4byte HollowFen_EventScript_Keeper_\\n\n\t.endr\n")], joined),
+            ("in each of what a macro is given", &[(MACROS, "\t.macro all what:vararg\n\t.irp n, \\what\n\t.4byte HollowFen_EventScript_Keeper_\\n\n\t.endr\n\t.endm\n"), (EXTRA, "\tall One, Done\n")], joined),
+            ("joined with a default", &[(MACROS, "\t.macro last who, part=Done\n\t.4byte \\who\\()_\\part\n\t.endm\n"), (EXTRA, "\tlast HollowFen_EventScript_Keeper\n")], joined),
+            ("in a list in C", &[(HEADER, "#define ALL(F) F(One) F(Done)\n#define ONE(n) extern u8 HollowFen_EventScript_Keeper_##n[];\n"), ("src/a.c", "ALL(ONE)\n")], joined),
+            ("in assembly in C", &[("src/a.c", "asm(\".4byte HollowFen_EventScript_Keeper_Done\");\n")], used),
+            ("in a .S file", &[("data/more.S", "\t.4byte HollowFen_EventScript_Keeper_Done\n")], used),
+            ("in a .S file in asm", &[("asm/more.S", "\t.4byte HollowFen_EventScript_Keeper_Done\n")], used),
+            ("a place a macro works out", &[(MACROS, "\t.macro far what\n\t.4byte \\what + 5\n\t.endm\n"), (EXTRA, "\tfar HollowFen_EventScript_Keeper\n")], offset),
+            ("a place a C macro works out", &[(HEADER, "#define FAR(x) (&(x)[5])\n"), ("src/a.c", "const u8 *a = FAR(HollowFen_EventScript_Keeper);\n")], offset),
+            ("a place from another name", &[(EXTRA, "\t.set Far, HollowFen_EventScript_Keeper\n\t.4byte Far + 5\n")], offset),
+            ("a macro that uses it as it is", &[(MACROS, "\t.macro near what\n\t.4byte \\what\n\t.endm\n"), (EXTRA, "\tnear HollowFen_EventScript_Keeper\n")], &[]),
             ("a file that isn't there", &[(EXTRA, INCLUDE)], &["C_SEARCH_INCOMPLETE"]),
         ],
     );

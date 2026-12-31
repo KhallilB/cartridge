@@ -123,37 +123,6 @@ pub(super) fn taken(
     Ok(found)
 }
 
-/// A use of a place some way into one of these, as in `NAME + 4` or `NAME[4]`, and its file.
-pub(super) fn at_offset<'n>(texts: &Texts, names: &BTreeSet<&'n str>) -> Option<(&'n str, String)> {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let moves = |text: &str, name: &str, in_c: bool| {
-        text.match_indices(name).any(|(at, _)| {
-            let before = text.get(..at).unwrap_or_default();
-            let after = text.get(at + name.len()..).unwrap_or_default();
-            let whole = !before.ends_with(is_word) && !after.starts_with(is_word);
-            let after = after.trim_start_matches([' ', '\t', ')']);
-            let index = after.strip_prefix('[').map(str::trim_start);
-            let index = index.is_some_and(|rest| in_c && !rest.starts_with(']'));
-            let before = before.trim_end_matches([' ', '\t', '(', '&']);
-            whole && (index || after.starts_with(['+', '-']) || before.ends_with('+'))
-        })
-    };
-    let scripts = texts.scripts.files.iter();
-    let scripts = scripts.map(|file| (&file.path, &file.text, false));
-    let c = texts.c.iter().map(|(path, text)| (path, text, true));
-    scripts.chain(c).find_map(|(path, text, in_c)| {
-        let mut some = names.iter().filter(|name| text.contains(**name)).peekable();
-        some.peek()?;
-        let shown = if in_c {
-            mask(text, &["//"])
-        } else {
-            mask_uses(text)
-        };
-        let name = some.find(|name| moves(&shown, name, in_c))?;
-        Some((*name, path.clone()))
-    })
-}
-
 /// Says when some file can't be searched, or puts a name together out of parts.
 pub(super) fn unseen(
     source: &Source<'_>,

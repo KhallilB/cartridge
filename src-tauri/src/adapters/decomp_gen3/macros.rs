@@ -1,7 +1,7 @@
 //! The script commands this folder defines, read from its assembler macros.
 
 use super::labels::mask_uses;
-use super::macro_calls::{definitions, Macro};
+use super::macro_text::{definitions, Macro};
 use super::problem::{problem, Details};
 use super::source::Source;
 use crate::sdk::{AuthoringDiagnostic, WorkspaceResult};

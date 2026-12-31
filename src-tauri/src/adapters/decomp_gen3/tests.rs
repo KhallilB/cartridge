@@ -17,7 +17,10 @@ mod hidden_uses;
 mod in_use;
 mod included_scripts;
 mod included_uses;
+mod kept_values;
 mod list_values;
+mod more_moves;
+pub(crate) mod moves;
 mod old_scripts;
 mod own_macros;
 mod people;
@@ -371,3 +374,70 @@ pub(crate) fn every_field_is_in_its_schema(folder: &Folder, kinds: &[&str]) {
 }
 
 pub(super) const MAP_TOOL: &str = "tools/mapjson/mapjson.cpp";
+
+/// Broken or hostile files must be refused quickly, never hang the request.
+#[test]
+fn awkward_files_never_take_long() {
+    const PARTS: &[&str] = &[
+        "{",
+        "}",
+        "[",
+        "(",
+        "\"",
+        "'",
+        "/*",
+        "//",
+        "\\",
+        "`",
+        "=",
+        ",",
+        ";",
+        ":",
+        "#if 1\n",
+        "#endif\n",
+        "#define A B\n",
+        "a:\n",
+        "a_b ",
+        ".x = {",
+        "[A] = {",
+        "enum {",
+        "script a {",
+        "\t.4byte A\n",
+        "\tcreatesprite a, b\n",
+        "gMovesInfo[] = {",
+    ];
+    let label = "HollowFen_EventScript_Keeper";
+    let speak = scripts::program(vec![ScriptOp::LockPlayer, ScriptOp::End]);
+    let change = update("moves", "MOVE_FEN_SLAP", [("power", FieldValue::U8(1))]);
+    let mut slowest = (std::time::Duration::ZERO, String::new());
+    for path in [
+        "data/maps/HollowFen/scripts.inc",
+        "data/maps/HollowFen/scripts.pory",
+        "data/battle_anim_scripts.s",
+        "src/data/moves_info.h",
+        "include/constants/moves.h",
+        "include/battle_anim_scripts.h",
+        "charmap.txt",
+    ] {
+        for part in PARTS {
+            let mut folder = moves::expansion_with_moves();
+            folder.put("tools/poryscript/README.md", "");
+            let before = folder.files.get(path).cloned().unwrap_or_default();
+            let mut text = String::from_utf8(before).expect("text");
+            text.push_str(&part.repeat(20_000));
+            folder.put(path, text);
+            let started = std::time::Instant::now();
+            let id = Some(&EntityId(label.into()));
+            let _ = DecompGen3Adapter.stage_script(&folder, "map_scripts", id, &speak);
+            let id = Some(&EntityId("gBattleAnimMove_FenSlap".into()));
+            let _ = DecompGen3Adapter.stage_script(&folder, "battle_anims", id, &speak);
+            let _ = DecompGen3Adapter.stage_file_patches(&folder, &change);
+            let took = started.elapsed();
+            if took > slowest.0 {
+                slowest = (took, format!("{part:?} in {path}"));
+            }
+        }
+    }
+    let limit = std::time::Duration::from_secs(4);
+    assert!(slowest.0 < limit, "{slowest:?}");
+}

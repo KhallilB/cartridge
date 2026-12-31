@@ -81,12 +81,18 @@ impl Symbols {
             self.unread.extend(words(text).map(String::from));
             return;
         };
-        let mut found = Self::default();
-        found.add(&source);
+        let found = Self::of(&source);
         let mut wanted = prefixes.iter().flat_map(|p| found.starting_with(p));
         if wanted.next().is_some() {
             self.add(&source);
         }
+    }
+
+    /// The names one file defines.
+    pub fn of(source: &CSource<'_>) -> Self {
+        let mut symbols = Self::default();
+        symbols.add(source);
+        symbols
     }
 
     pub(super) fn add(&mut self, source: &CSource<'_>) {

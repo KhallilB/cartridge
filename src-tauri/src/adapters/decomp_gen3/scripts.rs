@@ -74,6 +74,7 @@ pub(super) fn verbs(source: Option<&Source<'_>>) -> Vec<ScriptVerbDescriptor> {
         };
         param.description = Some(say.into());
     }
+    all.extend(super::battle_anims::verbs(source));
     all
 }
 

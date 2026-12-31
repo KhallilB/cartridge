@@ -827,6 +827,21 @@ describe("ChatProposalCard", () => {
     expect(review?.dataset.drift).toBe("current");
     expect(review?.dataset.freshness).toBe("unknown");
     expect(review?.textContent).toContain("Not known");
+
+    rerender(
+      <ChatProposalCard
+        client={studio.client}
+        projectId="proj-1"
+        headRev={4}
+        loadedRev={4}
+        romSize={256}
+        schemas={[SCHEMA]}
+        proposals={[{ ...proposal, status: "committed" }]}
+        proposal={{ ...proposal, status: "committed" }}
+      />,
+    );
+    expect(review?.dataset.receipt).toBe("applied");
+    expect(review?.textContent).toContain("Applied as version 3.");
   });
 
   describe("while it moves", () => {

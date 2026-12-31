@@ -159,7 +159,31 @@ pub(super) fn mask_uses(text: &str) -> String {
         Some((word, _)) if word.starts_with("if") => mask_but_words(line, &["@", "//"]),
         _ => masked.to_string(),
     });
-    join_lines(&shown.collect::<String>())
+    lower_directives(join_lines(&shown.collect::<String>()))
+}
+
+/// `.BYTE` as `.byte`, as the assembler reads it. `.LOOP:` is a label, which keeps its case.
+fn lower_directives(text: String) -> String {
+    if !text.contains('.') {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut starts = true;
+    for piece in
+        text.split_inclusive(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.'))
+    {
+        let (word, _) = first_word(piece);
+        let end = piece.get(word.len()..).unwrap_or_default();
+        if starts && word.starts_with('.') && end != ":" {
+            out.push_str(&word.to_ascii_lowercase());
+            out.push_str(end);
+        } else {
+            out.push_str(piece);
+        }
+        starts = matches!(end, "\n" | ";" | "{" | "}" | "`" | ":")
+            || (starts && word.is_empty() && end.trim().is_empty());
+    }
+    out
 }
 
 pub(super) fn join_lines(text: &str) -> String {

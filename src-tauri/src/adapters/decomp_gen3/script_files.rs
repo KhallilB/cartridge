@@ -216,6 +216,7 @@ fn include_at(shown: &str) -> Option<usize> {
     if directive.is_some_and(|d| first_word(d).0 == "include") {
         return shown.find("include");
     }
+    let shown = shown.to_ascii_lowercase();
     let at = shown.find(".include")?;
     (first_word(shown.get(at..)?).0 == ".include").then_some(at)
 }

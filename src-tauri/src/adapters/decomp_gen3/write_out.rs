@@ -7,8 +7,8 @@ use super::commands::{closes, command, statements};
 use super::labels::first_word;
 use super::macro_calls::{Call, Macros};
 use super::macro_text::{
-    definitions, directive, fill, pieces, split_args, unquoted, with_backslashes, without_macros,
-    Filled, Kind, Macro,
+    definitions, fill, pieces, split_args, unquoted, with_backslashes, without_macros, Filled,
+    Kind, Macro,
 };
 
 /// How many macros inside each other are written out.
@@ -68,8 +68,7 @@ impl<'m> Writer<'m> {
 
     /// The text with each list and repeated part written out.
     pub fn unrolled<'t>(&mut self, text: &'t str) -> Cow<'t, str> {
-        let has = |word: &str| text.contains(word) || text.contains(&word.to_uppercase());
-        if !has(".irp") && !has(".rept") {
+        if !text.contains(".irp") && !text.contains(".rept") {
             return text.into();
         }
         if self.deep >= MOST_DEEP || !self.spend(text.len()) {
@@ -79,8 +78,8 @@ impl<'m> Writer<'m> {
         let mut out = String::with_capacity(text.len());
         let (mut block, mut inside) = (None::<(&str, String)>, 0_usize);
         for piece in pieces(text) {
-            let word = directive(piece);
-            let starts = matches!(&*word, ".irp" | ".irpc" | ".rept");
+            let word = first_word(piece).0;
+            let starts = matches!(word, ".irp" | ".irpc" | ".rept");
             match &mut block {
                 None if starts => block = Some((piece, String::new())),
                 None => out.push_str(piece),
@@ -107,7 +106,7 @@ impl<'m> Writer<'m> {
         let (Some(name), given) = (all.first(), all.get(1..).unwrap_or_default()) else {
             return self.repeat(body);
         };
-        let letters: Vec<_> = match directive(head).as_ref() {
+        let letters: Vec<_> = match first_word(head).0 {
             ".rept" => return self.repeat(body),
             ".irpc" => given.iter().flat_map(|g| unquoted(g).split("")).collect(),
             _ => given.iter().map(|given| unquoted(given)).collect(),
@@ -314,7 +313,7 @@ impl<'m> Writer<'m> {
         let args = self.for_joining(found, &args);
         let filled = fill(&found.body, &mut |name, _| found.given(&args, name));
         let mut text = self.keep(filled);
-        if text.contains(".macro") || text.contains(".MACRO") {
+        if text.contains(".macro") {
             self.made.extend(definitions(&text));
             text = without_macros(&text);
         }

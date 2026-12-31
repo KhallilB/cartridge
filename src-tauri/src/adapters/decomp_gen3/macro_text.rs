@@ -42,7 +42,7 @@ pub(super) struct Arg {
 impl Macro {
     pub fn writes_what_it_is_given(&self) -> bool {
         let mut lines = statements(&self.body).map(first_word);
-        lines.any(|(word, rest)| is_data(word) && rest.contains('\\'))
+        lines.any(|(word, rest)| is_data(&word.to_ascii_lowercase()) && rest.contains('\\'))
     }
 
     /// Whether it puts a name together out of parts.
@@ -280,21 +280,12 @@ pub(super) fn pieces(masked: &str) -> impl Iterator<Item = &str> {
     masked.split_inclusive(['\n', ';'])
 }
 
-/// The word a piece starts with, in lower case when it is one the assembler reads itself.
-pub(super) fn directive(piece: &str) -> Cow<'_, str> {
-    let word = first_word(piece).0;
-    if word.starts_with('.') && word.bytes().any(|b| b.is_ascii_uppercase()) {
-        return word.to_ascii_lowercase().into();
-    }
-    word.into()
-}
-
 /// Each `.macro name a:req, b=0, rest:vararg`. Comments are blank in `masked`.
 pub(super) fn definitions(masked: &str) -> Vec<Macro> {
     let (mut all, mut open, mut inside): (_, Option<Macro>, _) = (Vec::new(), None, 0_usize);
     for piece in pieces(masked) {
-        let word = directive(piece);
-        match (&*word, &mut open) {
+        let word = first_word(piece).0;
+        match (word, &mut open) {
             (".macro", None) => open = Some(definition(piece)),
             (".endm", Some(_)) if inside == 0 => all.extend(open.take()),
             (_, Some(open)) => {
@@ -371,7 +362,7 @@ pub(super) fn without_macros(masked: &str) -> String {
     let mut inside = 0_usize;
     let mut out = String::with_capacity(masked.len());
     for piece in pieces(masked) {
-        let word = directive(piece);
+        let word = first_word(piece).0;
         let starts = word == ".macro";
         if !starts && inside == 0 {
             out.push_str(piece);

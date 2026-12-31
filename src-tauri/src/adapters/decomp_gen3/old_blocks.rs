@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::commands::statements;
-use super::labels::{first_word, mask, mask_asm, Block, ScriptFile};
+use super::labels::{conditions, first_word, mask, mask_asm, mask_uses, Block, ScriptFile};
 use super::macros::{puts_something, Macros};
 use super::problem::{problem, Details};
 use super::script_write::label_in_use;
@@ -35,14 +35,14 @@ pub(super) fn own_parts(
     let mut users: BTreeMap<&str, BTreeSet<Option<&str>>> = BTreeMap::new();
     for file in files {
         let at_home = file.path == home.path;
-        for (at, word) in words(&masked(file)) {
+        for (at, word) in words(&mask_uses(&file.text)) {
             let Some(label) = own.get(word) else { continue };
             let block = file.blocks.iter().find(|b| b.span.contains(&at));
             let user = block.filter(|_| at_home).map(|b| b.label.as_str());
             users.entry(label).or_default().insert(user);
         }
     }
-    for (above, below) in run_ons(home, commands) {
+    for (above, below) in run_ons(home, commands).into {
         users.entry(below).or_default().insert(Some(above));
     }
     loop {
@@ -89,18 +89,57 @@ pub(super) fn body<'a>(masked: &'a str, block: &Block) -> &'a str {
     rest.strip_prefix(':').unwrap_or(rest)
 }
 
-/// Each block that goes on into the one after it, with that one. Poryscript ends its own.
-pub(super) fn run_ons<'f>(file: &'f ScriptFile, commands: &Macros) -> Vec<(&'f str, &'f str)> {
-    if file.path.ends_with(".pory") {
-        return Vec::new();
-    }
-    let text = masked(file);
+/// How many blocks inside `#if` one block is followed past.
+const MOST_SKIPPED: usize = 200;
+
+/// Where scripts that don't end go on to.
+pub(super) struct RunOns<'f> {
+    /// Each such block, with each one it can go on into.
+    pub into: Vec<(&'f str, &'f str)>,
+    /// A block that can go on past the end of the file.
+    pub off_the_end: Option<&'f str>,
+}
+
+pub(super) fn run_ons<'f>(file: &'f ScriptFile, commands: &Macros) -> RunOns<'f> {
+    let text = mask_uses(&file.text);
     let commands = commands.with(&text);
-    let pairs = file.blocks.iter().zip(file.blocks.iter().skip(1));
-    pairs
-        .filter(|(above, _)| !ends(body(&text, above), &commands))
-        .map(|(above, below)| (above.label.as_str(), below.label.as_str()))
-        .collect()
+    let pory = file.path.ends_with(".pory");
+    let (mut at, mut depth) = (0, 0);
+    let mut depths = Vec::with_capacity(file.blocks.len());
+    for block in &file.blocks {
+        // Poryscript's own comments start with `#` too.
+        depth += conditions(
+            text.get(at..block.span.start)
+                .filter(|_| !pory)
+                .unwrap_or(""),
+        );
+        at = block.span.start;
+        depths.push(depth);
+    }
+    let blocks: Vec<_> = file.blocks.iter().zip(depths).collect();
+    let mut found = RunOns {
+        into: Vec::new(),
+        off_the_end: None,
+    };
+    for (n, (block, depth)) in blocks.iter().enumerate() {
+        // Poryscript ends its own blocks, but not those in a `raw` section.
+        let raw = || first_word(text.get(block.span.clone()).unwrap_or_default());
+        if (pory && !raw().1.starts_with(':')) || ends(body(&text, block), &commands) {
+            continue;
+        }
+        let below = blocks.get(n + 1..).unwrap_or_default();
+        // A build without what an `#if` holds goes on to what comes after it.
+        let last = below.iter().position(|(_, inside)| inside <= depth);
+        let into = below.get(..last.map_or(below.len(), |last| last + 1));
+        let into = into.unwrap_or_default().iter().take(MOST_SKIPPED);
+        found
+            .into
+            .extend(into.map(|(b, _)| (block.label.as_str(), b.label.as_str())));
+        if last.is_none() {
+            found.off_the_end = Some(&block.label);
+        }
+    }
+    found
 }
 
 /// Why a block already in the file can't be replaced, when it isn't the script's own.
@@ -111,6 +150,7 @@ pub(super) fn not_owned(
     commands: &Macros,
 ) -> AuthoringDiagnostic {
     let mut above = run_ons(file, commands)
+        .into
         .into_iter()
         .filter(|(_, into)| *into == label);
     let Some((above, _)) = above.find(|(above, _)| !owned.contains(*above)) else {
@@ -125,16 +165,21 @@ pub(super) fn not_owned(
 
 /// Whether the game stops at the end of these lines, or never runs them because they are data.
 fn ends(body: &str, commands: &Macros) -> bool {
-    let mut words = statements(body)
-        .map(first_word)
-        .filter(puts_something)
-        .map(|(word, _)| word);
-    let Some(first) = words.next() else {
+    let (mut depth, mut words) = (0, Vec::new());
+    for line in body.lines() {
+        depth += conditions(line);
+        let found = statements(line).map(first_word).filter(puts_something);
+        words.extend(found.map(|(word, _)| (word, depth)));
+    }
+    let (Some((first, _)), Some((last, depth))) = (words.first(), words.last()) else {
         return false;
     };
-    let is_data = first.starts_with('.') && !first.starts_with(".if");
-    let last = words.last().unwrap_or(first);
-    is_data || first.starts_with("map_script") || last == "step_end" || commands.ends(last)
+    let is_data = || {
+        let mut words = words.iter();
+        !first.starts_with(".if") && words.all(|(word, _)| word.starts_with('.'))
+    };
+    let stops = || *last == "step_end" || commands.ends(last);
+    first.starts_with("map_script") || is_data() || (*depth <= 0 && stops())
 }
 
 /// Why this block can't be replaced, or what it holds.

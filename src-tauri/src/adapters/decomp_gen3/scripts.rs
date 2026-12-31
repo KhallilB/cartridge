@@ -5,9 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::c_scan::{is_name, is_word, CSource};
 use super::commands::Commands;
 use super::event_edits::names_people;
-use super::labels::{asm_blocks, first_word, mask_asm, pory_blocks, script_path, ScriptFile};
+use super::labels::{
+    asm_blocks, first_word, mask_asm, mask_uses, pory_blocks, script_path, ScriptFile,
+};
 use super::layout::EVENT_MACROS;
-use super::macros::Macros;
+use super::macros::{puts_something, Macros};
 use super::old_blocks::{not_owned, own_parts, run_ons, Words};
 use super::problem::{keep, problem, unreadable, Details};
 use super::script_write::{label_in_use, write, Content, NewBlock};
@@ -16,6 +18,8 @@ use super::values::{field, link, map_id, names, unknown_entity};
 use crate::adapters::gen3_script::{gen3_script_verbs, lookup_opcode_spec};
 use crate::sdk::*;
 
+/// Includes every map's scripts, in the order the game has them.
+const ALL_SCRIPTS: &str = "data/event_scripts.s";
 const MOVEMENTS: &str = "asm/macros/movement.inc";
 /// Where C code finds the scripts it runs.
 const C_LABELS: &str = "include/event_scripts.h";
@@ -194,11 +198,16 @@ pub(super) fn stage(
     };
     let text = write(&file, &blocks, &owned, &known)?;
     let changed = text != file.text;
-    let above = run_ons(&file, &macros)
-        .into_iter()
-        .find(|(_, into)| *into == label);
-    let above = above.filter(|(above, _)| changed && old.is_some() && !owned.contains(*above));
-    let shared = above.map(|(above, _)| {
+    let into = run_ons(&file, &macros).into.into_iter();
+    let mut above = into.filter(|(above, into)| *into == label && !owned.contains(*above));
+    let above = match above.next() {
+        Some((above, _)) => Some(above),
+        None if file.blocks.first().is_some_and(|b| b.label == label) => {
+            file_before(source, &file.path)?.and_then(|f| run_ons(f, &macros).off_the_end)
+        }
+        None => None,
+    };
+    let shared = above.filter(|_| changed && old.is_some()).map(|above| {
         let message = format!("{above} runs on into {label}, so it would change too.");
         let fix = format!("Give {above} an ending of its own if it shouldn't.");
         problem("SCRIPT_RUNS_ON", Some("/id"), message, fix)
@@ -213,6 +222,28 @@ pub(super) fn stage(
             .collect(),
         diagnostics: shared.into_iter().collect(),
     })
+}
+
+/// The script file the game puts straight before the one at `path`.
+fn file_before<'s>(source: &'s Source<'_>, path: &str) -> WorkspaceResult<Option<&'s ScriptFile>> {
+    let main = source.read_if_any(ALL_SCRIPTS)?.unwrap_or_default();
+    let masked = mask_asm(&main);
+    let mut before = None;
+    for (line, masked) in main.lines().zip(masked.lines()) {
+        let word = first_word(masked);
+        if word.0 == ".include" {
+            let included = line.split('"').nth(1).unwrap_or_default();
+            let stem = included.trim_end_matches(".inc");
+            if path.trim_end_matches(".pory").trim_end_matches(".inc") == stem {
+                return Ok(before);
+            }
+            let mut files = source.scripts()?.files.iter();
+            before = files.find(|f| f.path == included || f.path == format!("{stem}.pory"));
+        } else if puts_something(&word) {
+            before = None;
+        }
+    }
+    Ok(None)
 }
 
 /// The map and label from `MAP_X:Label`, an existing label, or the program's `map` note.
@@ -317,7 +348,7 @@ pub(super) fn people(
 ) -> WorkspaceResult<Vec<StepRecord>> {
     let (map, _) = target(source, id, program)?;
     let file = script_file(source, map)?;
-    let masked = mask_asm(&file.text);
+    let masked = mask_uses(&file.text);
     let commands = Commands::read(&file.path, &masked);
     let symbols = source.symbols()?;
     let names = local_ids(map)?;
@@ -668,12 +699,14 @@ impl Compile<'_, '_> {
             let name = name.as_deref().filter(|name| made && is_name(name));
             return Ok(name.map_or_else(|| (place + 1).to_string(), String::from));
         }
-        let defined = || {
-            let masked = mask_asm(&self.file.text);
-            let mut words = masked.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-            words.any(|word| word == actor)
-        };
-        if is_label(actor) && actor.starts_with("LOCALID_") && (symbols.uses(actor) || defined()) {
+        let masked = mask_uses(&self.file.text);
+        let commands = Commands::read(&self.file.path, &masked);
+        // One with no known number could be someone this bundle adds or deletes.
+        if is_label(actor)
+            && actor.starts_with("LOCALID_")
+            && commands.number(symbols, actor).is_some()
+        {
+            symbols.uses(actor);
             return Ok(actor.into());
         }
         let message = format!("Nobody on {} is {actor:?}.", self.map.id);

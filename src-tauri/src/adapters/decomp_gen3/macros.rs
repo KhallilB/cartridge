@@ -1,7 +1,7 @@
 //! The script commands this folder defines, read from its assembler macros.
 
 use super::commands::statements;
-use super::labels::{first_word, mask_asm};
+use super::labels::{conditions, first_word, mask_uses};
 use super::problem::{problem, Details};
 use super::source::Source;
 use crate::adapters::gen3_script::GEN3_OPCODE_SPECS;
@@ -25,7 +25,7 @@ pub(super) struct Macros {
 
 impl Macros {
     pub fn load(source: &Source<'_>, path: &'static str) -> WorkspaceResult<Self> {
-        let masked = mask_asm(&source.read(path)?);
+        let masked = mask_uses(&source.read(path)?);
         let mut macros = Self {
             path,
             all: Vec::new(),
@@ -34,7 +34,7 @@ impl Macros {
         Ok(macros)
     }
 
-    /// Also knows the macros a script file defines for itself.
+    /// Also knows the macros a script file defines for itself. `masked` is from `mask_uses`.
     pub fn with(&self, masked: &str) -> Self {
         let mut all = self.clone();
         all.add(masked);
@@ -51,6 +51,7 @@ impl Macros {
             } else if first_word(line).0 == ".endm" {
                 self.all.extend(open.take());
             } else if let Some(open) = &mut open {
+                has_if |= conditions(line) > 0;
                 for (word, _) in statements(line).map(first_word).filter(puts_something) {
                     has_if |= word.starts_with(".if");
                     open.ends = !has_if && self.ends(word);
@@ -114,8 +115,9 @@ const SILENT: &[&str] = &[
 
 /// Whether a statement, as its first word and the rest, adds to the script it is in.
 pub(super) fn puts_something((word, rest): &(&str, &str)) -> bool {
-    let blank = word.is_empty() && rest.trim().is_empty();
-    !blank && !SILENT.contains(word) && !rest.trim_start().starts_with('=')
+    let rest = rest.trim();
+    let blank = word.is_empty() && (rest.is_empty() || rest.starts_with('#'));
+    !blank && !SILENT.contains(word) && !rest.starts_with('=')
 }
 
 /// `.macro name a:req, b=0, rest:vararg`

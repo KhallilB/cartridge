@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import type { AgentAccess, StudioClient } from "../ipc/client";
 import type { AgentStatus, AgentTurnReply, ProposalSummary, StudioEvent } from "../ipc/types";
+import { createMapStore } from "../map/mapStore";
 import { AgentChatPane } from "./AgentChatPane";
+import { createDraftStore } from "./draft";
 
 afterEach(() => {
   cleanup();
@@ -859,4 +861,54 @@ describe("AgentChatPane", () => {
       expect(rows()).toEqual(["proposal", "prompt"]);
     },
   );
+
+  it("wires ReviewCard loadedRev while preserving ChatLinks, MapStore, DraftStore, EditGuard, and Rust commit", async () => {
+    const invoke = vi.fn<StudioClient["invokeCommand"]>(async () => ({ rev: 3 }));
+    const links = {
+      openEntity: vi.fn(),
+      openBytes: vi.fn(),
+      openChanges: vi.fn(),
+    };
+    const draftStore = createDraftStore();
+    const mapStore = createMapStore();
+    const onBeforeCommit = vi.fn((run: () => void) => run());
+    const proposal: ProposalSummary = { ...makeProp("prop-1", "e1", 42), expected_revision: 2 };
+    render(
+      <AgentChatPane
+        client={makeClient(makeAgent(), invoke)}
+        projectId="proj-1"
+        headRev={2}
+        loadedRev={1}
+        romSize={256}
+        activity={[ev(1, "proposal.created", { proposal_id: "prop-1" })]}
+        proposals={[proposal]}
+        links={links}
+        message={draftStore}
+        map={mapStore}
+        onBeforeCommit={onBeforeCommit}
+      />,
+    );
+
+    const review = document.querySelector<HTMLElement>(".kb-chat-review");
+    expect(review?.dataset.drift).toBe("current");
+    expect(review?.dataset.freshness).toBe("stale");
+    expect(review?.textContent).toContain("Stale, passed on 1");
+
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Check stats" } });
+    expect(draftStore.get().text).toBe("Check stats");
+
+    fireEvent.click(screen.getByRole("button", { name: "View bytes" }));
+    expect(links.openBytes).toHaveBeenCalledWith(16);
+
+    const approve = screen.getByRole<HTMLButtonElement>("button", { name: "Approve" });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
+    expect(onBeforeCommit).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("changes_commit", {
+        project_id: "proj-1",
+        proposal_id: "prop-1",
+      }),
+    );
+  });
 });

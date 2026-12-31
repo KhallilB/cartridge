@@ -1,4 +1,5 @@
 @import "@kb.ui/react/styles.css";
+@import "@kb.ui/chat/styles.css";
 @import "@fontsource-variable/recursive/full.css";
 @import "./motion.css";
 @import "./dialog.css";

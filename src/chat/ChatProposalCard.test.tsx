@@ -772,6 +772,63 @@ describe("ChatProposalCard", () => {
     expect(screen.queryByRole("button", { name: "View changes" })).toBeNull();
   });
 
+  it("wraps active suggestions in ReviewCard with save drift separate from loadedRev freshness", async () => {
+    const proposal = suggest({ 0: LEVEL }, { expected_revision: 2 });
+    const studio = makeStudio({ versions: [PATROLS, PATROLS, PATROLS, PATROLS] });
+    const { rerender } = render(
+      <ChatProposalCard
+        client={studio.client}
+        projectId="proj-1"
+        headRev={2}
+        loadedRev={1}
+        romSize={256}
+        schemas={[SCHEMA]}
+        proposals={[proposal]}
+        proposal={proposal}
+      />,
+    );
+    await side("After");
+    const review = document.querySelector<HTMLElement>(".kb-chat-review");
+    expect(review?.dataset.drift).toBe("current");
+    expect(review?.dataset.freshness).toBe("stale");
+    expect(screen.getByText("Emulator")).toBeTruthy();
+    expect(review?.textContent).toContain("Stale, passed on 1");
+    expect(button("Approve").disabled).toBe(false);
+
+    rerender(
+      <ChatProposalCard
+        client={studio.client}
+        projectId="proj-1"
+        headRev={3}
+        loadedRev={3}
+        romSize={256}
+        schemas={[SCHEMA]}
+        proposals={[proposal]}
+        proposal={proposal}
+      />,
+    );
+    expect(review?.dataset.drift).toBe("drifted");
+    expect(review?.dataset.freshness).toBe("fresh");
+    expect(review?.textContent).toContain("Passed on 3");
+    expect(button("Approve").disabled).toBe(true);
+
+    rerender(
+      <ChatProposalCard
+        client={studio.client}
+        projectId="proj-1"
+        headRev={2}
+        loadedRev={null}
+        romSize={256}
+        schemas={[SCHEMA]}
+        proposals={[proposal]}
+        proposal={proposal}
+      />,
+    );
+    expect(review?.dataset.drift).toBe("current");
+    expect(review?.dataset.freshness).toBe("unknown");
+    expect(review?.textContent).toContain("Not known");
+  });
+
   describe("while it moves", () => {
     let motion: ReturnType<typeof stubMotion>;
     beforeEach(() => {
@@ -796,14 +853,16 @@ describe("ChatProposalCard", () => {
       update({ ...proposal, status: "rejected" });
       act(motion.layout);
 
-      expect(card()?.inert).toBe(true);
+      const leaving = () => document.querySelector<HTMLElement>(".kb-chat-review");
+      expect(leaving()?.inert).toBe(true);
       expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
       expect(document.activeElement?.textContent).toMatch(/^Suggestion/);
-      expect(motion.running(card()).map(({ frames }) => frames.at(-1))).toEqual([
+      expect(motion.running(leaving()).map(({ frames }) => frames.at(-1))).toEqual([
         { translate: "0px -24px" },
         { opacity: 0 },
       ]);
       await finish();
+      expect(leaving()).toBeNull();
       expect(card()).toBeNull();
     });
 

@@ -14,6 +14,8 @@
   },
   "dependencies": {
     "@fontsource-variable/recursive": "^5.3.1",
+    "@kb.ui/chat": "^0.1.0",
+    "@kb.ui/chat-core": "^0.1.0",
     "@kb.ui/css": "^0.15.0-next.1",
     "@kb.ui/react": "^0.15.0-next.1",
     "@kb.ui/tokens": "^0.15.0-next.1",

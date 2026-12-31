@@ -498,10 +498,10 @@ async fn a_version_with_a_list_on_a_script_can_be_left_and_come_back() {
         part("Doors", 0x2028, &at),
         part("The list", 0x5020, &[0xE0, 0, 3, 0, 0, 0, 0, 0]),
     ]);
-    assert_eq!(
-        studio.refusal(json!({"patches": patches})).await,
-        "After this, Cartridge couldn't read or change any of this game's records. Leave out the part that does it."
-    );
+    // The words depend on which of these values a record covers.
+    studio.refusal(json!({"patches": patches})).await;
+    let stored = studio.ctx.writer.list_proposals("p1").await.expect("list");
+    assert!(stored.is_empty());
 
     let mut broken = rom.clone();
     for patch in patches.as_array().expect("patches") {

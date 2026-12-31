@@ -5,9 +5,10 @@ use std::ops::RangeInclusive;
 
 use super::c_uses;
 use super::commands::{Command, Commands};
+use super::event_calls::{Here, People, Use};
 use super::event_edits::{ids_for_events, names_people};
-use super::labels::{mask_uses, ScriptFile};
-use super::macro_calls::{without_macros, Call, Macros};
+use super::labels::{words, ScriptFile};
+use super::macro_calls::without_macros;
 use super::map_scripts;
 use super::numbers::parse_number;
 use super::problem::{problem, Details};
@@ -38,7 +39,7 @@ pub(super) fn name_users(
         }
     }
     for file in &source.scripts()?.files {
-        if words(&mask_uses(&file.text)).any(|word| word == name) {
+        if words(&file.masked).any(|word| word == name) {
             users.push(file.path.clone());
         }
     }
@@ -46,11 +47,14 @@ pub(super) fn name_users(
 }
 
 /// C code can use a person's name too, and only a build would show that it's gone.
-pub(super) fn c_warnings(source: &Source<'_>, name: &str) -> Vec<AuthoringDiagnostic> {
-    let uses = c_uses::find(source, &[name].into());
+pub(super) fn c_warnings(
+    source: &Source<'_>,
+    name: &str,
+) -> WorkspaceResult<Vec<AuthoringDiagnostic>> {
+    let (texts, names) = (source.texts()?, [name].into());
+    let files = c_uses::find(texts, &names).join(", ");
     let mut all = Vec::new();
-    if !uses.files.is_empty() {
-        let files = uses.files.join(", ");
+    if !files.is_empty() {
         let message = format!("{files} uses the name {name}, and wouldn't build without it.");
         let used = problem("PERSON_USED_IN_C", None, message, "Change the C code too.");
         all.push(
@@ -58,8 +62,8 @@ pub(super) fn c_warnings(source: &Source<'_>, name: &str) -> Vec<AuthoringDiagno
                 .severity(DiagnosticSeverity::Warning),
         );
     }
-    all.extend(uses.incomplete.then(|| c_uses::incomplete(name)));
-    all
+    all.extend(c_uses::unseen(source, &names)?);
+    Ok(all)
 }
 
 /// Scripts count people from 1, so removing one can make them move the wrong person.
@@ -115,8 +119,9 @@ pub(super) fn person_can_go(
         let unknown = problem("SCRIPT_PERSON_UNKNOWN", None, message, fix);
         notes.push(unknown.with("used_by", file).with("variable", variable));
     }
+    notes.extend(by_number.unsure.note("this person"));
     let what = "people by their number";
-    notes.push(c_not_checked(source, &ids_for_events(source, map)?, what));
+    notes.push(c_not_checked(source, &ids_for_events(source, map)?, what)?);
     let warn = |note: AuthoringDiagnostic| note.severity(DiagnosticSeverity::Warning);
     Ok(notes.into_iter().map(warn).collect())
 }
@@ -165,69 +170,67 @@ fn people_names(source: &Source<'_>) -> WorkspaceResult<BTreeSet<String>> {
     Ok(names)
 }
 
+/// Commands Cartridge can't follow that name a map or a number, and the files they are in.
+#[derive(Default)]
+struct Unsure(BTreeSet<(String, String)>);
+
+impl Unsure {
+    /// The answer for `Macros::any`, after noting a command nobody can follow.
+    fn decide(&mut self, found: Use, file: &ScriptFile, command: &Command<'_>) -> Option<bool> {
+        if found == Use::Unsure {
+            self.0.insert((file.path.clone(), command.name.into()));
+        }
+        (found != Use::LookInside).then_some(found == Use::Yes)
+    }
+
+    fn note(self, what: &str) -> Option<AuthoringDiagnostic> {
+        let files: BTreeSet<_> = self.0.iter().map(|(file, _)| file.as_str()).collect();
+        let commands: BTreeSet<_> = self.0.iter().map(|(_, name)| name.as_str()).collect();
+        let files = files.into_iter().collect::<Vec<_>>().join(", ");
+        let commands = commands.into_iter().collect::<Vec<_>>().join(", ");
+        let message = format!("Cartridge can't tell whether {commands} in {files} uses {what}.");
+        let fix = format!("Look at {commands} there, and change it first if it does.");
+        let note = problem("SCRIPT_USE_NOT_CHECKED", None, message, fix);
+        let note = note.with("used_by", files).with("commands", commands);
+        (!self.0.is_empty()).then(|| note.severity(DiagnosticSeverity::Warning))
+    }
+}
+
 #[derive(Default)]
 struct ByNumber {
     /// The files that use one of these people, or may do.
     sure: Vec<String>,
     /// A file, and the variable that says who it means.
     held: BTreeSet<(String, String)>,
+    unsure: Unsure,
 }
-
-/// Numbers from here on are the game's variables.
-const FIRST_VARIABLE: i64 = 0x4000;
-/// Whoever runs the script, who is there while it runs.
-const TALKED_TO: &str = "VAR_LAST_TALKED";
 
 /// Which scripts move or change one of these people by number, or by a name for it.
 fn number_users(
     source: &Source<'_>,
     map: &MapFile,
-    people: RangeInclusive<usize>,
+    numbers: RangeInclusive<usize>,
 ) -> WorkspaceResult<ByNumber> {
-    let here = ids_for_events(source, map)?;
-    let (symbols, names) = (source.symbols()?, people_names(source)?);
-    let scripts = source.scripts()?;
-    let (macros, runs) = (
-        Macros::of(&scripts.files),
-        map_scripts::run_on(source, map)?,
-    );
+    let (here, runs) = (Here::of(source, map)?, map_scripts::run_on(source, map)?);
+    let names = people_names(source)?;
+    let people = People { numbers, names };
     let mut found = ByNumber::default();
-    for file in &scripts.files {
-        let masked = without_macros(&mask_uses(&file.text));
+    for file in &source.scripts()?.files {
+        let masked = without_macros(&file.masked);
         let whole = Commands::read(&file.path, &masked);
-        let mut check = |command: &Command<'_>, own: bool| {
-            let means = |word: &str| whole.meaning(word).unwrap_or(word).to_string();
-            macros.any(command, &mut |call| {
-                let people_in = people_in(call);
-                if people_in.is_empty() {
-                    return None;
-                }
-                let mut on = call.args.iter().filter(|arg| !people_in.contains(arg));
-                if !own && !on.any(|arg| here.contains(&means(arg).as_str())) {
-                    return Some(false);
-                }
-                let is_one = |who: &&String| {
-                    let who = means(who);
-                    // The map tool gives this name a new number when it builds.
-                    if names.contains(&who) || who == TALKED_TO {
-                        return false;
-                    }
-                    let number = whole.number(symbols, &who);
-                    if who.starts_with("VAR_") || number.is_some_and(|n| n >= FIRST_VARIABLE) {
-                        found.held.insert((file.path.clone(), who));
-                        return false;
-                    }
-                    // A name nothing explains could be any of them.
-                    let one = |n| usize::try_from(n).is_ok_and(|n| people.contains(&n));
-                    number.is_none_or(one)
-                };
-                Some(people_in.into_iter().filter(is_one).count() > 0)
+        let ByNumber { held, unsure, .. } = &mut found;
+        let mut check = |command: &Command<'_>, ours: bool| {
+            let mut held = |variable: &str| {
+                held.insert((file.path.clone(), variable.into()));
+            };
+            here.macros.any(command, &mut |call, written| {
+                let answer = here.person(&whole, call, &people, (ours, written), &mut held);
+                unsure.decide(answer, file, command)
             })
         };
-        let own = runs.whole(file);
-        let mut used = whole.all.iter().filter(|c| check(c, own)).count() > 0;
-        for block in runs.parts(file).filter(|_| !own) {
-            let text = masked.get(block.span.clone()).unwrap_or_default();
+        let ours = runs.whole(&file.path);
+        let mut used = whole.all.iter().filter(|c| check(c, ours)).count() > 0;
+        for text in runs.parts(file) {
             let part = Commands::read(&file.path, text);
             used |= part.all.iter().filter(|c| check(c, true)).count() > 0;
         }
@@ -236,34 +239,13 @@ fn number_users(
     Ok(found)
 }
 
-/// The arguments that say which people a command moves or changes.
-fn people_in(call: &Call) -> Vec<&String> {
-    let is_person = |name: &str| {
-        name.to_ascii_lowercase()
-            .replace('_', "")
-            .contains("localid")
-    };
-    let named = call.names.iter().zip(&call.args);
-    let named: Vec<_> = named.filter(|(name, _)| is_person(name)).collect();
-    if !named.is_empty() {
-        return named.into_iter().map(|(_, arg)| arg).collect();
-    }
-    let by_place = if ["object", "movement"].iter().any(|k| call.name.contains(k)) {
-        call.args.first()
-    } else {
-        let is_battle = call.name == "trainerbattle" && call.names.is_empty();
-        call.args.get(2).filter(|_| is_battle)
-    };
-    by_place.into_iter().collect()
-}
-
 /// Refuses a door something leads to, and says where nobody looked.
 pub(super) fn door_can_go(
     source: &Source<'_>,
     map: &MapFile,
     index: usize,
 ) -> WorkspaceResult<Vec<AuthoringDiagnostic>> {
-    let here = ids_for_events(source, map)?;
+    let ids = ids_for_events(source, map)?;
     let mut users = Vec::new();
     for other in source.maps()? {
         let json = other.json();
@@ -275,7 +257,7 @@ pub(super) fn door_can_go(
             let door = json.object(raw)?;
             let leads_here = door
                 .text("dest_map")
-                .is_some_and(|m| here.contains(&m.as_str()));
+                .is_some_and(|m| ids.contains(&m.as_str()));
             let itself = other.id == map.id && n == index;
             let to = door
                 .text("dest_warp_id")
@@ -285,90 +267,63 @@ pub(super) fn door_can_go(
             }
         }
     }
-    let (symbols, scripts) = (source.symbols()?, source.scripts()?);
-    let macros = Macros::of(&scripts.files);
-    for file in &scripts.files {
-        let masked = without_macros(&mask_uses(&file.text));
+    let here = Here::of(source, map)?;
+    let mut unsure = Unsure::default();
+    for file in &source.scripts()?.files {
+        let masked = without_macros(&file.masked);
         let commands = Commands::read(&file.path, &masked);
-        let leads_here = |command: &Command<'_>| {
-            macros.any(command, &mut |call| {
-                let door = scripted_door(&commands, call, &here)?;
-                Some(
-                    door.is_some_and(|door| match commands.number(symbols, door) {
-                        // 255 means the two numbers after it are the place.
-                        Some(to) => to != 255 && usize::try_from(to).is_ok_and(|to| to >= index),
-                        None => true,
-                    }),
-                )
+        let mut leads_here = |command: &&Command<'_>| {
+            here.macros.any(command, &mut |call, _| {
+                unsure.decide(here.door(&commands, call, index), file, command)
             })
         };
-        if commands.all.iter().any(leads_here) {
-            users.push(file.path.clone());
-        }
+        let used = commands.all.iter().filter(&mut leads_here).count() > 0;
+        users.extend(used.then(|| file.path.clone()));
     }
     in_use("DOOR_STILL_USED", "This door, or one after it,", users)?;
-    let note = c_not_checked(source, &here, "doors");
-    Ok(vec![note.severity(DiagnosticSeverity::Warning)])
-}
-
-/// The door in a command such as `warp MAP_X, 2` or `warp MAP_X, 2, 5, 5`, when it is on `maps`.
-/// `None` for a command that doesn't itself say where it leads.
-fn scripted_door<'c>(
-    commands: &Commands<'_>,
-    call: &'c Call,
-    maps: &[&str],
-) -> Option<Option<&'c str>> {
-    // An argument nobody filled in could be any map.
-    let leads_here = |to: &str| {
-        let to = commands.meaning(to);
-        to.is_none_or(|to| to.starts_with('\\') || maps.contains(&to))
-    };
-    if !call.name.contains("warp") {
-        return None;
-    }
-    match call.args.as_slice() {
-        // Three are a map and a place.
-        [_, _, _] => Some(None),
-        [to, door, ..] => Some(leads_here(to).then_some(door.as_str())),
-        _ => None,
-    }
+    let mut notes: Vec<_> = unsure.note("this door").into_iter().collect();
+    let note = c_not_checked(source, &ids, "doors")?;
+    notes.push(note.severity(DiagnosticSeverity::Warning));
+    Ok(notes)
 }
 
 /// C code can name a door or a person by number alone, which nothing here can follow.
-fn c_not_checked(source: &Source<'_>, maps: &[&str], what: &str) -> AuthoringDiagnostic {
+fn c_not_checked(
+    source: &Source<'_>,
+    maps: &[&str],
+    what: &str,
+) -> WorkspaceResult<AuthoringDiagnostic> {
     // Older code writes `MAP_GROUP(PLACE)`, without the `MAP_`.
     let short = maps.iter().filter_map(|m| m.strip_prefix("MAP_"));
-    let uses = c_uses::find(source, &maps.iter().copied().chain(short).collect());
+    let texts = source.texts()?;
+    let files = c_uses::find(texts, &maps.iter().copied().chain(short).collect());
     let is_code = |path: &String| !path.ends_with(".json") && path != MAP_NUMBERS;
-    let files: Vec<_> = uses.files.into_iter().filter(is_code).collect();
+    let files: Vec<_> = files.into_iter().filter(is_code).collect();
     let mut message = format!(
-        "Cartridge checked the maps and scripts, but not C code or data files, which can use {what}."
+        "C code and data files can use {what} too, and so can a script line that writes only \
+         plain numbers or hands one to C code. Cartridge can't follow those, so check them by hand."
     );
     let on = maps.join(" or ");
     if !files.is_empty() {
         message += &format!(" These name {on}: {}.", files.join(", "));
     }
-    if uses.incomplete {
-        message += " Not every C file could be searched either.";
+    if texts.incomplete {
+        message += " Not every file could be searched either.";
     }
-    let fix = format!("Look in src and include for code that uses {what} on {on}.");
+    let fix = format!("Look in data, src and include for what uses {what} on {on}.");
     let note = problem("C_CODE_NOT_CHECKED", None, message, fix);
     if files.is_empty() {
-        return note;
+        return Ok(note);
     }
-    note.with("used_by", files.join(", "))
+    Ok(note.with("used_by", files.join(", ")))
 }
 
 /// Whether anything here already has a name. One nobody can rule out counts.
 pub(super) fn is_taken(source: &Source<'_>, name: &str) -> WorkspaceResult<bool> {
-    let in_scripts = |file: &ScriptFile| words(&mask_uses(&file.text)).any(|word| word == name);
+    let in_scripts = |file: &ScriptFile| words(&file.masked).any(|word| word == name);
     Ok(source.symbols()?.may_have(name)
         || source.scripts()?.files.iter().any(in_scripts)
-        || !c_uses::is_free(source, name))
-}
-
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        || !c_uses::taken(source, &[name].into())?.is_empty())
 }
 
 pub(super) fn in_use(code: &str, what: &str, users: Vec<String>) -> WorkspaceResult<()> {

@@ -169,6 +169,14 @@ impl Symbols {
         }
     }
 
+    /// The number a written name or sum stands for, when it is the same in every build.
+    pub fn written(&self, text: &str) -> Option<i64> {
+        match self.has(text) {
+            true => self.number(text),
+            false => self.sum(text, 0)?.only(),
+        }
+    }
+
     fn sum(&self, value: &str, depth: usize) -> Option<Numbers> {
         if depth > MAX_DEPTH {
             return None;

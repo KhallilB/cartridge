@@ -2,8 +2,10 @@
 
 use std::cell::{OnceCell, RefCell};
 
+use super::c_uses::Texts;
 use super::json::Json;
 use super::layout::{unmatched, Layout, LAYOUTS, MAP_GROUPS};
+use super::macro_calls::Macros;
 use super::problem::{keep, missing_file, unreadable};
 use super::script_files::ScriptFiles;
 use super::symbols::Symbols;
@@ -15,6 +17,8 @@ pub(super) struct Source<'f> {
     maps: OnceCell<Vec<MapFile>>,
     symbols: OnceCell<Symbols>,
     scripts: OnceCell<ScriptFiles>,
+    texts: OnceCell<Texts>,
+    macros: OnceCell<Macros>,
     /// What a check couldn't be sure of, for the person to look at.
     notes: RefCell<Vec<AuthoringDiagnostic>>,
 }
@@ -27,6 +31,8 @@ pub(super) struct MapFile {
     pub text: String,
     /// The `MAP_` name.
     pub id: String,
+    /// Its group, and its place in it.
+    pub place: (i64, i64),
     pub layout: Option<String>,
     /// The map whose people, doors and triggers this one uses.
     pub shares: Option<String>,
@@ -62,6 +68,8 @@ impl<'f> Source<'f> {
             maps: OnceCell::new(),
             symbols: OnceCell::new(),
             scripts: OnceCell::new(),
+            texts: OnceCell::new(),
+            macros: OnceCell::new(),
             notes: RefCell::default(),
         })
     }
@@ -110,16 +118,26 @@ impl<'f> Source<'f> {
         staged
     }
 
-    /// Every script file, refused when one can't be read, as what it uses would be missed.
-    pub fn scripts(&self) -> WorkspaceResult<&ScriptFiles> {
-        let all = self.known_scripts()?;
-        if all.unread.is_empty() {
-            return Ok(all);
-        }
-        Err(all.unread.clone())
+    /// Everything the game is built from, read once: each question about a use asks this.
+    pub fn texts(&self) -> WorkspaceResult<&Texts> {
+        once(&self.texts, || Texts::load(self))
     }
 
-    /// The script files that can be read, to show them or to find one.
+    /// Every assembly and script file, refused when a map could run one that can't be read.
+    pub fn scripts(&self) -> WorkspaceResult<&ScriptFiles> {
+        let known = self.known_scripts()?;
+        if known.unread.is_empty() {
+            return Ok(&self.texts()?.scripts);
+        }
+        Err(known.unread.clone())
+    }
+
+    /// What every macro and name in the project stands for.
+    pub fn macros(&self) -> WorkspaceResult<&Macros> {
+        once(&self.macros, || Ok(Macros::of(self.texts()?)))
+    }
+
+    /// The map scripts that can be read, to show them or to find one.
     pub fn known_scripts(&self) -> WorkspaceResult<&ScriptFiles> {
         once(&self.scripts, || ScriptFiles::load(self))
     }
@@ -145,17 +163,18 @@ impl<'f> Source<'f> {
                 .map_err(|_| vec![unreadable(MAP_GROUPS, 1, "a list of names was expected")])
         };
         let mut folders = Vec::new();
-        for group in strings(groups.raw("group_order"))? {
-            folders.extend(strings(groups.raw(&group))?);
+        for (at, group) in (0..).zip(strings(groups.raw("group_order"))?) {
+            let here = (0..).zip(strings(groups.raw(&group))?);
+            folders.extend(here.map(|(n, folder)| (folder, (at, n))));
         }
         let (mut maps, mut problems) = (Vec::with_capacity(folders.len()), Vec::new());
-        for folder in folders {
-            maps.extend(keep(&mut problems, self.load_map(folder)));
+        for (folder, place) in folders {
+            maps.extend(keep(&mut problems, self.load_map(folder, place)));
         }
         problems.is_empty().then_some(maps).ok_or(problems)
     }
 
-    fn load_map(&self, folder: String) -> WorkspaceResult<MapFile> {
+    fn load_map(&self, folder: String, place: (i64, i64)) -> WorkspaceResult<MapFile> {
         if folder.is_empty() || !folder.bytes().all(super::c_scan::is_word) {
             let why = format!("{folder:?} isn't a map folder's name");
             return Err(vec![unreadable(MAP_GROUPS, 1, why)]);
@@ -181,6 +200,7 @@ impl<'f> Source<'f> {
             path,
             text,
             id,
+            place,
             layout,
             shares,
             scripts_from,

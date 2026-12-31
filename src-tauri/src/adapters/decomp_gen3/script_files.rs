@@ -2,9 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::labels::{
-    asm_blocks, first_word, mask, pory_blocks, refuse_unclosed, script_path, Block, ScriptFile,
-};
+use super::labels::{first_word, mask, refuse_unclosed, script_path, Block, ScriptFile};
 use super::layout::{ALL_SCRIPTS, EVENT_MACROS};
 use super::problem::{line_of, unreadable};
 use super::source::Source;
@@ -14,9 +12,11 @@ use crate::sdk::{AuthoringDiagnostic, WorkspaceResult};
 const MOST_DEEP: usize = 16;
 
 /// Hand-written script files, by path: a `.pory` stands in for the `.inc` made from it.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct ScriptFiles {
     pub files: Vec<ScriptFile>,
+    /// The files looked in first, which include the others.
+    pub roots: Vec<String>,
     /// The file each label is in.
     labels: BTreeMap<String, usize>,
     /// Each file that is missing or can't be read to its end.
@@ -46,6 +46,27 @@ impl ScriptFiles {
         Ok(found.finish())
     }
 
+    /// These files, with others the game is built from and what they include.
+    pub fn and(&self, source: &Source<'_>, roots: &[String]) -> Self {
+        let mut found = Found::new(source);
+        for file in &self.files {
+            found.seen.insert(file.path.clone());
+            found.files.insert(file.path.clone(), file.clone());
+        }
+        found.roots.clone_from(&self.roots);
+        for root in roots {
+            found.follow(root);
+        }
+        found.finish()
+    }
+
+    /// The file an `.include` of this path brings in.
+    pub fn included(&self, path: &str) -> Option<&ScriptFile> {
+        let made_from = path.strip_suffix(".inc").map(|stem| format!("{stem}.pory"));
+        let is_it = |f: &&ScriptFile| f.path == path || Some(&f.path) == made_from.as_ref();
+        self.files.iter().find(is_it)
+    }
+
     pub fn find(&self, label: &str) -> Option<(&ScriptFile, &Block)> {
         let file = self.files.get(*self.labels.get(label)?)?;
         Some((file, file.blocks.iter().find(|b| b.label == label)?))
@@ -59,6 +80,7 @@ impl ScriptFiles {
 struct Found<'s, 'f> {
     source: &'s Source<'f>,
     files: BTreeMap<String, ScriptFile>,
+    roots: Vec<String>,
     seen: BTreeSet<String>,
     unread: Vec<AuthoringDiagnostic>,
 }
@@ -68,19 +90,21 @@ impl<'s, 'f> Found<'s, 'f> {
         Self {
             source,
             files: BTreeMap::new(),
+            roots: Vec::new(),
             seen: BTreeSet::new(),
             unread: Vec::new(),
         }
     }
 
     fn follow(&mut self, root: &str) {
+        self.roots.push(root.into());
         let mut next = vec![(root.to_string(), 0, (root.to_string(), 1))];
         while let Some((path, deep, (from, line))) = next.pop() {
             let path = match path.strip_suffix(".inc").and_then(|s| s.rsplit_once('/')) {
                 Some((dir, stem)) => script_path(self.source, dir, stem),
                 None => path,
             };
-            if !self.seen.insert(path.clone()) {
+            if is_made(&path) || !self.seen.insert(path.clone()) {
                 continue;
             }
             let mut refuse = |why: String| self.unread.push(unreadable(&from, line, why));
@@ -116,16 +140,7 @@ impl<'s, 'f> Found<'s, 'f> {
                 }
                 at += line.len();
             }
-            let blocks = if pory {
-                pory_blocks(&text)
-            } else {
-                asm_blocks(&text)
-            };
-            let file = ScriptFile {
-                path: path.clone(),
-                text,
-                blocks,
-            };
+            let file = ScriptFile::new(&path, text);
             self.files.insert(path, file);
         }
     }
@@ -140,15 +155,34 @@ impl<'s, 'f> Found<'s, 'f> {
         }
         ScriptFiles {
             files,
+            roots: self.roots,
             labels,
             unread: self.unread,
         }
     }
 }
 
+/// Whether the map tool makes this file, only from what the maps already say.
+fn is_made(path: &str) -> bool {
+    let name = path
+        .strip_prefix("data/maps/")
+        .map(|p| p.rsplit('/').next());
+    let made = [
+        "events.inc",
+        "headers.inc",
+        "header.inc",
+        "connections.inc",
+        "groups.inc",
+    ];
+    name.flatten().is_some_and(|name| made.contains(&name))
+        || path
+            .strip_prefix("data/layouts/")
+            .is_some_and(|p| p.ends_with(".inc"))
+}
+
 /// What a line of a script file brings in.
 #[derive(Debug, PartialEq, Eq)]
-enum Part<'t> {
+pub(super) enum Part<'t> {
     Text,
     /// A C header, which holds no scripts.
     Header,
@@ -157,7 +191,7 @@ enum Part<'t> {
 }
 
 /// Each line, and the file it includes.
-fn parts(text: &str) -> impl Iterator<Item = (&str, Part<'_>)> {
+pub(super) fn parts(text: &str) -> impl Iterator<Item = (&str, Part<'_>)> {
     let shown = mask(text, &["@", "//"]);
     let at: Vec<_> = shown.split_inclusive('\n').map(include_at).collect();
     text.split_inclusive('\n').zip(at).map(|(line, at)| {

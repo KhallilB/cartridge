@@ -8,6 +8,7 @@ use super::DecompGen3Adapter;
 use crate::sdk::*;
 
 mod event_rules;
+mod every_use;
 mod folder;
 mod hidden_uses;
 mod in_use;

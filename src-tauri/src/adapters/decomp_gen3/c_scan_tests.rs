@@ -59,3 +59,20 @@ fn conditions_inside_conditions_do_not_take_long() {
     let took = started.elapsed();
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
 }
+
+#[test]
+fn a_directive_ends_where_its_line_does() {
+    for (text, kinds) in [
+        ("#define A \\\r\n  b\r\nc", [Directive, Name]),
+        ("#define A \\\n  b\nc", [Directive, Name]),
+        ("#error \"oops /* a\nb */\nc", [Directive, Name]),
+        ("#error \"a // b\" // c\nd", [Directive, Name]),
+    ] {
+        let source = CSource::scan(text).expect("scan");
+        let found: Vec<_> = source.tokens.iter().map(|t| t.kind).collect();
+        assert_eq!(found, kinds, "{text:?}");
+        let line = source.tokens.first().map(|t| source.str(t));
+        let whole = text.rsplit_once('\n').map(|(line, _)| line.trim_end());
+        assert_eq!(line.map(str::trim_end), whole, "{text:?}");
+    }
+}

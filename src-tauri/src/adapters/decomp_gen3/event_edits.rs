@@ -205,7 +205,9 @@ fn update(
             });
             let users = old.as_ref().map(|old| name_users(source, map, old));
             let users = users.transpose()?;
-            warnings.extend(old.iter().flat_map(|old| c_warnings(source, old)));
+            if let Some(old) = &old {
+                warnings.extend(c_warnings(source, old)?);
+            }
             let free = in_use("PERSON_IN_USE", "This name", users.unwrap_or_default());
             keep(&mut problems, free);
         }
@@ -236,7 +238,9 @@ fn delete(source: &Source<'_>, list: &EventList, id: &EntityId) -> WorkspaceResu
             let own = json
                 .object(items.get(index).ok_or_else(unknown)?)?
                 .text("local_id");
-            notes.extend(own.iter().flat_map(|own| c_warnings(source, own)));
+            if let Some(own) = &own {
+                notes.extend(c_warnings(source, own)?);
+            }
         }
         "map_warps" => notes.extend(door_can_go(source, map, index)?),
         _ => {}

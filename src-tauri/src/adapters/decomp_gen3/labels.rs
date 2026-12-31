@@ -19,7 +19,25 @@ pub(super) struct Block {
 pub(super) struct ScriptFile {
     pub path: String,
     pub text: String,
+    /// The text from `mask_uses`, as every search for a use reads it.
+    pub masked: String,
     pub blocks: Vec<Block>,
+}
+
+impl ScriptFile {
+    pub fn new(path: &str, text: String) -> Self {
+        let blocks = if path.ends_with(".pory") {
+            pory_blocks(&text)
+        } else {
+            asm_blocks(&text)
+        };
+        Self {
+            path: path.into(),
+            masked: mask_uses(&text),
+            text,
+            blocks,
+        }
+    }
 }
 
 /// The file a person edits: the `.pory` when there is one, since its `.inc` is generated.
@@ -112,21 +130,45 @@ pub(super) fn mask_asm(text: &str) -> String {
     mask(text, ASM_COMMENTS)
 }
 
-/// Like `mask_asm` but with each `#define`, which can use a name anywhere its own is written.
+/// Like `mask_asm` but with each `#define` and `#if`, which use names and decide what is built.
+/// Lines a backslash joins are one line here, of the same length.
 pub(super) fn mask_uses(text: &str) -> String {
     let masked = mask_asm(text);
     let lines = text.split_inclusive('\n').zip(masked.split_inclusive('\n'));
-    let shown = lines.map(|(line, masked)| match after_define(line) {
-        Some(_) => mask(line, &["@", "//"]),
-        None => masked.to_string(),
+    let shown = lines.map(|(line, masked)| match directive(line) {
+        Some(("define" | "elif" | "else" | "endif", _)) => mask(line, &["@", "//"]),
+        Some((word, _)) if word.starts_with("if") => mask(line, &["@", "//"]),
+        _ => masked.to_string(),
     });
-    shown.collect()
+    join_lines(&shown.collect::<String>())
+}
+
+pub(super) fn join_lines(text: &str) -> String {
+    text.replace("\\\r\n", "   ").replace("\\\n", "  ")
+}
+
+fn directive(line: &str) -> Option<(&str, &str)> {
+    Some(first_word(line.trim_start().strip_prefix('#')?))
+}
+
+/// How many more `#if`s the text after these lines is inside.
+pub(super) fn conditions(lines: &str) -> i64 {
+    let change = |line| match directive(line) {
+        Some(("endif", _)) => -1,
+        Some((word, _)) if word.starts_with("if") => 1,
+        _ => 0,
+    };
+    lines.lines().map(change).sum()
 }
 
 /// What follows `#define`.
 pub(super) fn after_define(line: &str) -> Option<&str> {
-    let (word, rest) = first_word(line.trim_start().strip_prefix('#')?);
-    (word == "define").then_some(rest)
+    directive(line).and_then(|(word, rest)| (word == "define").then_some(rest))
+}
+
+pub(super) fn words(text: &str) -> impl Iterator<Item = &str> {
+    let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    words.filter(|word| !word.is_empty())
 }
 
 /// The word a line starts with, and what follows it.

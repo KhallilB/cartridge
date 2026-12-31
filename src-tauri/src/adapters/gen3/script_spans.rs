@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use crate::adapters::gba_platform::{decode_gba_rom_ptr, FreeSpaceRange};
+use crate::adapters::gen3::event_lists::overlaps;
 use crate::adapters::gen3_script::{
     instruction_at, lookup_opcode_spec, read_u32_le, GEN3_MOVEMENT_TERMINATOR,
     GEN3_TEXT_TERMINATOR, MAX_GEN3_TEXT_BYTES, MAX_MOVEMENT_BYTES, OP_APPLYMOVEMENT, OP_CALL,
@@ -71,48 +72,89 @@ impl<'a> ScriptWalk<'a> {
         (!is_original || self.holding(to).is_none()).then_some(to)
     }
 
-    /// Adds every span the script at `start` keeps in free space, or none if any can't be read.
-    /// Outside free space, a part that can't be read is only left out: the original has some too.
-    pub(crate) fn follow(&mut self, start: usize) -> Result<(), Unread> {
-        let known = self.spans.len();
-        let followed = self.follow_blocks(vec![start]);
-        if followed.is_err() {
-            self.spans.truncate(known);
+    fn touches_free_space(&self, span: &Range<usize>) -> bool {
+        let mut ranges = self.free_space.iter();
+        ranges.any(|range| overlaps(&range.span(), span))
+    }
+
+    /// Adds the parts of `span` that are in free space.
+    fn reserve(&mut self, span: &Range<usize>) {
+        for range in self.free_space {
+            let (start, end) = (span.start.max(range.start), span.end.min(range.end));
+            if start < end {
+                self.spans.push(start..end);
+            }
         }
-        followed
+    }
+
+    /// Whether not knowing what `span` is matters: something keeps it in free space. The original
+    /// can run into space that is still empty. That keeps only what was read there.
+    fn is_unknown(&self, span: &Range<usize>, came_from_free_space: bool) -> bool {
+        let is_new = || self.rom.get(span.clone()) != self.base.get(span.clone());
+        came_from_free_space || (self.touches_free_space(span) && is_new())
+    }
+
+    /// Adds what the script at `start` keeps in free space, and what is known of it if any part
+    /// there can't be read. Outside free space such a part is left out: the original has some too.
+    pub(crate) fn follow(&mut self, start: usize) -> Result<(), Unread> {
+        self.follow_blocks(vec![start])
     }
 
     /// The same for the scripts a map runs by itself, listed at `table`.
     pub(crate) fn follow_map_scripts(&mut self, table: usize) -> Result<(), Unread> {
-        let known = self.spans.len();
-        let followed = self
-            .map_script_starts(table)
-            .and_then(|starts| self.follow_blocks(starts));
-        if followed.is_err() {
-            self.spans.truncate(known);
+        let (starts, listed) = self.map_script_starts(table);
+        listed.and(self.follow_blocks(starts))
+    }
+
+    fn follow_blocks(&mut self, mut blocks: Vec<usize>) -> Result<(), Unread> {
+        let mut followed = Ok(());
+        while let Some(block) = blocks.pop() {
+            let read = self.follow_block(block, &mut blocks);
+            if read == Err(Unread::TooMany) {
+                for start in blocks {
+                    self.reserve(&(start..start.saturating_add(1)));
+                }
+                return read;
+            }
+            followed = followed.and(read);
         }
         followed
     }
 
-    fn follow_blocks(&mut self, mut blocks: Vec<usize>) -> Result<(), Unread> {
-        while let Some(block) = blocks.pop() {
-            let home = self.holding(block);
-            let mut at = block;
-            while self.is_first_read(at) {
-                self.left = self.left.checked_sub(1).ok_or(Unread::TooMany)?;
-                let Some((next, ends)) = self.command(at, home, &mut blocks)? else {
-                    break;
-                };
-                at = next;
-                if ends {
-                    break;
+    /// Reads one command after another, into free space or out of it.
+    fn follow_block(&mut self, start: usize, blocks: &mut Vec<usize>) -> Result<(), Unread> {
+        let mut was_free = self.holding(start).is_some();
+        let mut followed = Ok(());
+        let mut at = start;
+        while at >= self.rom.len() || self.is_first_read(at) {
+            let Some(left) = self.left.checked_sub(1) else {
+                at = at.saturating_add(1);
+                followed = Err(Unread::TooMany);
+                break;
+            };
+            self.left = left;
+            let Some((opcode, args, next)) = instruction_at(self.rom, at) else {
+                // Only a battle's second byte says how long it is.
+                let is_battle = self.rom.get(at) == Some(&OP_TRAINERBATTLE);
+                let seen = at..at.saturating_add(if is_battle { 2 } else { 1 });
+                if self.is_unknown(&seen, was_free) {
+                    followed = Err(Unread::Script);
                 }
+                at = seen.end;
+                break;
+            };
+            let command = at..next;
+            at = next;
+            let is_unknown = self.is_unknown(&command, was_free);
+            let led = self.follow_pointers(&command, (opcode, args), is_unknown, blocks);
+            followed = followed.and(led);
+            if lookup_opcode_spec(opcode).is_some_and(|spec| spec.terminates_block) {
+                break;
             }
-            if home.is_some() && at > block {
-                self.spans.push(block..at);
-            }
+            was_free |= self.touches_free_space(&command);
         }
-        Ok(())
+        self.reserve(&(start..at));
+        followed
     }
 
     fn is_first_read(&mut self, at: usize) -> bool {
@@ -126,59 +168,70 @@ impl<'a> ScriptWalk<'a> {
         }
     }
 
-    /// Where the next command is, and whether this one ends the block. `None` for one outside
-    /// free space that can't be read.
-    fn command(
+    /// Adds the blocks that a command leads to, and the text and moves it keeps.
+    fn follow_pointers(
         &mut self,
-        at: usize,
-        home: Option<&FreeSpaceRange>,
+        command: &Range<usize>,
+        (opcode, args): (u8, &[u8]),
+        is_unknown: bool,
         blocks: &mut Vec<usize>,
-    ) -> Result<Option<(usize, bool)>, Unread> {
-        let unread = || home.map_or(Ok(None), |_| Err(Unread::Script));
-        let Some((opcode, args, next)) = instruction_at(self.rom, at) else {
-            return unread();
-        };
-        if home.is_some_and(|home| next > home.end) {
-            return unread();
-        }
+    ) -> Result<(), Unread> {
+        let mut followed = Ok(());
         for &(target, nth) in pointers_in(opcode, args) {
-            let site = at.saturating_add(1).saturating_add(nth);
-            match (self.target(site), target) {
-                (Some(to), Target::Code) => blocks.push(to),
-                (Some(to), Target::Data(end_marker, most)) => {
-                    let Some(range) = self.holding(to) else {
-                        continue;
-                    };
-                    let bytes = self.rom.get(to..range.end).unwrap_or_default();
-                    let mut bytes = bytes.iter().take(most);
-                    let len = bytes.position(|&b| b == end_marker);
-                    let len = len.ok_or(Unread::Script)?.saturating_add(1);
-                    self.spans.push(to..to.saturating_add(len));
+            let site = command.start.saturating_add(1).saturating_add(nth);
+            let read = match (self.target(site), target) {
+                (Some(to), Target::Code) => {
+                    blocks.push(to);
+                    Ok(())
                 }
-                (None, _) if home.is_some() => return Err(Unread::Script),
-                (None, _) => {}
-            }
+                (Some(to), Target::Data(end_marker, most)) => self.keep_data(to, end_marker, most),
+                (None, _) if is_unknown => Err(Unread::Script),
+                (None, _) => Ok(()),
+            };
+            followed = followed.and(read);
         }
-        let ends = lookup_opcode_spec(opcode).is_some_and(|spec| spec.terminates_block);
-        Ok(Some((next, ends)))
+        followed
+    }
+
+    fn keep_data(&mut self, start: usize, end_marker: u8, most: usize) -> Result<(), Unread> {
+        let longest = start..start.saturating_add(most).min(self.rom.len());
+        if !self.touches_free_space(&longest) {
+            return Ok(());
+        }
+        let bytes = self.rom.get(longest.clone()).unwrap_or_default();
+        let len = bytes.iter().position(|&byte| byte == end_marker);
+        let Some(len) = len else {
+            self.reserve(&longest);
+            let was_free = self.holding(start).is_some();
+            let is_unknown = self.is_unknown(&longest, was_free);
+            return if is_unknown {
+                Err(Unread::Script)
+            } else {
+                Ok(())
+            };
+        };
+        self.reserve(&(start..start.saturating_add(len).saturating_add(1)));
+        Ok(())
     }
 
     /// A list of (kind, address). Two kinds lead to a list of (variable, value, address) instead.
-    fn map_script_starts(&mut self, table: usize) -> Result<Vec<usize>, Unread> {
+    fn map_script_starts(&mut self, table: usize) -> (Vec<usize>, Result<(), Unread>) {
         const LAST_KIND: u16 = 7;
         const WITH_CONDITIONS: [u16; 2] = [2, 4];
         let mut starts = Vec::new();
-        for (kind, site) in self.entries(table, (1, 5), 1, LAST_KIND)? {
+        let (scripts, mut listed) = self.entries(table, (1, 5), 1, LAST_KIND);
+        for (kind, site) in scripts {
             match self.target(site) {
                 Some(list) if WITH_CONDITIONS.contains(&kind) => {
-                    let entries = self.entries(list, (2, 8), 4, u16::MAX)?;
+                    let (entries, read) = self.entries(list, (2, 8), 4, u16::MAX);
+                    listed = listed.and(read);
                     starts.extend(entries.iter().filter_map(|&(_, site)| self.target(site)));
                 }
                 Some(start) => starts.push(start),
                 None => {}
             }
         }
-        Ok(starts)
+        (starts, listed)
     }
 
     /// Each entry's first number and where its address is, up to a first number of 0.
@@ -188,33 +241,35 @@ impl<'a> ScriptWalk<'a> {
         (number_len, stride): (usize, usize),
         address_at: usize,
         highest: u16,
-    ) -> Result<Vec<(u16, usize)>, Unread> {
+    ) -> (Vec<(u16, usize)>, Result<(), Unread>) {
         const MOST_ENTRIES: usize = 256;
-        let home = self.holding(table);
-        let end = home.map_or(self.rom.len(), |home| home.end);
         let mut entries = Vec::new();
         let mut at = table;
+        let mut has_end = false;
         while entries.len() < MOST_ENTRIES {
-            let number = at.checked_add(number_len).filter(|&to| to <= end);
-            let number = number.and_then(|to| self.rom.get(at..to));
-            let number = match number {
+            let number = at.checked_add(number_len);
+            let number = match number.and_then(|to| self.rom.get(at..to)) {
                 Some(&[low]) => u16::from(low),
                 Some(&[low, high]) => u16::from_le_bytes([low, high]),
                 _ => break,
             };
-            if number == 0 {
-                if home.is_some() {
-                    self.spans.push(table..at.saturating_add(number_len));
-                }
-                return Ok(entries);
-            }
-            if number > highest {
+            has_end = number == 0;
+            if has_end || number > highest {
                 break;
             }
             entries.push((number, at.saturating_add(address_at)));
             at = at.saturating_add(stride);
         }
-        home.map_or(Ok(entries), |_| Err(Unread::Script))
+        let read = table..at.saturating_add(number_len);
+        self.reserve(&read);
+        let was_free = self.holding(table).is_some();
+        let is_unknown = !has_end && self.is_unknown(&read, was_free);
+        let listed = if is_unknown {
+            Err(Unread::Script)
+        } else {
+            Ok(())
+        };
+        (entries, listed)
     }
 }
 

@@ -19,6 +19,8 @@ pub mod pictures;
 mod records_test;
 pub mod reverse_usage;
 pub(crate) mod script_spans;
+#[cfg(test)]
+mod script_spans_test;
 pub mod shape_check;
 pub mod sprite_import;
 pub(crate) mod upgrades;

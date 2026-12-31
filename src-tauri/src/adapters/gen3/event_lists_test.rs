@@ -61,7 +61,12 @@ impl Game {
         self.rom[at..at + 4].copy_from_slice(&ptr.to_le_bytes());
     }
 
-    fn move_list(&mut self, (count_at, pointer_at): (usize, usize), count: u8, to: usize) {
+    pub(super) fn move_list(
+        &mut self,
+        (count_at, pointer_at): (usize, usize),
+        count: u8,
+        to: usize,
+    ) {
         self.rom[count_at] = count;
         self.point(pointer_at, to);
     }
@@ -361,7 +366,7 @@ fn person_runs(script: &[u8]) -> Game {
     game
 }
 
-fn try_growing_a_party(game: &Game) -> Result<Vec<BytePatch>, AdapterError> {
+pub(super) fn try_growing_a_party(game: &Game) -> Result<Vec<BytePatch>, AdapterError> {
     let edit = StagedEdit {
         schema_id: "trainers".into(),
         id: "1".into(),

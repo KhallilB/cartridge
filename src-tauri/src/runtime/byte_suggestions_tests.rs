@@ -10,11 +10,13 @@ use crate::adapters::gen3_engine::tests::{
     is_protected, retail_emerald, synthetic_emerald_fixture,
 };
 use crate::adapters::gen3_engine::{Gen3Adapter, GBA_ROM_BASE_ADDR};
+use crate::persistence::bps::create_bps;
 use crate::practice_fixture::build_practice_game_for_authoring;
 use crate::runtime::edit_reasons::{listed_names, record_names};
 use crate::runtime::entities::tests::{build_runtime, TempDir};
+use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::registry::{CommandContext, CommandRegistry, RuntimeError};
-use crate::runtime::writer::apply_patches;
+use crate::runtime::writer::{apply_patches, PatchDraft};
 use crate::sdk::{
     BaseProvenance, BytePatch, EntityId, FieldValue, GameAdapter, PlatformAdapter, RecordView,
     StagedEdit,
@@ -480,6 +482,60 @@ async fn bytes_cant_add_anything_to_a_map() {
     }
     let stored = studio.ctx.writer.list_proposals("p1").await.expect("list");
     assert!(stored.is_empty());
+}
+
+/// A door list laid on the start of a script that someone runs and that can't be read.
+#[tokio::test]
+async fn a_version_with_a_list_on_a_script_can_be_left_and_come_back() {
+    let (rom, adapter) = build_practice_game_for_authoring();
+    let catalog = AdapterCatalog::new(vec![Arc::new(adapter)]);
+    let (_, adapter) = build_practice_game_for_authoring();
+    let studio = Studio::with_game("list-on-script", &rom, adapter).await;
+    let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
+    let at = (GBA_ROM_BASE_ADDR + 0x5020).to_le_bytes();
+    let patches = json!([
+        part("Script", 0x1210, &at),
+        part("Doors", 0x2028, &at),
+        part("The list", 0x5020, &[0xE0, 0, 3, 0, 0, 0, 0, 0]),
+    ]);
+    assert_eq!(
+        studio.refusal(json!({"patches": patches})).await,
+        "After this, Cartridge couldn't read or change any of this game's records. Leave out the part that does it."
+    );
+
+    let mut broken = rom.clone();
+    for patch in patches.as_array().expect("patches") {
+        let patch: BytePatch =
+            serde_json::from_value(json!({"offset": patch["offset"], "bytes": patch["bytes"]}))
+                .expect("bytes");
+        apply_patches(&mut broken, &[patch]).expect("fits");
+    }
+    let writer = &studio.ctx.writer;
+    let draft = PatchDraft {
+        id: "file".into(),
+        project_id: "p1".into(),
+        request_id: "file".into(),
+        source_rev: 0,
+        expected_revision: 0,
+        patch: create_bps(&rom, &broken),
+    };
+    let staged = writer.propose_patch(draft, platform, catalog).await;
+    staged.expect("a patch file isn't held to it");
+    writer.commit_proposal("p1", "file").await.expect("saved");
+    let point = writer.pin_checkpoint("p1", 1, "Broken").await.expect("pin");
+
+    let is_known = || async {
+        let listed = json!({"schema_id": "trainers"});
+        studio.call("entity_search", listed).await.is_ok()
+    };
+    assert!(!is_known().await, "its records can't be trusted");
+    writer.undo_to_revision("p1", 0, 1).await.expect("undo");
+    assert!(is_known().await);
+    let back = writer.rewind_to_checkpoint("p1", &point.id).await;
+    let rev = back.expect("the version comes back").rev;
+    assert!(!is_known().await);
+    writer.undo_to_revision("p1", 0, rev).await.expect("undo");
+    assert!(is_known().await);
 }
 
 /// Another value this field can hold, or `None` when it has none here.

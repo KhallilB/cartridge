@@ -24,6 +24,7 @@ mod script_edges;
 mod script_order;
 mod script_rules;
 pub(crate) mod scripts;
+pub(crate) mod sprites;
 mod trainer_lines;
 mod trainers;
 mod work;

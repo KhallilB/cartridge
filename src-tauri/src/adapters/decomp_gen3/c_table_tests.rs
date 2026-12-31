@@ -1,16 +1,41 @@
 use super::*;
 
-fn count(text: &str) -> Option<usize> {
-    let source = CSource::scan("a.h", text).ok()?;
-    let table = Table::find(&source, "gList").ok()?;
-    Some(table.list.entries.len())
+fn appended(text: &str, item: &str) -> Result<String, String> {
+    let source = CSource::scan("a.h", text).map_err(|e| e.1.to_string())?;
+    let table = Table::find(&source, "gList").map_err(|e| e[0].message.clone())?;
+    let mut edits = Edits::default();
+    table
+        .append(&mut edits, item)
+        .map_err(|e| e[0].message.clone())?;
+    edits.apply(text).ok_or("overlap".into())
 }
 
 #[test]
-fn a_list_is_found_past_its_declaration_and_nested_values() {
-    let text =
-        "extern int gList[];\n// int gList[] = {\nint gList[N][2] = { [A] = {1, F(2, 3)}, 4, };";
-    assert_eq!(count(text), Some(2));
+fn an_item_goes_after_the_last_one_in_the_lists_own_style() {
+    for (before, after) in [
+        (
+            "int gList[] = {\n\t[A] = 1, // one\n};",
+            "int gList[] = {\n\t[A] = 1, // one\n\t[B] = 2,\n};",
+        ),
+        (
+            "int gList[] = {\r\n  [A] = 1\r\n};",
+            "int gList[] = {\r\n  [A] = 1,\r\n  [B] = 2,\r\n};",
+        ),
+        (
+            "int gList[] = { [A] = 1, };",
+            "int gList[] = { [A] = 1, [B] = 2 };",
+        ),
+        (
+            "int gList[] = { [A] = 1 };",
+            "int gList[] = { [A] = 1, [B] = 2 };",
+        ),
+        (
+            "extern int gList[];\nint gList[N][2] = {};",
+            "extern int gList[];\nint gList[N][2] = { [B] = 2 };",
+        ),
+    ] {
+        assert_eq!(appended(before, "[B] = 2").as_deref(), Ok(after));
+    }
 }
 
 #[test]
@@ -18,12 +43,13 @@ fn a_list_that_depends_on_the_build_is_refused() {
     for text in [
         "#if A\nint gList[] = { 1 };\n#endif",
         "int gList[] = { 1 };\nint gList[] = { 2 };",
+        "int gList[] = {\n  1,\n#if A\n  2,\n#endif\n};",
         "int gList[] = {\n  1,\n#if A\n  2 };\n#else\n };\n#endif",
         "int gOther[] = { 1 };",
         "// int gList[] = { 1 };",
         "int gList[] = { (1 };",
     ] {
-        assert_eq!(count(text), None, "{text}");
+        assert!(appended(text, "3").is_err(), "{text}");
     }
 }
 

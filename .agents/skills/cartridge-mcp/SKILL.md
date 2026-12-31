@@ -64,6 +64,7 @@ A project connected to a pokeemerald, pokeemerald-expansion or pokefirered sourc
 
 - `authoring_reconcile` works only with `mode: "dry_run"`. It writes nothing and returns `file_changes`: each file's path and a diff the person can apply with `git apply`. `mode: "propose"` is refused, because Cartridge can't save to a source folder yet. Say so, and don't call the change saved.
 - A diff can be too long to show in full. Then `truncated` is true and a `DIFF_TRUNCATED` warning names the file. Applying it would make only part of the change, so say it is cut and use a smaller change.
+- A new picture's own file isn't in the diffs, only its path, size and hash. The person has to save that file themselves, or the folder won't build.
 - Use the folder's own names, such as `OBJ_EVENT_GFX_...` and `FLAG_...`, not numbers. A wrong name comes back as `UNKNOWN_DECOMP_SYMBOL` with the closest match.
 - `authoring_capabilities` lists each kind of record's `fields`, and `script_verbs` marks what this folder can't do with `available: false`. No call lists or reads the folder's records.
 - A record's id is its map's name and its place in the list, such as `MAP_...:0`. `local_id` is a name in scripts here, not a number, and it can be changed while no script uses it.
@@ -72,7 +73,7 @@ A project connected to a pokeemerald, pokeemerald-expansion or pokefirered sourc
 - Write map script steps by name, as `{"op": "message", ...}`.
 - A script changes only when every script file the game includes can be read. A part of it that another script or C code uses isn't replaced, and a new label must be free in all of them. A `SHARED_SCRIPT` warning names the other maps that run it. `SCRIPT_USED_BY_OFFSET` names a file that uses a place inside the script, which the change may move.
 - In `move_actor`, `actor` can also be a name such as `LOCALID_...`. A number is a place in the map's list of people, counted from 1. An id from another map is refused with `ACTOR_NOT_FOUND`, not warned about.
-- It covers maps, people (`map_events`), doors, triggers, signs, trainers and map scripts. Trainers can be changed but not added, and their parties can only be read.
+- It covers maps, people (`map_events`), doors, triggers, signs, trainers, map scripts and people's pictures. Trainers can be changed but not added, and their parties can only be read.
 - Before a door or person is removed, every script and assembly file the game is built from is checked for uses. If a map script is missing or can't be read, the removal is refused.
 - `SCRIPT_USE_NOT_CHECKED` names commands that may use the door or person in a way Cartridge can't follow, such as a macro it couldn't write out in full. Ask the person to look at them before approving.
 - `MACROS_NOT_FOLLOWED` means the project's macros took too much work, so the check stopped before the end. Any use may have been missed. Tell the person to search for uses and to build before going on.
@@ -80,7 +81,7 @@ A project connected to a pokeemerald, pokeemerald-expansion or pokefirered sourc
 - `NAME_MAY_BE_JOINED` names a file that puts names together out of parts, so it could use an old name or already have a new one. `C_SEARCH_INCOMPLETE` means not every file could be searched. Tell the person to search for the name it gives.
 - A trainer's value is refused when a macro in the list may set it again, or when Cartridge can't find what a name in it stands for. The message gives the line and the reason. A name a makefile sets with `-D` counts as found, even when its value isn't known. Have the person check that line by hand.
 - `entity_search` and `entity_get` still read the built game, not the folder.
-- Pass on any warning, such as `NAME_DEPENDS_ON_BUILD`. It says what else would change or what to check.
+- Pass on any warning, such as `SHARED_PALETTE_SLOT` or `NAME_DEPENDS_ON_BUILD`. It says what else would change or what to check.
 
 `agent_focus` shows a map, or someone on one, on the map, and anything else in Records. For a square, name the map and give `x` and `y` together. If the map has no such square, only the map is shown. It never changes who the person picked, so while someone is picked it opens no other map. The open map then only points to it.
 

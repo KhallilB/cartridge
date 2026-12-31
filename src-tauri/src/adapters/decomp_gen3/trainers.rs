@@ -328,7 +328,7 @@ fn update_c(
 ) -> WorkspaceResult<Edits> {
     let c = scan(TABLE, text)?;
     let table = Table::find(&c, "gTrainers")?;
-    let entry = table.entry(id.as_str())?;
+    let entry = table.entry_to_edit(id.as_str())?;
     let entry = entry.ok_or_else(|| unknown_entity("trainers", id.as_str()))?;
     let list = table.fields(entry)?;
     let (mut edits, mut problems) = (Edits::default(), Vec::new());

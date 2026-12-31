@@ -235,3 +235,68 @@ fn a_party_file_part_that_a_build_or_a_comment_splits_is_left_alone() {
     folder.edit(PARTIES, class, "/* was\nDiver */\nClass: Lamplighter\n");
     assert_eq!(refused(&folder, &diver()), None, "no empty line");
 }
+
+#[test]
+fn a_c_value_that_something_below_may_set_again_is_not_changed() {
+    let last = "        .party = NO_ITEM_DEFAULT_MOVES(sParty_Wren),\n";
+    let first = "        .partyFlags = 0,\n";
+    let whole = "    },\n};\n";
+    let plain = ".trainerPic = TRAINER_PIC_LAMPLIGHTER,";
+    let below = |line: &str| format!("{last}        {line}\n");
+    for (from, to, blocker) in [
+        (last, below("DEEP_DIVER"), Some("DEEP_DIVER")),
+        (last, below("DEEP_DIVER(1),"), Some("DEEP_DIVER")),
+        (last, below("#include \"diver.h\""), Some("diver.h")),
+        (
+            last,
+            below("\n#if DARK\nDEEP_DIVER\n#endif"),
+            Some("DEEP_DIVER"),
+        ),
+        (last, below(".items[0] = ITEM_NONE,"), Some(".items[0]")),
+        (last, below(".extra = 1 DEEP_DIVER"), Some("DEEP_DIVER")),
+        (last, below(".extra = F(1) DEEP_DIVER"), Some("DEEP_DIVER")),
+        (last, below(".extra = (u8) DIVER | (u8) A,"), None),
+        (last, below(".extra = A | F(B) | C,"), None),
+        (plain, format!("{plain} DEEP_DIVER,"), Some("DEEP_DIVER")),
+        // The value below these wins.
+        (first, format!("{first}        DEEP_DIVER,\n"), None),
+        (first, format!("#include \"diver.h\"\n{first}"), None),
+        (last, below("#define DIVER 1"), None),
+        (last, below(".extra = DEEP_DIVER(1, 2),"), None),
+        // The same for the whole trainer.
+        (
+            whole,
+            "    },\n    ALL_DIVERS\n};\n".into(),
+            Some("ALL_DIVERS"),
+        ),
+        (
+            whole,
+            "    },\n#include \"more.h\"\n};\n".into(),
+            Some("more.h"),
+        ),
+        (
+            whole,
+            "    },\n    [TRAINER_NONE ... TRAINER_WREN] = {0},\n};\n".into(),
+            Some("..."),
+        ),
+        (
+            whole,
+            "    },\n    [TRAINER_LAST] = {0},\n};\n".into(),
+            None,
+        ),
+    ] {
+        let mut folder = emerald();
+        folder.edit(TABLE, from, &to);
+        let lines = folder.text(TABLE).lines().map(String::from);
+        let line = blocker.and_then(|b| lines.into_iter().position(|l| l.contains(b)));
+        let found = folder.stage(&diver()).err().unwrap_or_default();
+        let said: Vec<_> = found
+            .iter()
+            .map(|p| p.constraints["line"].clone())
+            .collect();
+        let want: Vec<_> = line.iter().map(|n| (n + 1).to_string()).collect();
+        assert_eq!(said, want, "{to} {found:?}");
+        // It can still be looked at.
+        read(&folder, "trainers", "TRAINER_WREN");
+    }
+}

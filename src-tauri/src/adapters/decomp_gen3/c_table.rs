@@ -23,6 +23,8 @@ pub(super) struct List {
     pub entries: Vec<Entry>,
     close: usize,
     conditions: usize,
+    /// Where something starts that may set any key: a macro, a range of keys, an `#include`.
+    unclear: Vec<usize>,
 }
 
 pub(super) struct Table<'s, 'a> {
@@ -68,6 +70,13 @@ impl<'s, 'a> Table<'s, 'a> {
         find_one(self.source, &self.list, key)
     }
 
+    /// Like `entry`, refused when something further down may replace it.
+    pub fn entry_to_edit(&self, key: &str) -> WorkspaceResult<Option<&Entry>> {
+        let found = self.entry(key)?;
+        found.map_or(Ok(()), |e| set_last(self.source, &self.list, e, key))?;
+        Ok(found)
+    }
+
     /// The `{ .field = value }` list an entry holds.
     pub fn fields(&self, entry: &Entry) -> WorkspaceResult<List> {
         let start = entry.value.start;
@@ -99,7 +108,7 @@ impl<'s, 'a> Table<'s, 'a> {
     }
 }
 
-/// The entry for `key`, refused when any part of it depends on `#if`.
+/// The entry for `key`, refused when it depends on `#if` or something below may replace it.
 pub(super) fn find_entry<'l>(
     source: &CSource<'_>,
     list: &'l List,
@@ -108,8 +117,23 @@ pub(super) fn find_entry<'l>(
     let found = find_one(source, list, key)?;
     match found.filter(|entry| !entry.plain) {
         Some(entry) => Err(conditional(source, entry, key)),
-        None => Ok(found),
+        None => {
+            found.map_or(Ok(()), |entry| set_last(source, list, entry, key))?;
+            Ok(found)
+        }
     }
+}
+
+/// C keeps the last value a key is given, so only what comes after the entry matters.
+fn set_last(source: &CSource<'_>, list: &List, entry: &Entry, key: &str) -> WorkspaceResult<()> {
+    let Some(at) = list.unclear.iter().find(|at| **at >= entry.value.start) else {
+        return Ok(());
+    };
+    let line = line_of(source.text, *at);
+    let what = source.text.get(*at..).and_then(|rest| rest.lines().next());
+    let what = what.unwrap_or_default().trim_end();
+    let why = format!("{what} comes after {key} and may set it again");
+    Err(vec![unreadable(source.path, line, why)])
 }
 
 fn conditional(source: &CSource<'_>, entry: &Entry, key: &str) -> Vec<AuthoringDiagnostic> {
@@ -165,11 +189,13 @@ fn opening_brace(tokens: &[Token], name: usize) -> Option<usize> {
 fn read_list(source: &CSource<'_>, open: usize) -> Option<List> {
     let tokens = &source.tokens;
     let conditions = tokens.get(open)?.conditions;
-    let mut entries = Vec::new();
+    let (mut entries, mut unclear) = (Vec::new(), Vec::new());
     let mut at = open.checked_add(1)?;
     loop {
         // `#` lines between entries belong to neither.
-        while tokens.get(at)?.kind == TokenKind::Directive {
+        while let Some(line) = tokens.get(at).filter(|t| t.kind == TokenKind::Directive) {
+            let word = source.directive(line).map_or("", |(word, _)| word);
+            unclear.extend((word == "include").then_some(line.span.start));
             at += 1;
         }
         if tokens.get(at)?.kind == TokenKind::Mark(b'}') {
@@ -177,12 +203,17 @@ fn read_list(source: &CSource<'_>, open: usize) -> Option<List> {
                 entries,
                 close: at,
                 conditions,
+                unclear,
             });
         }
         let end = end_of_value(tokens, at)?;
         let (key, value) = read_key(source, at, end);
         let part = tokens.get(at..end)?;
         let depth = tokens.get(at)?.conditions;
+        let is_clear = key.as_ref().is_some_and(|key| !key.contains(". ."));
+        let whole = (!is_clear).then_some(at);
+        let unsure = whole.or_else(|| Some(value + second_word(tokens.get(value..end)?)?));
+        unclear.extend(unsure.and_then(|n| tokens.get(n)).map(|t| t.span.start));
         entries.push(Entry {
             key,
             value: tokens.get(value)?.span.start..tokens.get(end.checked_sub(1)?)?.span.end,
@@ -209,6 +240,27 @@ fn end_of_value(tokens: &[Token], at: usize) -> Option<usize> {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
             b';' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A word straight after a whole value, such as a macro that starts with its own comma.
+fn second_word(value: &[Token]) -> Option<usize> {
+    let is_cast = value.first()?.kind == TokenKind::Mark(b'(');
+    let mut depth = 0_usize;
+    for (n, token) in value.iter().enumerate() {
+        let before = n.checked_sub(1).and_then(|n| value.get(n)).map(|t| t.kind);
+        match token.kind {
+            TokenKind::Mark(b'(' | b'[' | b'{') => depth += 1,
+            TokenKind::Mark(b')' | b']' | b'}') => depth = depth.saturating_sub(1),
+            TokenKind::Name if depth == 0 => match before {
+                None | Some(TokenKind::Directive) => {}
+                Some(TokenKind::Mark(b')')) if is_cast => {}
+                Some(TokenKind::Mark(mark)) if !matches!(mark, b')' | b']' | b'}') => {}
+                Some(_) => return Some(n),
+            },
             _ => {}
         }
     }

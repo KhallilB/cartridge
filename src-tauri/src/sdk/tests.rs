@@ -596,6 +596,16 @@ fn an_adapter_without_views_still_answers() {
 }
 
 #[test]
+fn ids_that_are_not_places_stay_when_another_record_is_deleted() {
+    let adapter = SyntheticShipAdapter::new();
+    let [gone, other] = ["0", "1"].map(EntityId::from);
+    let after = |kind, id| adapter.id_after_delete(("ships", &gone), (kind, id));
+    assert_eq!(after("ships", &gone), None);
+    assert_eq!(after("ships", &other), Some(other.clone()));
+    assert_eq!(after("ports", &gone), Some(gone.clone()));
+}
+
+#[test]
 fn descriptors_saved_before_display_hints_still_open() {
     let old = r#"{"name":"hp","label":"HP","field_type":{"kind":"u8"},"constraints":{"min":null,"max":null,"readonly":false}}"#;
     let field: FieldDescriptor = serde_json::from_str(old).expect("old descriptor");

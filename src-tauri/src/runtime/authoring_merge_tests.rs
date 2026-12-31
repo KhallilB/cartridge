@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::sdk::{EntityRecord, EntitySchema, EntitySummary, ProfileMatch, RomHeader, StagedEdit};
 
+const BROKEN: u8 = 0xFF;
+
 /// Lamps in a list: a count, then one byte each. An id is a place in the list.
 struct Lamps;
 
@@ -33,6 +35,9 @@ impl GameAdapter for Lamps {
                 schema_id: schema_id.into(),
                 id: id.clone(),
             });
+        }
+        if rom[at + 1] == BROKEN {
+            return Err(AdapterError::CodecError("a broken lamp".into()));
         }
         Ok(EntityRecord {
             schema_id: schema_id.into(),
@@ -177,4 +182,57 @@ fn only_what_is_different_at_the_end_is_kept() {
         bytes: added.to_vec(),
     };
     assert_eq!(merged, [whole]);
+}
+
+#[test]
+fn writes_that_only_touch_are_fine_but_one_never_writes_a_byte_twice() {
+    let mut bundle = Bundle::new();
+    assert_eq!(bundle.write("picture", BEFORE, None, ""), Ok(()));
+    let patch = |offset| BytePatch {
+        offset,
+        bytes: vec![1, 2],
+    };
+    let check = |patches: &[BytePatch]| bundle.writes.check(&Lamps, &BEFORE, patches, None);
+    assert!(check(&[patch(5), patch(7)]).is_ok());
+    assert!(matches!(check(&[patch(4)]), Err(Clash::SameBytes)));
+    let twice = check(&[patch(5), patch(6)]);
+    assert!(matches!(twice, Err(Clash::SameBytes)));
+}
+
+#[test]
+fn a_short_write_inside_a_longer_one_loses_nothing() {
+    let mut bundle = Bundle::new();
+    let after = [3, 11, 20, 30, 7];
+    let long = bundle.write("long", after, Some(&set("0", 11)), "0");
+    assert_eq!(long, Ok(()));
+    let inside = vec![BytePatch {
+        offset: 1,
+        bytes: vec![11],
+    }];
+    let again = set("0", 11);
+    let writes = &mut bundle.writes;
+    writes.add(&Lamps, &after, "short", inside, Some(&again), "0");
+    let whole = BytePatch {
+        offset: 0,
+        bytes: after.to_vec(),
+    };
+    assert_eq!(writes.merged(&BEFORE, &after), [whole]);
+}
+
+#[test]
+fn a_record_that_cant_be_read_is_there_but_shares_nothing() {
+    let broken = [3, BROKEN, 20, 30, 0];
+    let there = |id: &str| was_there(&Lamps, &broken, "lamps", &id.into());
+    assert_eq!(there("0"), Ok(()));
+    assert!(matches!(
+        there("3"),
+        Err(AdapterError::UnknownEntity { .. })
+    ));
+
+    let mut bundle = Bundle::new();
+    let first = bundle.write("broken", broken, Some(&set("0", BROKEN)), "0");
+    assert_eq!(first, Ok(()));
+    let list = [3, BROKEN, 21, 30, 0];
+    let over = bundle.write("late", list, Some(&set("1", 21)), "1");
+    assert_eq!(over, Err("same bytes".into()));
 }

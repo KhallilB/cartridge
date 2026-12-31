@@ -110,7 +110,22 @@ impl Macro {
 
 /// Lines that put nothing in the game.
 const SILENT: &[&str] = &[
-    ".set", ".equ", ".equiv", ".align", ".balign", ".p2align", ".global", ".globl",
+    ".set",
+    ".equ",
+    ".equiv",
+    ".align",
+    ".balign",
+    ".p2align",
+    ".global",
+    ".globl",
+    ".section",
+    ".text",
+    ".data",
+    ".previous",
+    ".type",
+    ".size",
+    ".syntax",
+    ".thumb",
 ];
 
 /// Whether a statement, as its first word and the rest, adds to the script it is in.

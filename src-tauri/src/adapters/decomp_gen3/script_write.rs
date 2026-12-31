@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::edit::{newline, Edits};
 use super::labels::{asm_blocks, first_word, mask, pory_blocks, Block, ScriptFile};
-use super::old_blocks::{kind_of, not_owned, run_ons, Kind, Words};
+use super::old_blocks::{kind_of, not_owned, Kind, RunOns, Words};
 use super::problem::{line_of, problem, unreadable, Details};
 use crate::sdk::WorkspaceResult;
 
@@ -31,6 +31,7 @@ pub(super) fn write(
     new: &[NewBlock],
     owned: &BTreeSet<String>,
     known: &Words<'_>,
+    run_ons: &RunOns<'_>,
 ) -> WorkspaceResult<String> {
     let pory = file.path.ends_with(".pory");
     let text = &file.text;
@@ -72,23 +73,19 @@ pub(super) fn write(
                 };
                 edits.replace(old.span.clone(), new);
             }
-            _ => problems.push(not_owned(file, &block.label, owned, known.commands)),
+            _ => problems.push(not_owned(file, &block.label, owned, run_ons)),
         }
     }
     if !problems.is_empty() {
         return Err(problems);
     }
     if !added.is_empty() {
-        let last = run_ons(file, known.commands).off_the_end;
         // One that is replaced gets an ending.
-        if let Some(last) = last.filter(|last| new.iter().all(|b| b.label != *last)) {
-            let message = format!(
-                "{last} runs on past the end of {}, so adding to the file would change it.",
-                file.path
-            );
-            let fix = format!("Give {last} an ending of its own first.");
-            let found = problem("SCRIPT_RUNS_ON", Some("/id"), message, fix);
-            return Err(vec![found.with("label", last).with("file", &file.path)]);
+        let mut last = run_ons.off_the_end.iter();
+        if let Some(last) = last.find(|last| new.iter().all(|b| b.label != **last)) {
+            let path = &file.path;
+            let rest = format!("past the end of {path}, so adding to the file would change it.");
+            return Err(vec![run_ons.problem(path, last, &rest)]);
         }
         let lead = if text.is_empty() || text.ends_with('\n') {
             ""

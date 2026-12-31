@@ -27,7 +27,7 @@ pub(super) fn own_parts(
     files: &[ScriptFile],
     home: &ScriptFile,
     id: &str,
-    commands: &Macros,
+    run_ons: &RunOns<'_>,
     used_elsewhere: impl Fn(&str) -> bool,
 ) -> BTreeSet<String> {
     let labels = home.blocks.iter().map(|b| b.label.as_str());
@@ -42,7 +42,7 @@ pub(super) fn own_parts(
             users.entry(label).or_default().insert(user);
         }
     }
-    for (above, below) in run_ons(home, commands).into {
+    for (above, below) in run_ons.into.iter().copied() {
         users.entry(below).or_default().insert(Some(above));
     }
     loop {
@@ -96,8 +96,45 @@ const MOST_SKIPPED: usize = 200;
 pub(super) struct RunOns<'f> {
     /// Each such block, with each one it can go on into.
     pub into: Vec<(&'f str, &'f str)>,
-    /// A block that can go on past the end of the file.
-    pub off_the_end: Option<&'f str>,
+    /// The blocks that can go on past the end of the file.
+    pub off_the_end: Vec<&'f str>,
+    /// More on each block above that isn't in the file being changed.
+    pub others: BTreeMap<&'f str, Above>,
+}
+
+/// A block of another file, or a file nothing can be read from.
+pub(super) struct Above {
+    pub name: String,
+    pub file: String,
+    pub sure: bool,
+    /// The file itself can't be read, so `name` is its path.
+    pub missing: bool,
+}
+
+impl RunOns<'_> {
+    /// "Label runs on", as surely as that is known.
+    pub fn say(&self, above: &str) -> String {
+        match self.others.get(above) {
+            None => format!("{above} runs on"),
+            Some(other) if other.sure => format!("{} runs on", other.name),
+            Some(other) => format!("{} may run on", other.name),
+        }
+    }
+
+    /// A refusal or a warning about the block `above`, which is in `home` unless said otherwise.
+    pub fn problem(&self, home: &str, above: &str, rest: &str) -> AuthoringDiagnostic {
+        let message = format!("{} {rest}", self.say(above));
+        let other = self.others.get(above);
+        let file = other.map_or(home, |o| o.file.as_str());
+        if other.is_some_and(|o| o.missing) {
+            let fix = format!("Restore {file} first.");
+            return problem("SCRIPT_RUNS_ON", Some("/id"), message, fix).with("file", file);
+        }
+        let fix = format!("Give {above} an ending of its own.");
+        problem("SCRIPT_RUNS_ON", Some("/id"), message, fix)
+            .with("label", above)
+            .with("file", file)
+    }
 }
 
 pub(super) fn run_ons<'f>(file: &'f ScriptFile, commands: &Macros) -> RunOns<'f> {
@@ -119,7 +156,8 @@ pub(super) fn run_ons<'f>(file: &'f ScriptFile, commands: &Macros) -> RunOns<'f>
     let blocks: Vec<_> = file.blocks.iter().zip(depths).collect();
     let mut found = RunOns {
         into: Vec::new(),
-        off_the_end: None,
+        off_the_end: Vec::new(),
+        others: BTreeMap::new(),
     };
     for (n, (block, depth)) in blocks.iter().enumerate() {
         // Poryscript ends its own blocks, but not those in a `raw` section.
@@ -136,7 +174,7 @@ pub(super) fn run_ons<'f>(file: &'f ScriptFile, commands: &Macros) -> RunOns<'f>
             .into
             .extend(into.map(|(b, _)| (block.label.as_str(), b.label.as_str())));
         if last.is_none() {
-            found.off_the_end = Some(&block.label);
+            found.off_the_end.push(&block.label);
         }
     }
     found
@@ -147,20 +185,14 @@ pub(super) fn not_owned(
     file: &ScriptFile,
     label: &str,
     owned: &BTreeSet<String>,
-    commands: &Macros,
+    run_ons: &RunOns<'_>,
 ) -> AuthoringDiagnostic {
-    let mut above = run_ons(file, commands)
-        .into
-        .into_iter()
-        .filter(|(_, into)| *into == label);
+    let mut above = run_ons.into.iter().filter(|(_, into)| *into == label);
     let Some((above, _)) = above.find(|(above, _)| !owned.contains(*above)) else {
         return label_in_use(label, &file.path);
     };
-    let message = format!("{above} runs on into {label}, so replacing it would change both.");
-    let fix = format!("Give {above} an ending of its own first.");
-    problem("SCRIPT_RUNS_ON", Some("/id"), message, fix)
-        .with("label", above)
-        .with("file", &file.path)
+    let rest = format!("into {label}, so replacing it would change both.");
+    run_ons.problem(&file.path, above, &rest)
 }
 
 /// Whether the game stops at the end of these lines, or never runs them because they are data.

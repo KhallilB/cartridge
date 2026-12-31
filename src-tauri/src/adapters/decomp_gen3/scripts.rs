@@ -9,17 +9,16 @@ use super::labels::{
     asm_blocks, first_word, mask_asm, mask_uses, pory_blocks, script_path, ScriptFile,
 };
 use super::layout::EVENT_MACROS;
-use super::macros::{puts_something, Macros};
-use super::old_blocks::{not_owned, own_parts, run_ons, words, Words};
+use super::macros::Macros;
+use super::old_blocks::{not_owned, own_parts, words, Words};
 use super::problem::{keep, problem, unreadable, Details};
+use super::script_order::Order;
 use super::script_write::{label_in_use, write, Content, NewBlock};
 use super::source::{whole_file, MapFile, Source};
 use super::values::{field, link, map_id, names, unknown_entity};
 use crate::adapters::gen3_script::{gen3_script_verbs, lookup_opcode_spec};
 use crate::sdk::*;
 
-/// Includes every map's scripts, in the order the game has them.
-const ALL_SCRIPTS: &str = "data/event_scripts.s";
 const MOVEMENTS: &str = "asm/macros/movement.inc";
 /// Where C code finds the scripts it runs.
 const C_LABELS: &str = "include/event_scripts.h";
@@ -176,8 +175,10 @@ pub(super) fn stage(
             }
     };
     let old = id.and_then(|_| scripts.find(&label));
+    let order = Order::read(source, &file, &macros)?;
+    let run_ons = order.run_ons(&macros);
     let owned = match old.filter(|(at, _)| at.path == file.path) {
-        Some(_) => own_parts(&scripts.files, &file, &label, &macros, elsewhere),
+        Some(_) => own_parts(&scripts.files, &file, &label, &run_ons, elsewhere),
         None => BTreeSet::new(),
     };
     for block in &blocks {
@@ -185,7 +186,7 @@ pub(super) fn stage(
             if at.path != file.path {
                 problems.push(label_in_use(&block.label, &at.path));
             } else if !owned.contains(&block.label) {
-                problems.push(not_owned(&file, &block.label, &owned, &macros));
+                problems.push(not_owned(&file, &block.label, &owned, &run_ons));
             }
         }
     }
@@ -196,24 +197,17 @@ pub(super) fn stage(
         commands: &macros,
         movements: &moves,
     };
-    let text = write(&file, &blocks, &owned, &known)?;
+    let text = write(&file, &blocks, &owned, &known, &run_ons)?;
     let changed = text != file.text;
-    let into = run_ons(&file, &macros).into.into_iter();
-    let mut above = into.filter(|(above, into)| *into == label && !owned.contains(*above));
-    let above = match above.next() {
-        Some((above, _)) => Some(above),
-        None if file.blocks.first().is_some_and(|b| b.label == label) => {
-            file_before(source, &file.path)?.and_then(|f| run_ons(f, &macros).off_the_end)
-        }
-        None => None,
-    };
-    let shared = above.filter(|_| changed && old.is_some()).map(|above| {
-        let message = format!("{above} runs on into {label}, so it would change too.");
-        let fix = format!("Give {above} an ending of its own if it shouldn't.");
-        problem("SCRIPT_RUNS_ON", Some("/id"), message, fix)
-            .with("label", above)
-            .severity(DiagnosticSeverity::Warning)
-    });
+    let mut into = run_ons.into.iter();
+    let above = into.find(|(above, into)| *into == label && !owned.contains(*above));
+    let shared = above
+        .filter(|_| changed && old.is_some())
+        .map(|(above, _)| {
+            let rest = format!("into {label}, so it would change too.");
+            let found = run_ons.problem(&file.path, above, &rest);
+            found.severity(DiagnosticSeverity::Warning)
+        });
     Ok(StagedFiles {
         resolved_id: label.clone(),
         patches: changed
@@ -222,28 +216,6 @@ pub(super) fn stage(
             .collect(),
         diagnostics: shared.into_iter().collect(),
     })
-}
-
-/// The script file the game puts straight before the one at `path`.
-fn file_before<'s>(source: &'s Source<'_>, path: &str) -> WorkspaceResult<Option<&'s ScriptFile>> {
-    let main = source.read_if_any(ALL_SCRIPTS)?.unwrap_or_default();
-    let masked = mask_asm(&main);
-    let mut before = None;
-    for (line, masked) in main.lines().zip(masked.lines()) {
-        let word = first_word(masked);
-        if word.0 == ".include" {
-            let included = line.split('"').nth(1).unwrap_or_default();
-            let stem = included.trim_end_matches(".inc");
-            if path.trim_end_matches(".pory").trim_end_matches(".inc") == stem {
-                return Ok(before);
-            }
-            let mut files = source.scripts()?.files.iter();
-            before = files.find(|f| f.path == included || f.path == format!("{stem}.pory"));
-        } else if puts_something(&word) {
-            before = None;
-        }
-    }
-    Ok(None)
 }
 
 /// The map and label from `MAP_X:Label`, an existing label, or the program's `map` note.

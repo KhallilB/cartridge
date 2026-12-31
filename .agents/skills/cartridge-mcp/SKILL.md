@@ -54,6 +54,9 @@ To add, move, change or remove people (`map_events`, also `map_npcs`), doors (`m
 - A trigger also needs `var` and `script`.
 - An id is a place in the map's list. In a bundle it means the record as it was before the bundle, and so does an upsert's `match_key`. Reach something added earlier in the bundle by its `$ref`: `KEY_FITS_ONLY_THIS_BUNDLE` means a key found only that. After a delete is saved, later ids on that map move down by one, so search again.
 - Leave `local_id` out for someone new, unless a script names it. It never changes afterwards.
+- To move someone in a script, set `actor` in `move_actor` to their id from `entity_search`, such as `"0:0:1"`, or to `{"$ref": "guard"}` for someone in the same bundle. Cartridge writes their `local_id`. `"actors:3"` or `"3"` is a `local_id` already: whoever has it on the map where the script runs.
+- If someone new should run a script that moves them, add them without `script`, then set it with an `update` whose `id` is their `$ref`. Two resources can't each `$ref` the other.
+- `ACTOR_ON_ANOTHER_MAP` and `ACTOR_MAP_UNKNOWN` warn that the script may move someone else, or nobody. Have a person or trigger on that person's map run it. If you can't, tell the person approving.
 - `SHARED_MAP_EVENTS` means two maps use the same list. Pick another map. `DOOR_STILL_USED` names the doors to point elsewhere first.
 - Before removing a door, tell the person that scripts which send the player there weren't checked.
 

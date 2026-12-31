@@ -130,7 +130,7 @@ fn a_name_the_folder_uses_for_something_else_is_taken() {
 
     let tag = "#define OBJ_EVENT_PAL_TAG_FEN_WARDEN 0x1110\n";
     let folder = edited(MOVEMENT, MARSH, &format!("{tag}{MARSH}"));
-    assert_eq!(codes(stage(&folder, NEW, 144)), [UNCLEAR]);
+    assert_eq!(codes(stage(&folder, NEW, 144)), ["SPRITE_NAME_TAKEN"]);
 }
 
 #[test]

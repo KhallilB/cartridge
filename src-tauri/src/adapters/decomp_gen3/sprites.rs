@@ -1,9 +1,11 @@
 //! Adds a walking person's picture by copying how one with the same sheet is set up.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::c_scan::{is_word, Built, CSource, TokenKind};
 use super::c_table::{find_entry, statement, List, Table};
+use super::c_uses;
 use super::constants;
 use super::edit::{indent_at, line_start, newline, Edits};
 use super::numbers::parse_number;
@@ -23,7 +25,7 @@ const FRAMES: &str = "src/data/object_events/object_event_pic_tables.h";
 const INFO: &str = "src/data/object_events/object_event_graphics_info.h";
 const POINTERS: &str = "src/data/object_events/object_event_graphics_info_pointers.h";
 const MOVEMENT: &str = "src/event_object_movement.c";
-const RULES: &[&str] = &["spritesheet_rules.mk", "graphics_file_rules.mk"];
+const RULES: &[&str] = &["Makefile", "spritesheet_rules.mk", "graphics_file_rules.mk"];
 const TEMPLATE: &str = "include/global.fieldmap.h";
 const TAG: &str = "OBJ_EVENT_PAL_TAG_";
 const OWN_PALETTE_SLOT: &str = "PALSLOT_NPC_SPECIAL";
@@ -83,11 +85,11 @@ pub(super) fn stage(
     let like = files.template(source, (asset.width, asset.height))?;
     let mut patches = files.copy(source, &like, &name)?;
 
-    let added = constants::add(source, CONSTANTS, COUNT, &name.id)?;
+    let mut added = constants::add(source, CONSTANTS, COUNT, &name.id)?;
+    c_uses::add_numbered(source, &[PREFIX, TAG], &mut added.symbols);
     let unknown = has_room(source, &added.symbols, &name.id, added.number)?;
     let mut constants_text = added.text;
-    let mut known = added.symbols;
-    known.add(&files.movement);
+    let known = added.symbols;
     let tags = if texts.movement.contains(&format!("#define {}", like.tag)) {
         let text = patches
             .iter_mut()
@@ -347,25 +349,17 @@ impl<'a> Files<'a> {
             format!("gObjectEventGraphicsInfo_{code}"),
         );
 
-        let all = [
-            &self.pictures,
-            &self.frames,
-            &self.info,
-            &self.pointers,
-            &self.movement,
-        ];
-        let new = [&pixels, &colours, &frames, &info];
-        if all
-            .iter()
-            .any(|c| c.tokens.iter().any(|t| new.iter().any(|n| *n == c.str(t))))
-        {
-            let message = format!("The folder already uses the name {code} for a picture.");
-            return Err(vec![problem(
+        let new = [&name.id, &name.tag, &pixels, &colours, &frames, &info];
+        let taken = c_uses::taken(source, &new.map(String::as_str).into());
+        if let Some((name, path)) = taken.first_key_value() {
+            let message = format!("{path} already uses the name {name}.");
+            let taken = problem(
                 "SPRITE_NAME_TAKEN",
                 Some("/id"),
                 message,
                 "Use another name.",
-            )]);
+            );
+            return Err(vec![taken.with("file", path)]);
         }
 
         let mut pictures = Edits::default();
@@ -607,13 +601,12 @@ fn copy_rule(
     );
     let target = format!("/{folder}/{stem}.4bpp");
     let (mut found, mut unclear) = (Vec::new(), None);
-    for path in RULES {
-        let text = source.read_if_any(path)?.unwrap_or_default();
+    for (path, text) in makefiles(source)? {
         let mut at = 0;
         for line in text.split_inclusive('\n') {
             match names_target(line, &target) {
-                Some(true) => found.push((*path, text.clone(), at)),
-                Some(false) => unclear = Some((*path, line_of(&text, at))),
+                Some(true) => found.push((path.clone(), text.clone(), at)),
+                Some(false) => unclear = Some((path.clone(), line_of(&text, at))),
                 None => {}
             }
             at += line.len();
@@ -622,7 +615,7 @@ fn copy_rule(
     let refuse = |path: &str, line, why: &str| Err(vec![unreadable(path, line, why)]);
     if let Some((path, line)) = unclear {
         return refuse(
-            path,
+            &path,
             line,
             "this names the picture's file with others, so its rule can't be copied",
         );
@@ -632,7 +625,11 @@ fn copy_rule(
         return if found.is_empty() {
             Ok(None)
         } else {
-            refuse(RULES[0], 1, &twice)
+            refuse(
+                found.first().map_or(RULES[0], |(path, ..)| path.as_str()),
+                1,
+                &twice,
+            )
         };
     };
     let (mut rule, mut goes_on) = (String::new(), true);
@@ -657,6 +654,40 @@ fn copy_rule(
     edits.insert(*at, format!("{rule}{nl}"));
     let text = edits.apply(text).ok_or_else(|| cannot_place(path))?;
     Ok(Some((path.to_string(), text)))
+}
+
+/// Each makefile, with those that it or another one includes by a plain name.
+fn makefiles(source: &Source<'_>) -> WorkspaceResult<BTreeMap<String, String>> {
+    let mut found = BTreeMap::new();
+    let roots = RULES.iter().map(|path| (path.to_string(), None));
+    let mut next: Vec<(String, Option<(String, usize)>)> = roots.collect();
+    while let Some((path, needed)) = next.pop() {
+        if found.contains_key(&path) {
+            continue;
+        }
+        let Some(text) = source.read_if_any(&path)? else {
+            if let Some((from, line)) = needed {
+                let why = format!(
+                    "{path} is included here but can't be found, so its rules can't be checked"
+                );
+                return Err(vec![unreadable(&from, line, why)]);
+            }
+            continue;
+        };
+        for (n, line) in text.lines().enumerate() {
+            let line = line.split('#').next().unwrap_or_default();
+            let mut words = line.split_whitespace();
+            let needed = words.next().filter(|_| !line.starts_with('\t'));
+            if !matches!(needed, Some("include" | "-include" | "sinclude")) {
+                continue;
+            }
+            let at = (needed == Some("include")).then(|| (path.clone(), n + 1));
+            let plain = words.filter(|word| !word.contains(['$', '*', '%']));
+            next.extend(plain.map(|word| (word.to_string(), at.clone())));
+        }
+        found.insert(path, text);
+    }
+    Ok(found)
 }
 
 /// Whether a line of a makefile starts the rule for `target`, or names it among other things.
@@ -738,7 +769,7 @@ fn has_room(
         .chain(after.unread_with(PREFIX).map(|name| (name, None)))
         .collect();
     let mut taken = all.iter().map(|(name, _)| *name);
-    let taken = taken.find(|name| *name != id && after.may_be_same(name, id));
+    let taken = taken.find(|name| *name != id && after.are_same(name, id) == Some(true));
     let highest = all.iter().filter_map(|(_, n)| *n).max().unwrap_or(number);
     let most = if stores_wide_numbers(source)? {
         0xFFFF

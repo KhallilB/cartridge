@@ -75,7 +75,23 @@ impl Symbols {
         Ok(symbols)
     }
 
+    /// Adds a file outside the constants when it gives a name with one of these prefixes a number.
+    pub fn add_from(&mut self, path: &str, text: &str, prefixes: &[&str]) {
+        let Ok(source) = CSource::scan(path, text) else {
+            self.unread.push(text.into());
+            return;
+        };
+        let mut found = Self::default();
+        found.add(&source);
+        let mut wanted = prefixes.iter().flat_map(|p| found.starting_with(p));
+        if wanted.next().is_some() {
+            self.add(&source);
+        }
+    }
+
     pub(super) fn add(&mut self, source: &CSource<'_>) {
+        // What was worked out before may be different now.
+        self.counted.take();
         let mut found = Vec::new();
         for (n, token) in source.tokens.iter().enumerate() {
             if token.kind == TokenKind::Directive {

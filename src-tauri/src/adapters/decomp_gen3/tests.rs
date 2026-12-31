@@ -20,6 +20,7 @@ mod list_values;
 mod old_scripts;
 mod own_macros;
 mod people;
+mod picture_names;
 mod picture_rules;
 mod script_edges;
 mod script_order;

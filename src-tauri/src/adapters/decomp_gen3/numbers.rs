@@ -201,7 +201,7 @@ impl Symbols {
             false => self.sum(text, 0),
         };
         let (x, y) = (written(a)?, written(b)?);
-        Some(x.meets(&y))
+        Some(x.meets(&y) && !self.is_above(a, b) && !self.is_above(b, a))
     }
 
     fn sum(&self, value: &str, depth: usize) -> Option<Numbers> {
@@ -234,14 +234,6 @@ impl Symbols {
             (minus, want_value) = (false, false);
         }
         (!want_value).then_some(total)
-    }
-
-    /// Whether a build could give both names the same number, as far as both are known.
-    pub fn may_be_same(&self, a: &str, b: &str) -> bool {
-        let (Some(x), Some(y)) = (self.numbers(a), self.numbers(b)) else {
-            return false;
-        };
-        x.meets(&y) && !self.is_above(a, b) && !self.is_above(b, a)
     }
 
     /// Whether `a` counts up from `b`, so it is higher in every build that has both.

@@ -249,10 +249,10 @@ fn a_name_counted_up_from_another_is_never_the_same_number() {
         ("enum { P, D = C, Q };\n", "Q", false),
     ] {
         let all = symbols(&format!("{list}{more}"));
-        assert_eq!(all.may_be_same(name, "C"), same, "{more}");
-        assert_eq!(all.may_be_same("C", name), same, "{more}");
+        assert_eq!(all.are_same(name, "C"), Some(same), "{more}");
+        assert_eq!(all.are_same("C", name), Some(same), "{more}");
     }
     // D starts the count again at a number C can have.
     let all = symbols("enum { A,\n#ifdef X\n B,\n#endif\n C, D = 1, E };\n");
-    assert!(all.may_be_same("C", "D"));
+    assert_eq!(all.are_same("C", "D"), Some(true));
 }

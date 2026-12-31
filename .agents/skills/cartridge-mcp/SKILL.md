@@ -64,6 +64,7 @@ A project connected to a pokeemerald, pokeemerald-expansion or pokefirered sourc
 
 - `authoring_reconcile` works only with `mode: "dry_run"`. It writes nothing and returns `file_changes`: each file's path and a diff the person can apply with `git apply`. `mode: "propose"` is refused, because Cartridge can't save to a source folder yet. Say so, and don't call the change saved.
 - A diff can be too long to show in full. Then `truncated` is true and a `DIFF_TRUNCATED` warning names the file. Applying it would make only part of the change, so say it is cut and use a smaller change.
+- A new picture's name must be free in all of the folder's C code. `C_SEARCH_INCOMPLETE` means not every file could be searched, so tell the person to search for the name it gives.
 - A new picture's own file isn't in the diffs, only its path, size and hash. The person has to save that file themselves, or the folder won't build.
 - Use the folder's own names, such as `OBJ_EVENT_GFX_...` and `FLAG_...`, not numbers. A wrong name comes back as `UNKNOWN_DECOMP_SYMBOL` with the closest match.
 - `authoring_capabilities` lists each kind of record's `fields`, and `script_verbs` marks what this folder can't do with `available: false`. No call lists or reads the folder's records.

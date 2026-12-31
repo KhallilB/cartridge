@@ -7,19 +7,18 @@ use super::c_scan::is_word;
 use super::c_table::statement;
 use super::c_uses;
 use super::edit::{newline, Edits};
-use super::labels::{
-    after_define, asm_blocks, first_word, mask_asm, mask_uses, refuse_unclosed, Block, ScriptFile,
-};
+use super::labels::{after_define, first_word, mask_asm, refuse_unclosed, Block, ScriptFile};
 use super::layout::Flavor;
 use super::macros::Macros;
 use super::moves::{users, Patches, INFO};
 use super::numbers::parse_number;
-use super::old_blocks::{body, is_part, own_parts, words, RunOns, Words};
+use super::old_blocks::{is_part, own_parts, words, RunOns, Words};
 use super::problem::{keep, line_of, problem, unreadable, Details};
+use super::run_ons::body;
 use super::script_files::ScriptFiles;
 use super::script_order::Order;
 use super::script_write::{label_in_use, name_in_use, write, Content, NewBlock};
-use super::scripts::{bad_label, check_block, is_label, label_of, out_of_range};
+use super::scripts::{bad_label, by_offset, check_block, is_label, label_of, out_of_range};
 use super::source::{scan, Source};
 use super::symbols::unknown_symbol;
 use super::values::{field, names, read_only, unknown_entity};
@@ -202,15 +201,11 @@ impl Anims {
     pub fn load(source: &Source<'_>) -> WorkspaceResult<Self> {
         let text = source.read(SCRIPTS)?;
         refuse_unclosed(SCRIPTS, &text, false)?;
-        let blocks = asm_blocks(&text);
+        let roots = [SCRIPTS, MACROS].map(String::from);
         Ok(Self {
             masked: mask_asm(&text),
-            files: ScriptFiles::from(source, &[SCRIPTS, MACROS]),
-            file: ScriptFile {
-                path: SCRIPTS.into(),
-                text,
-                blocks,
-            },
+            files: ScriptFiles::default().and(source, &roots),
+            file: ScriptFile::new(SCRIPTS, text),
         })
     }
 
@@ -408,7 +403,9 @@ pub(super) fn stage(
     }
     let externs = source.read_if_any(EXTERNS)?.unwrap_or_default();
     let c = scan(EXTERNS, &externs)?;
-    let scripts = source.scripts()?;
+    // Refuses when a map script can't be read.
+    source.scripts()?;
+    let texts = source.texts()?;
     let is_old = |label: &str| anims.file.blocks.iter().any(|b| b.label == label);
     // C can declare an animation before there is one.
     let is_declared = |name: &str| name == label && c.mentions(label).is_some();
@@ -416,21 +413,20 @@ pub(super) fn stage(
     let new_labels = blocks.iter().map(|b| b.label.as_str());
     let labels = old_labels.filter(|l| is_part(l, label)).chain(new_labels);
     let labels = labels.filter(|l| (*l != label || !is_old(l)) && !is_declared(l));
-    let in_c = c_uses::taken(source, &labels.collect(), SCRIPTS);
-    let order = Order::read(&anims.files, SCRIPTS, &anims.file, &macros);
-    let run_ons = order.run_ons(&macros);
-    let owned = own_parts(&anims.files.files, &anims.file, label, &run_ons, |label| {
+    let in_c = c_uses::taken(source, &labels.collect())?;
+    let order = Order::to_change(&anims.files, SCRIPTS, SCRIPTS);
+    let run_ons = RunOns::of(&order, &anims.file, source.macros()?);
+    let scripts = &texts.scripts.files;
+    let owned = own_parts(scripts, &anims.file, label, &run_ons, |label| {
         in_c.contains_key(label)
     });
     let users = |label: &str| {
-        let mut files = anims.files.files.iter();
-        let file = files.find(|f| words(&mask_uses(&f.text)).any(|(_, word)| word == label));
-        let file = file.or_else(|| scripts.find(label).map(|(file, _)| file));
-        file.map(|f| &f.path).or_else(|| in_c.get(label)).cloned()
+        let found = c_uses::in_scripts(texts, &[label].into()).map(|(_, path)| path);
+        found.or_else(|| in_c.get(label).map(String::as_str))
     };
     for block in &blocks {
         if let Some(path) = users(&block.label).filter(|_| !is_old(&block.label)) {
-            problems.push(name_in_use(&block.label, &path));
+            problems.push(name_in_use(&block.label, path));
         }
     }
     if !problems.is_empty() {
@@ -482,8 +478,13 @@ fn shared_by(
     }
     let named = |text: &str| words(text).any(|(_, word)| names.contains(word));
     let mut others = 0;
-    for file in &anims.files.files {
-        let (masked, uses) = (mask_asm(&file.text), mask_uses(&file.text));
+    let texts = source.texts()?;
+    let near = |file: &&ScriptFile| {
+        let own = anims.files.files.iter().any(|f| f.path == file.path);
+        own || names.iter().any(|name| file.text.contains(name))
+    };
+    for file in texts.scripts.files.iter().filter(near) {
+        let (masked, uses) = (mask_asm(&file.text), &file.masked);
         let mine = |b: &Block| b.label == TABLE || owned.contains(&b.label);
         let runs_it = |b: &&Block| !mine(b) && (runs_on(b) || named(body(&masked, b)));
         others += file.blocks.iter().filter(runs_it).count();
@@ -494,20 +495,17 @@ fn shared_by(
         let mut defined = uses.lines().filter_map(after_define);
         others += usize::from(above.any(named) || defined.any(named));
     }
-    let mut in_c = c_uses::find(source, &names);
+    let mut in_c = c_uses::find(texts, &names);
     // These moves are already counted, and a declaration runs nothing.
-    in_c.files
-        .retain(|path| path != INFO && path != EXTERNS && path != SCRIPTS);
-    let mut notes = Vec::new();
-    if in_c.incomplete {
-        notes.push(c_uses::incomplete(label));
-    }
-    if moves < 2 && others == 0 && in_c.files.is_empty() {
+    in_c.retain(|path| path != INFO && path != EXTERNS);
+    let mut notes = c_uses::unseen(source, &names)?;
+    notes.extend(by_offset(source, owned)?);
+    if moves < 2 && others == 0 && in_c.is_empty() {
         return Ok(notes);
     }
     let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
     let mut users = vec![count(moves, "move"), count(others, "other animation")];
-    users.extend(in_c.files.iter().map(|path| format!("C code in {path}")));
+    users.extend(in_c.iter().map(|path| format!("C code in {path}")));
     let message = format!(
         "{} run {label}, and all of them would look different.",
         users.join(" and ")

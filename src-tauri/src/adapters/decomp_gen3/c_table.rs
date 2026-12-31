@@ -147,6 +147,32 @@ impl<'s, 'a> Table<'s, 'a> {
         }
     }
 
+    /// Refuses a new entry whose number another one here has. Gives one that may have it.
+    pub fn clash(&self, symbols: &Symbols, key: &str) -> WorkspaceResult<Option<&'a str>> {
+        let mut unsure = None;
+        let text = |at: usize| self.source.text.get(at..).unwrap_or_default();
+        // A range from 0 gives every entry something to start from.
+        let is_start = |at: usize| text(at).starts_with("[0 ");
+        for other in self.list.entries.iter().filter(|e| !is_start(e.start)) {
+            let Some(name) = other.key.as_deref() else {
+                continue;
+            };
+            match symbols.are_same(key, name) {
+                Some(false) => {}
+                Some(true) => {
+                    let why = format!("[{name}] already has the number {key} would get");
+                    return Err(self.unclear(other.start, &why));
+                }
+                None => unsure = unsure.or(Some(other.start)),
+            }
+        }
+        let macros = self.list.extras.iter().map(|(at, _)| *at);
+        let unclear = self.list.unclear.iter().copied().chain(macros);
+        let mut unclear = unclear.filter(|at| !is_start(*at));
+        let at = unsure.or_else(|| unclear.next());
+        Ok(at.map(|at| text(at).lines().next().unwrap_or_default().trim_end()))
+    }
+
     /// The `{ .field = value }` list an entry holds.
     pub fn fields(&self, entry: &Entry) -> WorkspaceResult<List> {
         let start = entry.value.start;

@@ -8,9 +8,10 @@ use super::c_table::{statement, Table};
 use super::c_uses;
 use super::c_value;
 use super::edit::{line_start, newline, Edits};
-use super::moves::{text_call, text_function, Change, Checked, Kind, Patches};
+use super::moves::{number_unknown, text_call, text_function, Change, Checked, Kind, Patches};
 use super::problem::{keep, line_of, problem, unreadable, Details};
 use super::source::{scan, scan_to_edit, Source};
+use super::symbols::Symbols;
 use super::text::decode;
 use super::values::cannot_place;
 use crate::sdk::*;
@@ -162,7 +163,7 @@ pub(super) fn update(
 pub(super) fn create(
     source: &Source<'_>,
     anims: &Anims,
-    (id, number): (&str, i64),
+    (id, number, symbols): (&str, i64, &Symbols),
     values: &[Change],
     patches: &mut Patches,
     problems: &mut Vec<AuthoringDiagnostic>,
@@ -182,8 +183,12 @@ pub(super) fn create(
     }
     for (field, value) in values {
         let done = match (field.kind, value) {
-            (Kind::Name, Checked::Text(name)) => add_name(source, id, name, patches),
-            (Kind::Description, Checked::Text(text)) => add_description(source, id, text, patches),
+            (Kind::Name, Checked::Text(name)) => {
+                add_name(source, (id, number, symbols), name, patches)
+            }
+            (Kind::Description, Checked::Text(text)) => {
+                add_description(source, (id, number, symbols), text, patches)
+            }
             (Kind::Animation, Checked::Code(label)) => add_animation(anims, label, number, patches),
             _ => Err(cannot_place(STATS)),
         };
@@ -207,13 +212,16 @@ fn rename(source: &Source<'_>, id: &str, name: &str, patches: &mut Patches) -> W
 
 fn add_name(
     source: &Source<'_>,
-    id: &str,
+    (id, number, symbols): (&str, i64, &Symbols),
     name: &str,
     patches: &mut Patches,
 ) -> WorkspaceResult<()> {
     let text = source.read(NAMES)?;
     let c = scan(NAMES, &text)?;
     let names = Table::find(&c, "gMoveNames")?;
+    if let Some(other) = names.clash(symbols, id)? {
+        source.note(number_unknown(other, number));
+    }
     let mut edits = Edits::default();
     names.append(
         &mut edits,
@@ -239,7 +247,13 @@ fn describe(
     let mut edits = Edits::default();
     // Its name appears once where it is defined and once for each move that uses it.
     let named = c.tokens.iter().flat_map(|t| c.names_in(t));
-    let only_here = c_uses::taken(source, &[name].into(), path).is_empty();
+    let (texts, names) = (source.texts()?, [name].into());
+    let users = c_uses::find(texts, &names);
+    let only_here =
+        users.iter().all(|user| user == path) && c_uses::in_scripts(texts, &names).is_none();
+    for note in c_uses::unseen(source, &names)? {
+        source.note(note);
+    }
     if only_here && named.filter(|n| *n == name).count() == 2 {
         let old = own_text(&c, name)?;
         let call = text_call(old.function, new, old.raw.contains('\n'));
@@ -253,13 +267,16 @@ fn describe(
 
 fn add_description(
     source: &Source<'_>,
-    id: &str,
+    (id, number, symbols): (&str, i64, &Symbols),
     new: &str,
     patches: &mut Patches,
 ) -> WorkspaceResult<()> {
     let (path, text) = descriptions(source)?;
     let c = scan(path, &text)?;
     let pointers = Table::find(&c, POINTERS)?;
+    if let Some(other) = pointers.clash(symbols, &key(&pointers, id))? {
+        source.note(number_unknown(other, number));
+    }
     let mut edits = Edits::default();
     let own = define(source, (&c, &pointers), id, new, &mut edits)?;
     pointers.append(&mut edits, &format!("[{}] = {own}", key(&pointers, id)))?;
@@ -290,7 +307,7 @@ fn define(
     } else {
         format!("s{title}Description")
     };
-    if let Some(path) = c_uses::taken(source, &[name.as_str()].into(), "").get(&name) {
+    if let Some((_, path)) = c_uses::first_taken(source, &[name.as_str()].into())? {
         return Err(pointers.unclear(0, &format!("{name} is already in {path}")));
     }
     let nl = newline(c.text);

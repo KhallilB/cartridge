@@ -321,6 +321,7 @@ fn a_value_that_would_lose_part_of_itself_is_left_alone_or_warned_about() {
     };
     let mut folder = expansion_with_moves();
     folder.edit(INFO, ".power = 60", ".power = SLAP_POWER");
+    folder.put("include/slaps.h", "#define SLAP_POWER 60\n");
     let staged = power(&mut folder).expect("a name stands for a number");
     assert_eq!(staged.diagnostics[0].code, "CONFIG_VALUE_REPLACED");
     let mut folder = expansion_with_moves();

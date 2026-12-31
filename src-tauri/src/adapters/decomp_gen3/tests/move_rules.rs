@@ -275,7 +275,11 @@ fn flags_are_written_exactly_as_asked() {
     assert!(after.contains(".echoes = FALSE,") && !after.contains("touches"));
 
     let mut noted = expansion_with_moves();
-    noted.edit(INFO, "= B_NEW_NUMBERS >= SET_2,", "= NEW /* set 2 */ >= 2,");
+    noted.edit(
+        INFO,
+        "= B_NEW_NUMBERS >= SET_2,",
+        "= B_NEW_NUMBERS /* set 2 */ >= 2,",
+    );
     assert_eq!(codes(noted.stage(&set)), REFUSED);
 }
 

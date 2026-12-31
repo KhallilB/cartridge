@@ -772,18 +772,14 @@ pub(super) fn create(
     if !problems.is_empty() {
         return Err(problems);
     }
-    let (same, unknown) = added.as_ref().map(same_number).unwrap_or_default();
-    if let Some(other) = same {
-        let why = format!("{other} has the number a new move would get, at least in some builds");
-        return Err(vec![unreadable(NUMBERS, 1, why)]);
-    }
-    let number = added.as_ref().map_or(0, |a| a.number);
-    let mut patches = Patches(
-        added
-            .map(|a| whole_file(NUMBERS, a.text))
-            .into_iter()
-            .collect(),
-    );
+    let Some(mut added) = added else {
+        return Err(problems);
+    };
+    c_uses::add_numbered(source, &["MOVE_"], &mut added.symbols)?;
+    let number = added.number;
+    let mut unknown = same_number(&added)?;
+    unknown.extend(table.clash(&added.symbols, &id)?.map(String::from));
+    let mut patches = Patches(vec![whole_file(NUMBERS, added.text)]);
     let place = |f: &MoveField| fields_of(source).iter().position(|o| o.name == f.name);
     checked.sort_by_key(|(f, _)| place(f));
     let (here, elsewhere): (Vec<_>, Vec<_>) =
@@ -822,7 +818,7 @@ pub(super) fn create(
         moves_old::create(
             source,
             &anims,
-            (&id, number),
+            (&id, number, &added.symbols),
             &elsewhere,
             &mut patches,
             &mut problems,
@@ -831,16 +827,7 @@ pub(super) fn create(
     if !problems.is_empty() {
         return Err(problems);
     }
-    let unknown = unknown.map(|name| {
-        let message = format!(
-            "The number of {name} can't be worked out here, so it may be the new move's too."
-        );
-        let fix = format!("Check that {name} isn't {number}.");
-        let unknown = problem("MOVE_NUMBER_UNKNOWN", Some("/id"), message, fix);
-        unknown
-            .with("symbol", name)
-            .severity(DiagnosticSeverity::Warning)
-    });
+    let unknown = unknown.first().map(|name| number_unknown(name, number));
     let contest = problem(
         "CONTEST_DATA_NOT_SET",
         None,
@@ -855,19 +842,32 @@ pub(super) fn create(
     })
 }
 
-/// Another move with the new one's number, and one whose number can't be worked out.
-/// Other headers' `MOVE_` names aren't moves.
-fn same_number(added: &constants::Added) -> (Option<String>, Option<String>) {
-    let Ok(c) = CSource::scan(NUMBERS, &added.text) else {
-        return (None, None);
-    };
-    let moves = Symbols::of(&c);
-    let first = |answer: Option<bool>| {
-        let mut all = moves.starting_with("MOVE_").filter(|n| *n != added.name);
-        all.find(|name| added.symbols.are_same(name, &added.name) == answer)
-            .map(String::from)
-    };
-    (first(Some(true)), first(None))
+pub(super) fn number_unknown(name: &str, number: i64) -> AuthoringDiagnostic {
+    let message = format!("{name} may be move {number}, the number the new move gets.");
+    let fix = format!("Check that nothing else is move {number}.");
+    problem("MOVE_NUMBER_UNKNOWN", Some("/id"), message, fix)
+        .with("symbol", name)
+        .severity(DiagnosticSeverity::Warning)
+}
+
+/// Refuses a number another move has. Gives the names that may have it, in any header:
+/// `MOVE_` names elsewhere aren't always moves.
+fn same_number(added: &constants::Added) -> WorkspaceResult<Vec<String>> {
+    let c = scan(NUMBERS, &added.text)?;
+    let (moves, all) = (Symbols::of(&c), &added.symbols);
+    let mut unsure: Vec<_> = all.unread_with("MOVE_").map(String::from).collect();
+    for name in all.starting_with("MOVE_").filter(|n| *n != added.name) {
+        match (all.are_same(name, &added.name), moves.has(name)) {
+            (Some(true), true) => {
+                let why =
+                    format!("{name} has the number a new move would get, at least in some builds");
+                return Err(vec![unreadable(NUMBERS, 1, why)]);
+            }
+            (Some(true), false) | (None, true) => unsure.push(name.into()),
+            _ => {}
+        }
+    }
+    Ok(unsure)
 }
 
 fn new_id(source: &Source<'_>, id: Option<&EntityId>) -> WorkspaceResult<String> {
@@ -884,7 +884,7 @@ fn new_id(source: &Source<'_>, id: Option<&EntityId>) -> WorkspaceResult<String>
         let message = format!("{id} is already defined.");
         return Err(vec![problem("MOVE_NAME_TAKEN", Some("/id"), message, fix)]);
     }
-    if let Some(path) = c_uses::taken(source, &[id].into(), "").get(id) {
+    if let Some((_, path)) = c_uses::first_taken(source, &[id].into())? {
         let message = format!("{path} already uses the name {id}.");
         let taken = problem("MOVE_NAME_TAKEN", Some("/id"), message, fix);
         return Err(vec![taken.with("file", path)]);

@@ -244,7 +244,7 @@ fn who_has<'s>(source: &'s Source<'_>, name: &str) -> WorkspaceResult<Option<&'s
 }
 
 /// Says when something uses a place inside a script, which moves when the script changes.
-fn by_offset(
+pub(super) fn by_offset(
     source: &Source<'_>,
     owned: &BTreeSet<String>,
 ) -> WorkspaceResult<Option<AuthoringDiagnostic>> {

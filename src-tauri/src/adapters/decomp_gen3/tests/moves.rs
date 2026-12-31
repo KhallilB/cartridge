@@ -25,6 +25,14 @@ fn with_battle_names(mut folder: Folder) -> Folder {
 
 pub(crate) fn expansion_with_moves() -> Folder {
     let mut folder = with_battle_names(expansion());
+    folder.put(
+        "include/config/battle.h",
+        "#define SET_2 7\n#define SET_3 8\n#define B_NEW_NUMBERS SET_3\n",
+    );
+    folder.put(
+        "include/string_util.h",
+        "#define COMPOUND_STRING(text) (const u8[]) _(text)\n",
+    );
     folder.put(NUMBERS, "enum __attribute__((packed)) Move\n{\n    MOVE_NONE = 0,\n    MOVE_MIST_GLOW = 1,\n    MOVE_FEN_SLAP = 2,\n    MOVES_COUNT_FIRST_SET,\n    MOVES_COUNT = MOVES_COUNT_FIRST_SET,\n    MOVE_GRAND_SLAP = MOVES_COUNT,\n    MOVES_COUNT_ALL,\n};\n");
     folder.put(INFO, "const struct MoveInfo gMovesInfo[MOVES_COUNT_ALL] =\n{\n    [MOVE_NONE] =\n    {\n        .name = COMPOUND_STRING(\"-\"),\n        .description = COMPOUND_STRING(\"\"),\n    },\n\n    [MOVE_MIST_GLOW] =\n    {\n        .name = COMPOUND_STRING(\"Mist Glow\"), // } not the end\n        .description = COMPOUND_STRING(\n            \"Glows in the\\n\"\n            \"mist.\"),\n        .effect = EFFECT_SOAK,\n        .power = B_NEW_NUMBERS >= SET_2 ? 50 : 40,\n        .type = TYPE_MARSH,\n        .accuracy = 90,\n        .pp = 15,\n        .target = MOVE_TARGET_SELECTED,\n        .priority = -1,\n        .category = DAMAGE_CATEGORY_MIND,\n        .echoes = TRUE,\n    #if B_NEW_NUMBERS >= SET_3\n        .extra = 1,\n    #endif\n        .battleAnimScript = gBattleAnimMove_MistGlow,\n    },\n\n    [MOVE_FEN_SLAP] =\n    {\n        .name = COMPOUND_STRING(\"Fen Slap\"),\n        .description = COMPOUND_STRING(\"Slaps.\"),\n        .effect = EFFECT_HIT,\n        .power = 60,\n        .type = TYPE_PLAIN,\n        .accuracy = 100,\n        .pp = 20,\n        .target = MOVE_TARGET_SELECTED,\n        .priority = 0,\n        .category = DAMAGE_CATEGORY_BODY,\n        .touches = TRUE,\n        .echoes = B_NEW_NUMBERS >= SET_2,\n        .battleAnimScript = gBattleAnimMove_FenSlap,\n    },\n};\n");
     folder.put(ANIMS, "\t.include \"asm/macros.inc\"\n\n\t.section .rodata\n\ngBattleAnimMove_MistGlow::\n\tloadspritegfx ANIM_TAG_LAMP\n\tcreatevisualtask AnimTask_Fade, 2, 1, 2\n\tcall DimTheLights\n\twaitforvisualfinish\n\tend\n\ngBattleAnimMove_FenSlap::\n\tloadspritegfx ANIM_TAG_REEDS @ : not a label\n\tcreatesprite gReedSpriteTemplate, ANIM_TARGET, 2, 0, 0, SLAP_SLOW\n\tend\n\nDimTheLights:\n\tdelay 2\n\treturn\n");

@@ -444,6 +444,41 @@ fn a_party_that_cant_grow_beside_an_unread_script_says_why() {
 }
 
 #[test]
+fn a_record_beside_an_unread_script_says_why_its_group_cant_be_copied() {
+    const SECOND_TRAINER: usize = 0x0400 + 40;
+    const THIRD_TRAINER: usize = SECOND_TRAINER + 40;
+    let mut game = person_runs(&[0xE0, 0x02]);
+    let view = |game: &Game| {
+        let adapter = &game.adapter;
+        adapter
+            .view_entity_with_base(&game.rom, "trainers", &"1".into(), Some(game.original()))
+            .expect("view")
+    };
+    let why = "runs a script Cartridge can't read to its end";
+    let moves = |view: &RecordView| match view.availability.get("party_0_moves") {
+        Some(FieldAvailability::CanBeStored {
+            reason,
+            enable_action: None,
+        }) => reason.clone(),
+        other => panic!("nothing to turn on, got {other:?}"),
+    };
+    let alone = view(&game);
+    assert!(moves(&alone).contains(why), "{}", moves(&alone));
+
+    // Another trainer uses the same party, so any change to it needs a copy.
+    let [flags, size] = [0, 32];
+    game.rom[THIRD_TRAINER + flags] = game.rom[SECOND_TRAINER + flags];
+    game.rom[THIRD_TRAINER + size] = game.rom[SECOND_TRAINER + size];
+    let party = SECOND_TRAINER + 36..SECOND_TRAINER + 40;
+    game.rom.copy_within(party, THIRD_TRAINER + 36);
+    let shared = view(&game);
+    let can = shared.member_capabilities.expect("a shared party is held");
+    assert!(!can.can_add && !can.can_remove && !can.can_reorder);
+    let reason = can.resize_reason.expect("a reason");
+    assert!(reason.contains(why), "{reason}");
+}
+
+#[test]
 fn a_command_is_read_once_however_many_scripts_share_it() {
     const LEN: usize = 0x3000;
     let mut game = Game::new();

@@ -87,7 +87,7 @@ fn mask_and_open(text: &str, line_comments: &[&str], keep_words: bool) -> (Strin
             let end = rest.find("*/").map(|n| n + 2);
             open = end.is_none().then_some(out.len());
             end.unwrap_or(rest.len())
-        } else if line_comments.iter().any(|c| rest.starts_with(c)) {
+        } else if line_comments.iter().any(|c| rest.starts_with(c)) && !is_count(&out, first) {
             rest.find('\n').unwrap_or(rest.len())
         } else if first == '"' {
             quoted_len(rest)
@@ -113,6 +113,11 @@ fn mask_and_open(text: &str, line_comments: &[&str], keep_words: bool) -> (Strin
         }));
     }
     (out, open)
+}
+
+/// `\@`, which counts the macros used so far and starts no comment.
+fn is_count(before: &str, letter: char) -> bool {
+    letter == '@' && before.ends_with('\\')
 }
 
 /// Whether quoted text with this in it can be one part of a command, not what someone says.

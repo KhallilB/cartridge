@@ -227,3 +227,78 @@ fn a_function_above_the_copied_set_up_stays_where_it_is() {
     assert_eq!(info.matches("Tall").count(), 1, "{info}");
     assert!(info.contains(&first.replace("MothKeeper", "FenWarden")));
 }
+
+#[test]
+fn a_name_or_number_in_a_header_that_cannot_be_read_still_counts() {
+    let odd = |line: &str| {
+        let mut folder = base();
+        let text = format!("{line}\n#if 0\ndon't\n#endif\n");
+        folder.put("include/constants/odd.h", text);
+        stage(&folder, NEW, 144)
+    };
+    let own = format!("#define {NEW} 77");
+    assert_eq!(codes(odd(&own)), ["SPRITE_NAME_TAKEN"]);
+    let unknown = ["SHARED_PALETTE_SLOT", "SPRITE_NUMBER_UNKNOWN"];
+    assert_eq!(notes(odd("#define OBJ_EVENT_GFX_OLD 2")), unknown);
+    let palette = "#define OBJ_EVENT_PAL_TAG_OLD 0x1105";
+    assert_eq!(codes(odd(palette)), [UNCLEAR]);
+    let other = "#define FLAG_OLD 2";
+    assert_eq!(notes(odd(other)), ["SHARED_PALETTE_SLOT"]);
+}
+
+#[test]
+fn a_new_palette_does_not_take_a_number_written_another_way_or_elsewhere() {
+    let third = |value: &str| format!("#define OBJ_EVENT_PAL_TAG_THIRD {value}\n");
+    let sum = third("(OBJ_EVENT_PAL_TAG_OTHER + 1)");
+    let mut elsewhere = base();
+    elsewhere.put("include/constants/tags.h", third("0x1105"));
+    for mut folder in [edited(MOVEMENT, MARSH, &format!("{sum}{MARSH}")), elsewhere] {
+        folder.apply(&stage(&folder, NEW, 144).expect("the next one"));
+        let line = "#define OBJ_EVENT_PAL_TAG_FEN_WARDEN 0x1106\n";
+        assert!(folder.text(MOVEMENT).contains(line));
+    }
+    let unknown = format!("{}{MARSH}", third("(1 << 12)"));
+    let folder = edited(MOVEMENT, MARSH, &unknown);
+    assert_eq!(codes(stage(&folder, NEW, 144)), [UNCLEAR]);
+}
+
+#[test]
+fn a_build_rule_is_copied_to_its_end_or_not_at_all() {
+    let name = "$(OBJEVENTGFXDIR)/people/moth_keeper.4bpp";
+    let rule = format!("{name}: %.4bpp: %.png\n\t$(GFX) $< $@ -mwidth 2 -mheight 4\n");
+    for whole in [
+        rule.replace(": %.png", ": \\\n    %.png"),
+        rule.replace(" -mwidth", " \\\n    -mwidth"),
+        rule.replace("4bpp: %.png\n", "4bpp: %.png \\\r\n  tools\n"),
+    ] {
+        let mut folder = edited(RULES, &rule, &whole);
+        folder.apply(&stage(&folder, NEW, 144).expect("stage"));
+        let copy = whole.replace("moth_keeper", "fen_warden");
+        let want = format!("{copy}\n{whole}");
+        assert!(
+            folder.text(RULES).ends_with(&want),
+            "{}",
+            folder.text(RULES)
+        );
+    }
+    let two = rule.replacen(": ", " $(OBJEVENTGFXDIR)/people/other.4bpp: ", 1);
+    let two_last = format!("$(OBJEVENTGFXDIR)/people/other.4bpp {rule}");
+    let listed = format!(
+        "TALL := \\\n  {name}\n{}",
+        rule.replacen(name, "$(TALL)", 1)
+    );
+    for unclear in [two, two_last, listed] {
+        let folder = edited(RULES, &rule, &unclear);
+        assert_eq!(codes(stage(&folder, NEW, 144)), [UNCLEAR], "{unclear}");
+    }
+    let mentioned = format!("# {name} is tall\nall.bin: {name}\n{rule}");
+    let folder = edited(RULES, &rule, &mentioned);
+    assert_eq!(notes(stage(&folder, NEW, 144)), ["SHARED_PALETTE_SLOT"]);
+}
+
+#[test]
+fn a_declaration_an_if_cuts_in_two_is_not_copied() {
+    let split = "#if WIDE\nconst u32\n#else\nconst u8\n#endif\ngObjectEventPic_MothKeeper";
+    let folder = edited(PICTURES, "const u32 gObjectEventPic_MothKeeper", split);
+    assert_eq!(codes(stage(&folder, NEW, 144)), [NO_TEMPLATE]);
+}

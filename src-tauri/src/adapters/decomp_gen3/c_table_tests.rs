@@ -173,3 +173,34 @@ fn a_function_right_above_is_not_part_of_a_statement() {
     let span = statement(&source, "gA", false).expect("the last one");
     assert_eq!(&text[span], "extern int gA[];");
 }
+
+#[test]
+fn nothing_is_added_after_a_macro_that_may_end_the_list() {
+    for list in [
+        "int gList[] = {\n\t[A] = 1,\n\tMORE\n};",
+        "int gList[] = {\n\t[A] = 1,\n\tMORE(2),\n};",
+        "int gList[] = { MORE };",
+    ] {
+        let why = appended(list, "[B] = 2").expect_err(list);
+        assert!(why.contains("macro"), "{why}");
+    }
+    let plain = appended("int gList[] = { ONE };", "TWO");
+    assert_eq!(plain.as_deref(), Ok("int gList[] = { ONE, TWO };"));
+}
+
+#[test]
+fn a_statement_an_if_cuts_in_two_is_refused() {
+    for text in [
+        "#if X\nconst int\n#else\nint\n#endif\ngA[] = { 1 };",
+        "int\n#if X\nconst\n#endif\ngA[] = { 1 };",
+        "int gA[] = { 1\n#if X\n};\n#else\n, 2 };\n#endif",
+    ] {
+        let source = CSource::scan("x.h", text).expect("scan");
+        let found = statement(&source, "gA", true);
+        assert!(found.is_err(), "{text}: {:?}", found.map(|at| &text[at]));
+    }
+    let text = "CHECK(1)\n#define B 2\nint gA[] = { B };";
+    let source = CSource::scan("x.h", text).expect("scan");
+    let span = statement(&source, "gA", true).expect("a macro's call is whole");
+    assert_eq!(&text[span], "int gA[] = { B };");
+}

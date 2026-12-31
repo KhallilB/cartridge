@@ -86,14 +86,21 @@ pub(super) fn stage(
     let added = constants::add(source, CONSTANTS, COUNT, &name.id)?;
     let unknown = has_room(source, &added.symbols, &name.id, added.number)?;
     let mut constants_text = added.text;
+    let mut known = added.symbols;
+    known.add(&files.movement);
     let tags = if texts.movement.contains(&format!("#define {}", like.tag)) {
         let text = patches
             .iter_mut()
             .find(|(path, _)| path == MOVEMENT)
             .map(|(_, text)| text);
-        add_tag(MOVEMENT, text, &like.tag, &name.tag)
+        add_tag(MOVEMENT, text, (&like.tag, &name.tag), &known)
     } else {
-        add_tag(CONSTANTS, Some(&mut constants_text), &like.tag, &name.tag)
+        add_tag(
+            CONSTANTS,
+            Some(&mut constants_text),
+            (&like.tag, &name.tag),
+            &known,
+        )
     };
     tags?;
     patches.push((CONSTANTS.into(), constants_text));
@@ -169,7 +176,7 @@ fn new_name(source: &Source<'_>, id: Option<&EntityId>) -> WorkspaceResult<Name>
             format!("{id:?} can't be a picture's name."),
         );
     };
-    if source.symbols()?.has(id) {
+    if source.symbols()?.may_have(id) {
         return refuse("SPRITE_NAME_TAKEN", format!("{id} is already a picture."));
     }
     Ok(Name {
@@ -599,46 +606,46 @@ fn copy_rule(
         parts.next().unwrap_or_default(),
     );
     let target = format!("/{folder}/{stem}.4bpp");
-    let mut found = Vec::new();
+    let (mut found, mut unclear) = (Vec::new(), None);
     for path in RULES {
         let text = source.read_if_any(path)?.unwrap_or_default();
         let mut at = 0;
         for line in text.split_inclusive('\n') {
-            if line
-                .split_once(':')
-                .is_some_and(|(name, _)| name.trim_end().ends_with(&target))
-            {
-                found.push((*path, text.clone(), at));
+            match names_target(line, &target) {
+                Some(true) => found.push((*path, text.clone(), at)),
+                Some(false) => unclear = Some((*path, line_of(&text, at))),
+                None => {}
             }
             at += line.len();
         }
     }
+    let refuse = |path: &str, line, why: &str| Err(vec![unreadable(path, line, why)]);
+    if let Some((path, line)) = unclear {
+        return refuse(
+            path,
+            line,
+            "this names the picture's file with others, so its rule can't be copied",
+        );
+    }
     let [(path, text, at)] = found.as_slice() else {
-        return match found.is_empty() {
-            true => Ok(None),
-            false => Err(vec![unreadable(
-                RULES[0],
-                1,
-                format!("{target} has more than one rule"),
-            )]),
+        let twice = format!("{target} has more than one rule");
+        return if found.is_empty() {
+            Ok(None)
+        } else {
+            refuse(RULES[0], 1, &twice)
         };
     };
-    let rest = text.get(*at..).unwrap_or_default();
-    let mut lines = rest.split_inclusive('\n');
-    let mut rule =
-        lines
-            .next()
-            .unwrap_or_default()
-            .replacen(&target, &format!("/{folder}/{file}.4bpp"), 1);
-    lines
-        .take_while(|l| l.starts_with('\t'))
-        .for_each(|line| rule.push_str(line));
+    let (mut rule, mut goes_on) = (String::new(), true);
+    for line in text.get(*at..).unwrap_or_default().split_inclusive('\n') {
+        if !goes_on && !line.starts_with('\t') {
+            break;
+        }
+        goes_on = line.trim_end_matches(['\r', '\n']).ends_with('\\');
+        rule.push_str(line);
+    }
+    let rule = rule.replacen(&target, &format!("/{folder}/{file}.4bpp"), 1);
     if rule.contains(&format!("/{stem}.")) {
-        return Err(vec![unreadable(
-            path,
-            line_of(text, *at),
-            "this rule can't be copied",
-        )]);
+        return refuse(path, line_of(text, *at), "this rule can't be copied");
     }
     let nl = newline(text);
     let rule = if rule.ends_with('\n') {
@@ -652,8 +659,31 @@ fn copy_rule(
     Ok(Some((path.to_string(), text)))
 }
 
-/// Gives the new palette the first free number after the template's.
-fn add_tag(path: &str, text: Option<&mut String>, like: &str, tag: &str) -> WorkspaceResult<()> {
+/// Whether a line of a makefile starts the rule for `target`, or names it among other things.
+/// `None` when it says nothing about how `target` is made.
+fn names_target(line: &str, target: &str) -> Option<bool> {
+    if line.starts_with('\t') || line.trim_start().starts_with('#') {
+        return None;
+    }
+    let rule = line
+        .split_once(':')
+        .filter(|(_, rest)| !rest.starts_with('='));
+    let made = rule.map_or(line, |(made, _)| made).trim();
+    let (_, after) = made.split_once(target)?;
+    let whole = after
+        .bytes()
+        .next()
+        .is_none_or(|b| !is_word(b) && b != b'.');
+    whole.then(|| rule.is_some() && after.is_empty() && !made.contains(char::is_whitespace))
+}
+
+/// Gives the new palette the first free number after the template's. `known` has every other one.
+fn add_tag(
+    path: &str,
+    text: Option<&mut String>,
+    (like, tag): (&str, &str),
+    known: &Symbols,
+) -> WorkspaceResult<()> {
     let text = text.ok_or_else(|| cannot_place(path))?;
     let c = scan(path, text)?;
     let tags = c
@@ -675,13 +705,18 @@ fn add_tag(path: &str, text: Option<&mut String>, like: &str, tag: &str) -> Work
     let Some((_, Some(number), beside)) = always(like) else {
         return refuse("the palette numbers here aren't plain numbers");
     };
+    let used = known.starting_with(TAG).map(|name| known.numbers(name));
+    let used = used.collect::<Option<Vec<_>>>();
+    let Some(used) = used.filter(|_| known.unread_with(TAG).next().is_none()) else {
+        return refuse("not every palette number can be worked out, so a new one may be taken");
+    };
     let mut next = *number;
-    while tags.iter().any(|(_, used, _)| *used == Some(next)) {
+    while used.iter().any(|numbers| numbers.has(next)) {
         next += 1;
     }
     // The number for "no palette" ends the range.
     let none = always("OBJ_EVENT_PAL_TAG_NONE").and_then(|(_, n, _)| *n);
-    if none.is_none_or(|none| next >= none) || tags.iter().any(|(name, ..)| *name == tag) {
+    if none.is_none_or(|none| next >= none) || known.has(tag) {
         return refuse("there is no free palette number");
     }
     let define = format!("#define {tag} 0x{next:X}{}", newline(text));
@@ -700,6 +735,7 @@ fn has_room(
     let all: Vec<_> = after
         .starting_with(PREFIX)
         .map(|name| (name, after.numbers(name).and_then(|n| n.highest())))
+        .chain(after.unread_with(PREFIX).map(|name| (name, None)))
         .collect();
     let mut taken = all.iter().map(|(name, _)| *name);
     let taken = taken.find(|name| *name != id && after.may_be_same(name, id));

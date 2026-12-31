@@ -43,6 +43,10 @@ impl Numbers {
         self.0.iter().any(meets)
     }
 
+    pub fn has(&self, number: i64) -> bool {
+        self.meets(&Self::one(number))
+    }
+
     fn joined(mut all: Vec<(i64, i64)>) -> Option<Self> {
         all.sort_unstable();
         let mut runs: Vec<(i64, i64)> = Vec::new();

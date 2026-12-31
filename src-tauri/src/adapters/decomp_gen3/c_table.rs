@@ -316,6 +316,11 @@ pub(super) fn append(
             "this list ends inside #if",
         )]);
     }
+    // What it stands for may end with a comma, or set the same key again.
+    if item.starts_with(['[', '.']) && last.is_some_and(|e| e.key.is_none()) {
+        let why = "this list ends in what may be a macro";
+        return Err(vec![unreadable(source.path, line, why)]);
+    }
     let (Some(last), Some(tail)) = (last, tail) else {
         edits.insert(close, format!(" {item} "));
         return Ok(());
@@ -346,10 +351,17 @@ pub(super) fn statement(
 ) -> WorkspaceResult<Range<usize>> {
     let (mut depth, mut start, mut named, mut assigned) = (0_usize, 0, None, false);
     let mut in_function = false;
+    // A `#` line came between the start of the statement and its name.
+    let mut cut = false;
     let mut found = Vec::new();
     for (n, token) in source.tokens.iter().enumerate() {
         match token.kind {
-            TokenKind::Directive if depth == 0 && named.is_none() => start = n + 1,
+            TokenKind::Directive if depth == 0 && named.is_none() => {
+                // Only a macro's call can be whole without a `;`.
+                let before = source.tokens.get(start..n).and_then(|t| t.last());
+                cut |= before.is_some_and(|t| t.kind != TokenKind::Mark(b')'));
+                start = n + 1;
+            }
             TokenKind::Mark(b'{') => {
                 if depth == 0 {
                     in_function = opens_function(source, n);
@@ -360,20 +372,20 @@ pub(super) fn statement(
                 depth = depth.saturating_sub(1);
                 // A function ends here, with no `;`.
                 if depth == 0 && std::mem::take(&mut in_function) {
-                    (start, named, assigned) = (n + 1, None, false);
+                    (start, named, assigned, cut) = (n + 1, None, false, false);
                 }
             }
             TokenKind::Mark(b'=') if depth == 0 => assigned = true,
             TokenKind::Name if depth == 0 && !assigned && source.str(token) == name => {
-                named = Some(token.conditions);
+                named = Some(token.conditions + usize::from(cut));
             }
             TokenKind::Mark(b';') if depth == 0 => {
                 found.extend(
                     named
                         .filter(|_| assigned == defines)
-                        .map(|c| (start..n + 1, c)),
+                        .map(|c| (start..n + 1, c.max(token.conditions))),
                 );
-                (start, named, assigned) = (n + 1, None, false);
+                (start, named, assigned, cut) = (n + 1, None, false, false);
             }
             _ => {}
         }

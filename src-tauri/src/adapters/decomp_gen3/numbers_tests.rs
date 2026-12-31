@@ -59,6 +59,8 @@ fn a_number_is_worked_out_as_c_does() {
         ("!A", Some(0)),
         ("TWO - TWO", None),
         ("1 / 0", None),
+        ("3u > -1", None),
+        ("65536 * 65536 + 3", None),
         ("1 << 99", None),
         ("sizeof(A)", None),
         ("(A) 3", None),

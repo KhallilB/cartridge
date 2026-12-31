@@ -157,7 +157,9 @@ impl Sum {
                     }
                 }
             };
-            self.values.push(value);
+            // Past 32 bits it starts again from the other end.
+            self.values
+                .push(value.filter(|n| n.within(i32::MIN.into(), u32::MAX.into())));
         }
         Some(())
     }
@@ -175,6 +177,14 @@ fn two(mark: &str, a: &Numbers, b: &Numbers) -> Option<Numbers> {
         _ => {}
     }
     let (a, b) = (a.only()?, b.only()?);
+    // A number below zero is a large one where the other has no sign.
+    let by_size = matches!(
+        mark,
+        "/" | "%" | ">>" | "<" | ">" | "<=" | ">=" | "==" | "!="
+    );
+    if by_size && (a < 0 || b < 0) {
+        return None;
+    }
     let bits = u32::try_from(b).ok().filter(|b| *b < 32);
     let answer = match mark {
         "*" => a.checked_mul(b)?,

@@ -7,7 +7,7 @@ import { MapViewer } from "../map/MapViewer";
 import { createMapStore } from "../map/mapStore";
 import { fakeMapRecord } from "../testing/fakeMaps";
 import { stubStageSize } from "../testing/fakeStage";
-import { ToolPanels, useToolViews } from "./ToolPanels";
+import { ToolPanels, type ToolPanelsProps, useToolViews } from "./ToolPanels";
 import type { ToolId } from "./layout";
 
 afterEach(() => {
@@ -34,6 +34,7 @@ function setup(options: {
   romSize?: number;
   capabilities?: readonly CapabilityDescriptor[];
   respond?: (name: string, params: Params) => unknown;
+  onBeforeRestore?: ToolPanelsProps["onBeforeRestore"];
 }) {
   const invokeCommand = vi.fn(async (name: string, params: Params) =>
     (options.respond ?? ((_: string, p: Params) => region(p)))(name, params),
@@ -91,7 +92,7 @@ function setup(options: {
         }
         onSelectEntity={() => {}}
         onCommitted={() => {}}
-        onBeforeRestore={(run) => run()}
+        onBeforeRestore={options.onBeforeRestore ?? ((run) => run())}
         onNotify={() => {}}
       />
     );
@@ -436,5 +437,40 @@ describe("Version names", () => {
     const row = (await screen.findByText("Fair fight")).closest("li");
     expect(row?.textContent).toContain("Moss Guard: Level 8 to 21 v1");
     expect(count("revision_list")).toBe(1);
+  });
+});
+
+describe("Going back", () => {
+  const CHECKPOINTS = {
+    ...{ project_id: "p-1", total: 1, offset: 0, limit: 50, truncated: false, next_offset: null },
+    items: [
+      {
+        ...{ id: "c-1", project_id: "p-1", rev: 1, label: "Before", kind: "manual" },
+        ...{ summary: "", blob_sha256: "ab".repeat(32), created_at: 1 },
+      },
+    ],
+  };
+
+  it.each([
+    { tool: "changes", name: "Restore v1", sends: "changes_revert_propose", version: 1 },
+    // A checkpoint's new version isn't told apart from any other.
+    { tool: "checkpoints", name: "Restore Before", sends: "checkpoint_rewind", version: undefined },
+  ] as const)("asks first in $tool, and says which version", async (row) => {
+    const onBeforeRestore = vi.fn<ToolPanelsProps["onBeforeRestore"]>();
+    const answers: Record<string, unknown> = {
+      checkpoint_list: CHECKPOINTS,
+      changes_revert_propose: { id: "back" },
+    };
+    const { count } = setup({
+      tool: row.tool,
+      headRev: 3,
+      respond: (name) => answers[name] ?? { rev: 4 },
+      onBeforeRestore,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: row.name }));
+    expect(onBeforeRestore.mock.calls.map(([, version]) => version)).toEqual([row.version]);
+    expect(count(row.sends)).toBe(0);
+    await act(async () => onBeforeRestore.mock.calls[0]?.[0]());
+    await waitFor(() => expect(count(row.sends)).toBe(1));
   });
 });

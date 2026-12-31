@@ -551,6 +551,38 @@ describe("OrderedListField", () => {
     });
   });
 
+  it("only shows an item that was already linked, where nothing can look it up", () => {
+    const refList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      field_type: {
+        kind: "list",
+        item_type: { kind: "entity_ref", target_schema: "trainers" },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const refs = (...ids: string[]): FieldValue => ({
+      kind: "list",
+      value: ids.map((value) => ({ kind: "entity_ref", value })),
+    });
+    const onChange = vi.fn();
+    render(
+      <OrderedListField
+        field={refList}
+        base={refs("7")}
+        value={refs("7", "42")}
+        readOnly={false}
+        onChange={onChange}
+      />,
+    );
+    const [linked, typed] = [1, 2].map((n) =>
+      screen.getByLabelText<HTMLInputElement>(`Skills ${n}`),
+    );
+    expect([linked?.readOnly, typed?.readOnly]).toEqual([true, false]);
+    expect(typed?.value).toBe("42");
+  });
+
   it("keeps each scaled_int list item's original raw baseline attached across reorder", () => {
     const scaledList: FieldDescriptor = {
       ...SKILLS_FIELD,

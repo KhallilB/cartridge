@@ -1,13 +1,13 @@
 //! One look at a folder: each part is read at most once per request.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 use super::json::Json;
-use super::labels::ScriptFiles;
 use super::layout::{unmatched, Layout, LAYOUTS, MAP_GROUPS};
 use super::problem::{keep, missing_file, unreadable};
+use super::script_files::ScriptFiles;
 use super::symbols::Symbols;
-use crate::sdk::{FilePatch, StagedFiles, WorkspaceFiles, WorkspaceResult};
+use crate::sdk::{AuthoringDiagnostic, FilePatch, StagedFiles, WorkspaceFiles, WorkspaceResult};
 
 pub(super) struct Source<'f> {
     pub files: &'f dyn WorkspaceFiles,
@@ -15,6 +15,8 @@ pub(super) struct Source<'f> {
     maps: OnceCell<Vec<MapFile>>,
     symbols: OnceCell<Symbols>,
     scripts: OnceCell<ScriptFiles>,
+    /// What a check couldn't be sure of, for the person to look at.
+    notes: RefCell<Vec<AuthoringDiagnostic>>,
 }
 
 /// One map's `map.json`.
@@ -26,11 +28,24 @@ pub(super) struct MapFile {
     /// The `MAP_` name.
     pub id: String,
     pub layout: Option<String>,
-    /// The folder of the map whose people, doors and triggers this one uses.
+    /// The map whose people, doors and triggers this one uses.
     pub shares: Option<String>,
+    /// The map whose scripts this one runs instead of its own.
+    pub scripts_from: Option<String>,
 }
 
 impl MapFile {
+    /// Whether another map's `shared_..._map` means this one.
+    pub fn is_called(&self, name: &str) -> bool {
+        self.folder == name || self.id == name
+    }
+
+    pub fn shares_with(&self, owner: &Self) -> bool {
+        self.shares
+            .as_ref()
+            .is_some_and(|name| owner.is_called(name))
+    }
+
     pub fn json(&self) -> Json<'_> {
         Json {
             path: &self.path,
@@ -47,6 +62,7 @@ impl<'f> Source<'f> {
             maps: OnceCell::new(),
             symbols: OnceCell::new(),
             scripts: OnceCell::new(),
+            notes: RefCell::default(),
         })
     }
 
@@ -75,6 +91,13 @@ impl<'f> Source<'f> {
         once(&self.symbols, || Symbols::load(self.files))
     }
 
+    pub fn note(&self, note: AuthoringDiagnostic) {
+        let mut notes = self.notes.borrow_mut();
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+
     /// Adds what was found out about the names a change uses.
     pub fn noting(&self, mut staged: StagedFiles) -> StagedFiles {
         let known = self.symbols.get();
@@ -82,9 +105,22 @@ impl<'f> Source<'f> {
             .diagnostics
             .extend(known.map(Symbols::warnings).unwrap_or_default());
         staged
+            .diagnostics
+            .extend(self.notes.borrow().iter().cloned());
+        staged
     }
 
+    /// Every script file, refused when one can't be read, as what it uses would be missed.
     pub fn scripts(&self) -> WorkspaceResult<&ScriptFiles> {
+        let all = self.known_scripts()?;
+        if all.unread.is_empty() {
+            return Ok(all);
+        }
+        Err(all.unread.clone())
+    }
+
+    /// The script files that can be read, to show them or to find one.
+    pub fn known_scripts(&self) -> WorkspaceResult<&ScriptFiles> {
         once(&self.scripts, || ScriptFiles::load(self))
     }
 
@@ -139,6 +175,7 @@ impl<'f> Source<'f> {
             return Err(vec![unreadable(&path, 1, why)]);
         }
         let (layout, shares) = (root.text("layout"), root.text("shared_events_map"));
+        let scripts_from = root.text("shared_scripts_map");
         Ok(MapFile {
             folder,
             path,
@@ -146,6 +183,7 @@ impl<'f> Source<'f> {
             id,
             layout,
             shares,
+            scripts_from,
         })
     }
 

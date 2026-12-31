@@ -1,17 +1,14 @@
 //! Makes, changes and removes the people, doors, triggers and signs on a map.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ops::RangeInclusive;
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
 use super::c_scan::{Built, CSource};
-use super::c_uses;
-use super::commands::{Command, Commands};
 use super::edit::Edits;
+use super::event_uses::{c_warnings, door_can_go, in_use, is_taken, name_users, person_can_go};
 use super::events::{field_alias, Check, EventField, EventList, Shape, WhenUnset};
 use super::json::Object;
-use super::labels::mask_uses;
 use super::layout::Flavor;
 use super::numbers::parse_number;
 use super::problem::{keep, problem, Details};
@@ -241,7 +238,7 @@ fn delete(source: &Source<'_>, list: &EventList, id: &EntityId) -> WorkspaceResu
                 .text("local_id");
             notes.extend(own.iter().flat_map(|own| c_warnings(source, own)));
         }
-        "map_warps" => door_can_go(source, map, index)?,
+        "map_warps" => notes.extend(door_can_go(source, map, index)?),
         _ => {}
     }
     if index + 1 < items.len() {
@@ -286,7 +283,7 @@ fn sharing(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<Vec<AuthoringD
         let owner = source
             .maps()?
             .iter()
-            .find(|m| &m.folder == owner)
+            .find(|m| m.is_called(owner))
             .map_or(owner, |m| &m.id);
         let message = format!(
             "{} uses everything on {owner}, so changing it would change {owner} too.",
@@ -300,10 +297,7 @@ fn sharing(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<Vec<AuthoringD
         )
         .with("owner", owner)]);
     }
-    let borrowers = source
-        .maps()?
-        .iter()
-        .filter(|m| m.shares.as_ref() == Some(&map.folder));
+    let borrowers = source.maps()?.iter().filter(|m| m.shares_with(map));
     let borrowers: Vec<_> = borrowers.map(|m| m.id.as_str()).collect();
     if borrowers.is_empty() {
         return Ok(Vec::new());
@@ -339,9 +333,12 @@ pub(super) fn names_people(source: &Source<'_>) -> WorkspaceResult<bool> {
 }
 
 /// This map and every one that uses its events, since a name for any of them means these.
-fn ids_for_events<'s>(source: &'s Source<'_>, map: &MapFile) -> WorkspaceResult<Vec<&'s str>> {
+pub(super) fn ids_for_events<'s>(
+    source: &'s Source<'_>,
+    map: &MapFile,
+) -> WorkspaceResult<Vec<&'s str>> {
     let maps = source.maps()?.iter();
-    let same = maps.filter(|m| m.id == map.id || m.shares.as_ref() == Some(&map.folder));
+    let same = maps.filter(|m| m.id == map.id || m.shares_with(map));
     Ok(same.map(|m| m.id.as_str()).collect())
 }
 
@@ -540,7 +537,7 @@ impl Place<'_, '_> {
         let owner = to
             .shares
             .as_ref()
-            .and_then(|folder| maps.iter().find(|m| &m.folder == folder));
+            .and_then(|owner| maps.iter().find(|m| m.is_called(owner)));
         let owner = owner.unwrap_or(to);
         if let Some(on) = on.filter(|on| *on != to.id && *on != owner.id) {
             return Err(elsewhere(on));
@@ -595,249 +592,9 @@ impl Place<'_, '_> {
             .maps()?
             .iter()
             .any(|map| map.text.contains(&quoted));
-        if used || self.source.symbols()?.may_have(id) {
+        if used || is_taken(self.source, id)? {
             return refuse(format!("{id} is already in use."));
         }
         Ok(id.into())
     }
-}
-
-/// The files that use a person's name.
-fn name_users(source: &Source<'_>, map: &MapFile, name: &str) -> WorkspaceResult<Vec<String>> {
-    let here = ids_for_events(source, map)?;
-    let mut users = Vec::new();
-    for other in source.maps()? {
-        let json = other.json();
-        for raw in json.array(json.root()?.raw("object_events").unwrap_or("[]"))? {
-            let item = json.object(raw)?;
-            let on_this_map = item
-                .text("target_map")
-                .is_some_and(|m| here.contains(&m.as_str()));
-            if on_this_map && item.text("target_local_id").as_deref() == Some(name) {
-                users.push(other.path.clone());
-            }
-        }
-    }
-    for file in &source.scripts()?.files {
-        let masked = mask_uses(&file.text);
-        let mut words = masked.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-        if words.any(|word| word == name) {
-            users.push(file.path.clone());
-        }
-    }
-    Ok(users)
-}
-
-/// C code can use a person's name too, and only a build would show that it's gone.
-fn c_warnings(source: &Source<'_>, name: &str) -> Vec<AuthoringDiagnostic> {
-    let uses = c_uses::find(source, &[name].into());
-    let mut all = Vec::new();
-    if !uses.files.is_empty() {
-        let files = uses.files.join(", ");
-        let message = format!("{files} uses the name {name}, and wouldn't build without it.");
-        let used = problem("PERSON_USED_IN_C", None, message, "Change the C code too.");
-        all.push(
-            used.with("used_by", files)
-                .severity(DiagnosticSeverity::Warning),
-        );
-    }
-    all.extend(uses.incomplete.then(|| c_uses::incomplete(name)));
-    all
-}
-
-/// Scripts count people from 1, so removing one can make them move the wrong person.
-fn person_can_go(
-    source: &Source<'_>,
-    map: &MapFile,
-    items: &[&str],
-    index: usize,
-) -> WorkspaceResult<Option<AuthoringDiagnostic>> {
-    let json = map.json();
-    let name = |raw: &&str| json.object(raw).map(|item| item.text("local_id"));
-    let after = items.get(index + 1..).unwrap_or_default();
-    let named = names_people(source)?;
-    for person in after {
-        if !named || name(person)?.is_none() {
-            let message = format!(
-                "Scripts count the people on {} in order, and there are others after this one.",
-                map.id
-            );
-            return Err(vec![problem(
-                "LOCAL_IDS_WOULD_CHANGE",
-                Some("/id"),
-                message,
-                "Hide this person with flag_id instead, or delete from the end of the list.",
-            )]);
-        }
-    }
-    let number = index + 1;
-    let here = ids_for_events(source, map)?;
-    let own = items.get(index).map(name).transpose()?.flatten();
-    let mut users = Vec::new();
-    for other in source.maps()? {
-        let json = other.json();
-        for raw in json.array(json.root()?.raw("object_events").unwrap_or("[]"))? {
-            let item = json.object(raw)?;
-            let target = item.text("target_local_id").filter(|_| {
-                item.text("target_map")
-                    .is_some_and(|m| here.contains(&m.as_str()))
-            });
-            let later = |t: &String| t.parse::<usize>().is_ok_and(|n| n >= number);
-            if target.is_some_and(|t| later(&t)) {
-                users.push(other.path.clone());
-            }
-        }
-    }
-    if let Some(own) = own {
-        users.extend(name_users(source, map, &own)?);
-    }
-    let by_number = number_users(source, map, number..=items.len())?;
-    if !after.is_empty() {
-        users.extend(by_number.iter().cloned());
-    }
-    in_use("PERSON_IN_USE", "This person, or one after it,", users)?;
-    Ok((!by_number.is_empty()).then(|| {
-        let files = by_number.join(", ");
-        let message =
-            format!("{files} uses person {number} by number, and nobody would be left there.");
-        problem(
-            "PERSON_USED_BY_NUMBER",
-            None,
-            message,
-            "Take those steps out of the script too.",
-        )
-        .with("used_by", files)
-        .severity(DiagnosticSeverity::Warning)
-    }))
-}
-
-/// The files whose scripts move or change one of these people by number, or by a name for it.
-fn number_users(
-    source: &Source<'_>,
-    map: &MapFile,
-    people: RangeInclusive<usize>,
-) -> WorkspaceResult<Vec<String>> {
-    let here = ids_for_events(source, map)?;
-    let folders: Vec<_> = source
-        .maps()?
-        .iter()
-        .filter(|m| here.contains(&m.id.as_str()))
-        .map(|m| format!("data/maps/{}/", m.folder))
-        .collect();
-    let symbols = source.symbols()?;
-    let made = names_people(source)?;
-    let mut names = BTreeSet::new();
-    for map in source.maps()? {
-        let json = map.json();
-        for raw in json.array(json.root()?.raw("object_events").unwrap_or("[]"))? {
-            names.extend(json.object(raw)?.text("local_id"));
-        }
-    }
-    let mut users = Vec::new();
-    for file in &source.scripts()?.files {
-        let masked = mask_uses(&file.text);
-        let commands = Commands::read(&file.path, &masked);
-        let own = folders.iter().any(|folder| file.path.starts_with(folder));
-        let uses = |command: &Command<'_>| {
-            let kinds = ["object", "movement"];
-            let Some((who, rest)) = command.args.split_first() else {
-                return false;
-            };
-            if !kinds.iter().any(|c| command.name.contains(c)) {
-                return false;
-            }
-            let means = |word| commands.meaning(word).unwrap_or(word);
-            let who = means(who);
-            // The map tool gives this name a new number when it builds.
-            if made && names.contains(who) {
-                return false;
-            }
-            // A name nothing explains could be any of them.
-            let these = match commands.number(symbols, who) {
-                Some(n) => usize::try_from(n).is_ok_and(|n| people.contains(&n)),
-                None => !names.contains(who),
-            };
-            these && (own || rest.iter().any(|a| here.contains(&means(a))))
-        };
-        if commands.all.iter().any(uses) {
-            users.push(file.path.clone());
-        }
-    }
-    Ok(users)
-}
-
-fn door_can_go(source: &Source<'_>, map: &MapFile, index: usize) -> WorkspaceResult<()> {
-    let here = ids_for_events(source, map)?;
-    let mut users = Vec::new();
-    for other in source.maps()? {
-        let json = other.json();
-        for (n, raw) in json
-            .array(json.root()?.raw("warp_events").unwrap_or("[]"))?
-            .into_iter()
-            .enumerate()
-        {
-            let door = json.object(raw)?;
-            let leads_here = door
-                .text("dest_map")
-                .is_some_and(|m| here.contains(&m.as_str()));
-            let itself = other.id == map.id && n == index;
-            let to = door
-                .text("dest_warp_id")
-                .and_then(|to| to.parse::<usize>().ok());
-            if leads_here && !itself && to.is_none_or(|to| to >= index) {
-                users.push(format!("{}:{n}", other.id));
-            }
-        }
-    }
-    let symbols = source.symbols()?;
-    for file in &source.scripts()?.files {
-        let masked = mask_uses(&file.text);
-        let commands = Commands::read(&file.path, &masked);
-        let leads_here = |command: &Command<'_>| {
-            let door = scripted_door(&commands, command, &here);
-            door.is_some_and(|door| match commands.number(symbols, door) {
-                // 255 means the two numbers after it are the place.
-                Some(to) => to != 255 && usize::try_from(to).is_ok_and(|to| to >= index),
-                None => true,
-            })
-        };
-        if commands.all.iter().any(leads_here) {
-            users.push(file.path.clone());
-        }
-    }
-    in_use("DOOR_STILL_USED", "This door, or one after it,", users)
-}
-
-/// The door in a command such as `warp MAP_X, 2` or `warp MAP_X, 2, 5, 5`, when it is on `maps`.
-fn scripted_door<'a>(
-    commands: &Commands<'a>,
-    command: &Command<'a>,
-    maps: &[&str],
-) -> Option<&'a str> {
-    // A macro's own argument could be any map.
-    let leads_here = |to: &str| {
-        let to = commands.meaning(to);
-        to.is_none_or(|to| to.starts_with('\\') || maps.contains(&to))
-    };
-    match command.args.as_slice() {
-        // Three are a map and a place.
-        [_, _, _] => None,
-        [to, door, ..] if command.name.contains("warp") && leads_here(to) => Some(door),
-        _ => None,
-    }
-}
-
-fn in_use(code: &str, what: &str, users: Vec<String>) -> WorkspaceResult<()> {
-    if users.is_empty() {
-        return Ok(());
-    }
-    let users = users.join(", ");
-    let message = format!("{what} is used by {users}.");
-    Err(vec![problem(
-        code,
-        Some("/id"),
-        message,
-        "Change those first.",
-    )
-    .with("used_by", users)])
 }

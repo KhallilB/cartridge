@@ -19,8 +19,22 @@ pub(super) struct CUses {
     pub incomplete: bool,
 }
 
-/// Looks through every C file under `src` and `include`.
+/// Looks through every C and data file under `src` and `include`.
 pub(super) fn find(source: &Source<'_>, names: &BTreeSet<&str>) -> CUses {
+    search(source, names, false)
+}
+
+/// Whether a new name is free. A search that can't finish is noted for the person.
+pub(super) fn is_free(source: &Source<'_>, name: &str) -> bool {
+    let found = search(source, &[name].into(), true);
+    if found.incomplete && found.files.is_empty() {
+        source.note(incomplete(name));
+    }
+    found.files.is_empty()
+}
+
+/// With `defined`, the file that defines a name counts too.
+fn search(source: &Source<'_>, names: &BTreeSet<&str>, defined: bool) -> CUses {
     let mut found = CUses::default();
     let mut folders = vec!["include".to_string(), "src".to_string()];
     let (mut seen, mut files, mut bytes) = (0, 0, 0_usize);
@@ -35,7 +49,7 @@ pub(super) fn find(source: &Source<'_>, names: &BTreeSet<&str>) -> CUses {
         };
         for name in inside {
             let path = format!("{folder}/{name}");
-            if !name.ends_with(".c") && !name.ends_with(".h") {
+            if ![".c", ".h", ".json"].iter().any(|end| name.ends_with(end)) {
                 if !source.files.exists(&path) {
                     folders.push(path);
                 }
@@ -51,7 +65,8 @@ pub(super) fn find(source: &Source<'_>, names: &BTreeSet<&str>) -> CUses {
                 continue;
             };
             bytes = bytes.saturating_add(text.len());
-            if names_any(&String::from_utf8_lossy(&text), names) {
+            let text = String::from_utf8_lossy(&text);
+            if names_any(&text, names, (name.ends_with(".json"), defined)) {
                 found.files.push(path);
             }
         }
@@ -59,9 +74,13 @@ pub(super) fn find(source: &Source<'_>, names: &BTreeSet<&str>) -> CUses {
     found
 }
 
-fn names_any(text: &str, names: &BTreeSet<&str>) -> bool {
+fn names_any(text: &str, names: &BTreeSet<&str>, (is_data, defined): (bool, bool)) -> bool {
     if !names.iter().any(|name| text.contains(name)) {
         return false;
+    }
+    if is_data {
+        let mut words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        return words.any(|word| names.contains(word));
     }
     // A file that can't be followed may well use it.
     let Ok(c) = CSource::scan(text) else {
@@ -70,7 +89,7 @@ fn names_any(text: &str, names: &BTreeSet<&str>) -> bool {
     let in_token = |token| {
         let all = c.names_in(token);
         // The header that defines a name isn't using it.
-        let defines = all.first() == Some(&"define");
+        let defines = !defined && all.first() == Some(&"define");
         let mut used = all.iter().skip(if defines { 2 } else { 0 });
         used.any(|name| names.contains(name))
     };

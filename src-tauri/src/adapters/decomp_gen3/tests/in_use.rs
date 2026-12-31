@@ -451,5 +451,6 @@ fn a_name_headers_use_is_pointed_out_but_not_the_header_that_defines_it() {
     let made_in = "include/constants/made_up_ids.h";
     assert_eq!(found(made_in, made), [""; 0]);
     let deep = format!("src{}/fen.c", "/a".repeat(40));
-    assert_eq!(found(&deep, ""), ["C_SEARCH_INCOMPLETE"]);
+    // The old name may be in use, and the new one taken.
+    assert_eq!(found(&deep, ""), ["C_SEARCH_INCOMPLETE"; 2]);
 }

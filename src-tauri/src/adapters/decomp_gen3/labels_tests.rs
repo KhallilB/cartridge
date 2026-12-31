@@ -49,20 +49,3 @@ fn poryscript_blocks_are_found_with_their_keyword_and_brackets() {
         ]
     );
 }
-
-#[test]
-fn a_label_is_found_with_its_own_block() {
-    let text = "Fen_A::\n\tlock\nFen_B::\n\tend\n";
-    let file = ScriptFile {
-        path: "a.inc".into(),
-        text: text.into(),
-        blocks: asm_blocks(text),
-    };
-    let all = ScriptFiles {
-        files: vec![file],
-        labels: ["Fen_A", "Fen_B"].map(|label| (label.into(), 0)).into(),
-    };
-    let (_, block) = all.find("Fen_B").expect("there");
-    assert_eq!(text.get(block.span.clone()), Some("Fen_B::\n\tend\n"));
-    assert!(all.find("Fen_C").is_none());
-}

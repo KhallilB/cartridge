@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::labels::{after_define, first_word, is_block_word};
+use super::macro_calls::split_args;
 use super::numbers::parse_number;
 use super::symbols::Symbols;
 
@@ -41,11 +42,7 @@ impl<'a> Commands<'a> {
             .filter(|(name, rest)| !name.is_empty() && !rest.trim_start().starts_with('('))
             .map(|(name, rest)| Command {
                 name,
-                args: if rest.contains(',') {
-                    rest.split(',').map(str::trim).collect()
-                } else {
-                    rest.split_whitespace().collect()
-                },
+                args: split_args(rest),
             })
             .collect();
         if path.ends_with(".pory") {

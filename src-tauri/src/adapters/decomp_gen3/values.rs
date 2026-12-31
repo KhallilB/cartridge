@@ -103,14 +103,17 @@ pub(super) fn script(
     value: &FieldValue,
 ) -> WorkspaceResult<String> {
     let label = as_text(field, value)?;
-    let scripts = source.scripts()?;
+    let scripts = source.known_scripts()?;
     if NO_SCRIPT.contains(&label) || scripts.find(label).is_some() {
         return Ok(label.into());
     }
     let mut found = unknown_symbol(&path(field), label, &["a script label"], scripts.labels());
     found.code = "SCRIPT_NOT_FOUND".into();
     found.message = format!("No script file here has the label {label:?}.");
-    Err(vec![found])
+    // It could be in a file that can't be read.
+    Err(std::iter::once(found)
+        .chain(scripts.unread.clone())
+        .collect())
 }
 
 pub(super) fn map_id(

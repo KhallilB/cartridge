@@ -1,6 +1,5 @@
-//! Every script label in the folder, and the text of each one's block.
+//! The labels in a script file, and the text of each one's block.
 
-use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::c_scan::is_word;
@@ -21,66 +20,6 @@ pub(super) struct ScriptFile {
     pub path: String,
     pub text: String,
     pub blocks: Vec<Block>,
-}
-
-/// Every hand-written script file: a `.pory` stands in for the `.inc` made from it.
-#[derive(Debug, Default)]
-pub(super) struct ScriptFiles {
-    pub files: Vec<ScriptFile>,
-    /// The file each label is in.
-    labels: BTreeMap<String, usize>,
-}
-
-impl ScriptFiles {
-    pub fn load(source: &Source<'_>) -> WorkspaceResult<Self> {
-        let mut paths = Vec::new();
-        for map in source.maps()? {
-            paths.push(script_path(
-                source,
-                &format!("data/maps/{}", map.folder),
-                "scripts",
-            ));
-        }
-        for name in source.files.list("data/scripts")? {
-            if let Some(stem) = name
-                .strip_suffix(".inc")
-                .or_else(|| name.strip_suffix(".pory"))
-            {
-                paths.push(script_path(source, "data/scripts", stem));
-            }
-        }
-        paths.push("data/event_scripts.s".into());
-        paths.sort();
-        paths.dedup();
-        let mut all = Self::default();
-        for path in paths {
-            let Some(text) = source.read_if_any(&path)? else {
-                continue;
-            };
-            let pory = path.ends_with(".pory");
-            refuse_unclosed(&path, &text, pory)?;
-            let blocks = if pory {
-                pory_blocks(&text)
-            } else {
-                asm_blocks(&text)
-            };
-            let index = all.files.len();
-            for block in &blocks {
-                all.labels.entry(block.label.clone()).or_insert(index);
-            }
-            all.files.push(ScriptFile { path, text, blocks });
-        }
-        Ok(all)
-    }
-
-    pub fn find(&self, label: &str) -> Option<(&ScriptFile, &Block)> {
-        let file = self.files.get(*self.labels.get(label)?)?;
-        Some((file, file.blocks.iter().find(|b| b.label == label)?))
-    }
-
-    pub fn labels(&self) -> impl Iterator<Item = &str> {
-        self.labels.keys().map(String::as_str)
-    }
 }
 
 /// The file a person edits: the `.pory` when there is one, since its `.inc` is generated.
@@ -129,6 +68,8 @@ fn mask_and_open(text: &str, line_comments: &[&str]) -> (String, Option<usize>) 
             rest.find('\n').unwrap_or(rest.len())
         } else if first == '"' {
             quoted_len(rest)
+        } else if is_letter(rest) {
+            3
         } else {
             out.push(first);
             rest = rest.get(first.len_utf8()..).unwrap_or_default();
@@ -145,6 +86,11 @@ fn mask_and_open(text: &str, line_comments: &[&str]) -> (String, Option<usize>) 
         rest = after;
     }
     (out, open)
+}
+
+/// `'@'` or `'"'`, which starts neither a comment nor quoted text.
+fn is_letter(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'\'', letter, b'\'', ..] if letter.is_ascii() && *letter != b'\n')
 }
 
 fn quoted_len(text: &str) -> usize {

@@ -583,5 +583,5 @@ fn a_search_of_too_many_c_folders_says_so() {
     for n in 0..320 {
         folder.put(&format!("src/made_up_{n}/a.c"), "");
     }
-    assert_eq!(notes(folder.stage(&rename)), ["C_SEARCH_INCOMPLETE"]);
+    assert_eq!(notes(folder.stage(&rename)), ["C_SEARCH_INCOMPLETE"; 2]);
 }

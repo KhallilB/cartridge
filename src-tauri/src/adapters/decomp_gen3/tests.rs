@@ -11,6 +11,7 @@ mod event_rules;
 mod folder;
 mod hidden_uses;
 mod in_use;
+mod included_uses;
 mod people;
 
 /// A folder held in memory, which also notes what was read.
@@ -186,6 +187,10 @@ pub(crate) fn emerald() -> Folder {
             "HollowFen_MapScripts::\n\t.byte 0\n\nHollowFen_EventScript_Keeper::\n\tlock\n\tend\n",
         ),
         ("data/maps/TidalTower/scripts.inc", "TidalTower_MapScripts::\n\t.byte 0\n"),
+        (
+            "data/event_scripts.s",
+            "\t.include \"asm/macros/event.inc\"\n\t.include \"data/maps/HollowFen/scripts.inc\"\n\t.include \"data/maps/TidalTower/scripts.inc\"\n",
+        ),
         ("Makefile", "all:\n"),
         (MAP_TOOL, "auto name = person[\"local_id\"];\n"),
         ("asm/macros/event.inc", EVENT_MACROS),
@@ -300,10 +305,11 @@ pub(crate) fn codes<T>(result: WorkspaceResult<T>) -> Vec<String> {
     problems.into_iter().map(|d| d.code).collect()
 }
 
-/// What an accepted edit warned about.
+/// What an accepted edit warned about, apart from the warning every delete of its kind has.
 pub(crate) fn notes(staged: WorkspaceResult<StagedFiles>) -> Vec<String> {
     let notes = staged.expect("stage").diagnostics;
-    notes.into_iter().map(|d| d.code).collect()
+    let codes = notes.into_iter().map(|d| d.code);
+    codes.filter(|code| code != "C_CODE_NOT_CHECKED").collect()
 }
 
 pub(crate) fn read(folder: &Folder, schema: &str, id: &str) -> BTreeMap<String, FieldValue> {

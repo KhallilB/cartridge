@@ -160,3 +160,29 @@ fn awkward_json_takes_time_in_step_with_its_size() {
         );
     }
 }
+
+#[test]
+fn a_new_item_is_laid_out_like_the_file_around_it() {
+    for (text, want) in [
+        ("{\"list\":[]}\n", "{\"list\":[{\"a\":1}]}\n"),
+        (
+            "{\r\n\t\"list\": []\r\n}",
+            "{\r\n\t\"list\": [\r\n\t\t{\r\n\t\t\t\"a\": 1\r\n\t\t}\r\n\t]\r\n}",
+        ),
+        (
+            "{\n  \"list\": [\n    { \"b\" : 2 }\n  ]\n}",
+            "{\n  \"list\": [\n    { \"b\" : 2 },\n    { \"a\" : 1 }\n  ]\n}",
+        ),
+    ] {
+        let json = Json {
+            path: "a.json",
+            text,
+        };
+        let root = json.root().expect("valid");
+        let mut edits = Edits::default();
+        let list = root.raw("list").expect("list");
+        json.append(&mut edits, list, &[("a", json!(1))])
+            .expect("append");
+        assert_eq!(edits.apply(text).as_deref(), Some(want));
+    }
+}

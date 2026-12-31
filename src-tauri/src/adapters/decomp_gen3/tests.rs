@@ -7,6 +7,7 @@ use std::sync::Arc;
 use super::DecompGen3Adapter;
 use crate::sdk::*;
 
+mod event_rules;
 mod folder;
 mod in_use;
 mod people;
@@ -25,6 +26,7 @@ impl WorkspaceFiles for Folder {
     }
 
     fn list(&self, dir: &str) -> WorkspaceResult<Vec<String>> {
+        assert!(!self.exists(dir), "{dir} is a file, not a folder");
         let prefix = format!("{dir}/");
         let inside = self.files.keys().filter_map(|k| k.strip_prefix(&prefix));
         let names: BTreeSet<_> = inside.filter_map(|k| k.split('/').next()).collect();

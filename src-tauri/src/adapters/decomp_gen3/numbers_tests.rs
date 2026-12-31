@@ -167,3 +167,56 @@ fn asking_for_every_number_in_a_long_list_does_not_take_long() {
         assert!(took < std::time::Duration::from_secs(2), "{took:?}");
     }
 }
+
+#[test]
+fn numbers_with_nothing_or_too_much_between_them_are_unknown() {
+    let all = symbols(
+        "#define A 5 6\n#define B 3\n#define C B B\n#define D 1 + + 2\n#define E 4 +\n\
+         #define F (5 + 1)\nenum { G = 4 2, H };\n",
+    );
+    for name in ["A", "C", "D", "E", "G", "H"] {
+        assert_eq!(all.number(name), None, "{name}");
+    }
+    assert_eq!(all.number("F"), Some(6));
+}
+
+#[test]
+fn names_that_only_lead_to_each_other_have_no_number() {
+    let all = symbols("#define A (B + 1)\n#define B (A + 1)\n");
+    assert_eq!(all.number("A"), None);
+    assert_eq!(all.number("B"), None);
+}
+
+#[test]
+fn a_name_is_counted_however_far_it_is_from_the_first() {
+    let lines = (1..=5_000).map(|n| format!("#define M{n} (M{} + 1)\n", n - 1));
+    let all = symbols(&("#define M0 0\n".to_string() + &lines.collect::<String>()));
+    assert_eq!(all.number("M5000"), Some(5_000));
+}
+
+#[test]
+fn a_search_that_went_too_deep_does_not_decide_the_names_on_the_way() {
+    let lines = (1..=30).map(|n| format!("#define M{n} M{} + 2\n", n - 1));
+    let all = symbols(&("#define M0 0\n".to_string() + &lines.collect::<String>()));
+    assert_eq!(all.number("M30"), None);
+    assert_eq!(all.number("M15"), Some(30));
+}
+
+#[test]
+fn a_name_some_builds_lack_leaves_each_number_the_next_can_have() {
+    let all = symbols("enum { A,\n#ifdef X\n B,\n#endif\n C, D };\n");
+    assert_eq!(all.numbers("C"), Some(Numbers(vec![(1, 2)])));
+    assert_eq!(all.numbers("D"), Some(Numbers(vec![(2, 3)])));
+    let far = symbols("enum { A,\n#ifdef X\n B = 8,\n#endif\n C };\n");
+    assert_eq!(far.numbers("C"), Some(Numbers(vec![(1, 1), (9, 9)])));
+    let unsure = symbols("enum { A = OTHER,\n#ifdef X\n B = 4,\n#endif\n C };\n");
+    assert_eq!(unsure.numbers("C"), None);
+}
+
+#[test]
+fn a_condition_around_a_whole_list_does_not_change_its_numbers() {
+    let all =
+        symbols("#ifdef X\nenum { A, B, C };\n#endif\nenum { D,\n#if 1\n E,\n#endif\n F };\n");
+    let numbers = ["A", "B", "C", "D", "E", "F"].map(|name| all.number(name));
+    assert_eq!(numbers, [0, 1, 2, 0, 1, 2].map(Some));
+}

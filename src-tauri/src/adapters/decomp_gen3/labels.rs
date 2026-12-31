@@ -239,3 +239,7 @@ fn pory_block(masked: &str, open: usize, end: usize) -> Option<Block> {
         span: start..end,
     })
 }
+
+#[cfg(test)]
+#[path = "labels_tests.rs"]
+mod tests;

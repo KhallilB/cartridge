@@ -18,15 +18,25 @@ struct Section {
     lines: Vec<Range<usize>>,
     /// Just past the last of those lines.
     end: usize,
+    /// Where something leaves it to the build which lines are this trainer's, and what.
+    unclear: Option<(usize, &'static str)>,
 }
 
 fn sections(text: &str) -> Vec<Section> {
-    let masked = mask_comments(text);
+    let masked = mask_comments(text).0;
     let mut all: Vec<Section> = Vec::new();
-    let (mut at, mut inside) = (0, false);
+    let (mut at, mut inside, mut conditions) = (0, false, 0_usize);
     for line in masked.split_inclusive('\n') {
         let end = at + line.len();
         let trimmed = line.trim();
+        let raw = text.get(at..end).unwrap_or_default();
+        let asks = trimmed.strip_prefix('#').map(str::trim_start);
+        let asks = asks.filter(|l| ["if", "el", "endif"].iter().any(|w| l.starts_with(w)));
+        match asks {
+            Some(word) if word.starts_with("if") => conditions += 1,
+            Some(word) if word.starts_with("endif") => conditions = conditions.saturating_sub(1),
+            _ => {}
+        }
         if let Some(id) = trimmed
             .strip_prefix("===")
             .and_then(|l| l.strip_suffix("==="))
@@ -36,11 +46,17 @@ fn sections(text: &str) -> Vec<Section> {
                 id: id.trim().into(),
                 lines: Vec::new(),
                 end,
+                unclear: (conditions > 0).then_some((at, "this trainer depends on #if")),
             });
-        } else if text.get(at..end).is_some_and(|l| l.trim().is_empty()) {
+        } else if raw.trim().is_empty() {
             inside = false;
         } else if let Some(section) = all.last_mut().filter(|_| inside) {
-            if !trimmed.is_empty() {
+            if asks.is_some() {
+                section.unclear = Some((at, "this trainer depends on #if"));
+            } else if raw.lines().any(|line| line.trim().is_empty()) {
+                let why = "a comment with an empty line in it may end this trainer's lines";
+                section.unclear = Some((at, why));
+            } else if !trimmed.is_empty() {
                 section.lines.push(at..end);
             }
             section.end = end;
@@ -51,18 +67,20 @@ fn sections(text: &str) -> Vec<Section> {
 }
 
 /// Only `/* */` hides text here: a quote is an ordinary letter in this format.
-fn mask_comments(text: &str) -> String {
+/// A comment counts as part of one line. Also gives where one that never ends starts.
+fn mask_comments(text: &str) -> (String, Option<usize>) {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let (mut rest, mut open) = (text, None);
     while let Some(start) = rest.find("/*") {
         let (before, comment) = rest.split_at(start);
         out.push_str(before);
-        let len = comment.find("*/").map_or(comment.len(), |n| n + 2);
-        let (comment, after) = comment.split_at(len);
-        out.extend(comment.bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }));
+        let end = comment.find("*/").map(|n| n + 2);
+        open = end.is_none().then_some(out.len());
+        let (comment, after) = comment.split_at(end.unwrap_or(comment.len()));
+        out.push_str(&" ".repeat(comment.len()));
         rest = after;
     }
-    out + rest
+    (out + rest, open)
 }
 
 pub(super) fn ids(text: &str) -> Vec<String> {
@@ -147,6 +165,11 @@ pub(super) fn update(
     let symbols = source.symbols()?;
     let (mut edits, mut problems) = (Edits::default(), Vec::new());
     let refuse = |at: usize, why: String| unreadable(PATH, line_of(text, at), why);
+    let (masked, open) = mask_comments(text);
+    let open = open.map(|at| (at, "this comment never ends"));
+    if let Some((at, why)) = open.or(section.unclear) {
+        return Err(vec![refuse(at, why.into())]);
+    }
     for (field, value) in changes {
         let new = match (value, field.kind) {
             (Checked::Name(name), _) => Some(name.clone()),
@@ -189,6 +212,15 @@ pub(super) fn update(
                     edits.replace(span, if at_colon { format!(" {new}") } else { new });
                 }
             }
+            (None, _)
+                if section
+                    .lines
+                    .iter()
+                    .any(|l| starts_with(&masked, l, field.key)) =>
+            {
+                let why = format!("{} doesn't start its line", field.key);
+                problems.push(refuse(section.end, why));
+            }
             (None, _) if !may_add(text, &section, field.key) => {
                 let why = format!("no trainer here says how this file writes {}", field.key);
                 problems.push(refuse(section.end, why));
@@ -208,6 +240,13 @@ pub(super) fn update(
         }
     }
     problems.is_empty().then_some(Some(edits)).ok_or(problems)
+}
+
+/// Whether a line sets `key` once the space and comments before it are gone.
+fn starts_with(masked: &str, line: &Range<usize>, key: &str) -> bool {
+    let line = masked.get(line.clone()).unwrap_or_default().trim_start();
+    let rest = line.strip_prefix(key).map(str::trim_start);
+    rest.is_some_and(|rest| rest.starts_with(':'))
 }
 
 /// The file's tool ignores a key it doesn't know, so only one another trainer uses is added.

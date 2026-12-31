@@ -204,3 +204,34 @@ fn a_line_added_at_the_very_end_of_a_party_file_starts_a_new_one() {
     folder.stage(&diver()).expect("stage");
     assert_eq!(folder.text(PARTIES), format!("{short}\nClass: Diver\n"));
 }
+
+#[test]
+fn a_party_file_part_that_a_build_or_a_comment_splits_is_left_alone() {
+    let class = "Class: Lamplighter\n";
+    let shown = "=== TRAINER_NONE ===\nClass: Diver\n";
+    for (from, to) in [
+        // Whether the class still belongs to this trainer is up to the file's tool.
+        (class, "/* was\n\nClass: Diver */\nClass: Lamplighter\n"),
+        (class, "/* was\nDiver */ Class: Lamplighter\n"),
+        (class, "  Class: Lamplighter\n"),
+        (class, "#ifdef DARK\nClass: Lamplighter\n#endif\n"),
+        (class, "#ifdef DARK\nMusic: Calm\n\n#endif\n"),
+        (
+            "=== TRAINER_WREN ===\nName: WREN\n",
+            "#if DARK\n=== TRAINER_WREN ===\nName: WREN\n",
+        ),
+        ("Mothling\nLevel: 5\n", "Mothling\nLevel: 5\n\n/* oops\n"),
+    ] {
+        let mut folder = expansion();
+        folder.edit(PARTIES, "=== TRAINER_NONE ===\n", shown);
+        // The first copy of these lines is inside the comment at the top.
+        let whole = folder.text(PARTIES).to_string();
+        let at = whole.rfind(from).expect("there");
+        let (head, tail) = whole.split_at(at);
+        folder.put(PARTIES, head.to_string() + &tail.replacen(from, to, 1));
+        assert_eq!(refused(&folder, &diver()).as_deref(), REFUSED, "{to}");
+    }
+    let mut folder = expansion();
+    folder.edit(PARTIES, class, "/* was\nDiver */\nClass: Lamplighter\n");
+    assert_eq!(refused(&folder, &diver()), None, "no empty line");
+}

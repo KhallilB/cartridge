@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 
 use crate::adapters::gen3::event_bundle_test::*;
+use crate::adapters::gen3::pictures::PictureSetConfig;
 use crate::adapters::gen3_engine::Gen3Adapter;
 use crate::practice_fixture::build_practice_game_for_authoring_with;
 use crate::sdk::*;
@@ -726,6 +727,93 @@ async fn a_ref_only_means_a_record_of_the_kind_asked_for() {
         ]))
         .await;
     assert!(out.ok, "{:?}", out.diagnostics);
+}
+
+/// A game whose first trainer picture can be replaced.
+fn with_a_portrait() -> (Vec<u8>, Gen3Adapter) {
+    const PACKED: usize = 0x3000;
+    build_practice_game_for_authoring_with(|rom, profile| {
+        // 32 bytes of nothing, stored as they are.
+        rom[PACKED..PACKED + 4].copy_from_slice(&[0x10, 32, 0, 0]);
+        let PictureSetConfig::CompressedTiles(tiles) = &profile.picture_sets["trainers"] else {
+            panic!("packed pictures");
+        };
+        let packed = (0x0800_0000 + PACKED as u32).to_le_bytes();
+        for slot in 0..3u8 {
+            // Where it is, then its size for a picture, and its number.
+            let (picture, colours) = ([32, 0, slot, 0], [slot, 0, 0, 0]);
+            for (table, rest) in [(tiles.pictures, picture), (tiles.palettes, colours)] {
+                let entry = table + usize::from(slot) * 8;
+                rom[entry..entry + 8].copy_from_slice(&[packed, rest].concat());
+            }
+        }
+    })
+}
+
+/// A picture for slot 0 of a set that isn't people's.
+fn portrait(name: &str) -> Value {
+    let mut picture = sprite(name, "0");
+    picture["schema_id"] = json!("trainers");
+    let red = [24u8, 0, 0, 255].repeat(8 * 8);
+    picture["spec"]["input"]["data"] = json!({"width": 8, "height": 8, "bytes": red});
+    picture
+}
+
+#[tokio::test]
+async fn a_value_only_links_to_a_ref_of_its_own_kind() {
+    let project = Project::of(with_a_portrait()).await;
+    let out = project.dry_run(&json!([portrait("a")])).await;
+    assert!(out.ok, "{:?}", out.diagnostics);
+    let door = || update("a", "map_warps", json!("0:1:0"), json!({"x": u16_(1)}));
+    let on_its_own = || json!({"$ref": "a"});
+    let tagged = |kind: &str| json!({"kind": kind, "value": {"$ref": "a"}});
+    let new = |field: &str, value: Value| {
+        let mut new = person("b", "0:0", (1, 1));
+        new["fields"][field] = value;
+        new
+    };
+    let matched = |value: Value| {
+        let key = json!({"map_id": link("0:0"), "sprite": value});
+        upsert("b", key, json!({"x": u16_(1), "y": u16_(1)}))
+    };
+    for (first, second, at) in [
+        (portrait("a"), new("sprite", on_its_own()), "/fields/sprite"),
+        (
+            portrait("a"),
+            new("sprite", tagged("entity_ref")),
+            "/fields/sprite/value",
+        ),
+        (
+            portrait("a"),
+            update(
+                "b",
+                "map_events",
+                json!("0:0:0"),
+                json!({"sprite": on_its_own()}),
+            ),
+            "/fields/sprite",
+        ),
+        (portrait("a"), matched(on_its_own()), "/match_key/sprite"),
+        (
+            sprite("a", "2"),
+            new("script", on_its_own()),
+            "/fields/script",
+        ),
+        (
+            door(),
+            new("map_id", tagged("text")),
+            "/fields/map_id/value",
+        ),
+    ] {
+        let codes = project.codes(json!([first, second])).await;
+        let wrong = ("REF_WRONG_KIND".to_owned(), Some(at.to_owned()));
+        assert_eq!(codes, [wrong], "{second}");
+    }
+    for value in [on_its_own(), tagged("entity_ref")] {
+        let bundle = json!([sprite("a", "2"), new("sprite", value)]);
+        let out = project.dry_run(&bundle).await;
+        assert!(out.ok, "{:?}", out.diagnostics);
+    }
 }
 
 #[tokio::test]

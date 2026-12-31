@@ -948,14 +948,51 @@ pub(super) fn check_ref_kind(
     }
 }
 
+/// Every `$ref` in `given`, however deep, has to be to a record of this kind.
+fn check_refs_in(
+    planned: &[PlannedOperation],
+    given: &Value,
+    schema_id: &str,
+    path: &str,
+) -> Result<(), Box<AuthoringDiagnostic>> {
+    // Badly written ones were refused when the bundle was planned.
+    let (mut refs, mut told) = (Vec::new(), Vec::new());
+    collect_value_refs(given, path, "", &mut refs, &mut told);
+    refs.iter()
+        .try_for_each(|(target, at)| check_ref_kind(planned, target, schema_id, at))
+}
+
 fn check_ref_kinds(
     planned: &[PlannedOperation],
     (id, key_id): (Option<&Value>, Option<&Value>),
     schema_id: &str,
 ) -> Result<(), Box<AuthoringDiagnostic>> {
     for (given, path) in [(id, "/id"), (key_id, "/match_key/id")] {
-        if let Some(target) = given.and_then(|given| given.get("$ref")?.as_str()) {
-            check_ref_kind(planned, target, schema_id, path)?;
+        if let Some(given) = given {
+            check_refs_in(planned, given, schema_id, path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Values that link to records of another kind than the field does.
+fn check_field_refs(
+    planned: &[PlannedOperation],
+    adapter: &dyn GameAdapter,
+    schema_id: &str,
+    (values, path): (&BTreeMap<String, Value>, &str),
+) -> Result<(), Box<AuthoringDiagnostic>> {
+    let schema = adapter.schemas().iter().find(|s| s.id == schema_id);
+    for field in schema.map_or(&[][..], |schema| &schema.fields) {
+        let mut link = &field.field_type;
+        while let FieldType::List(spec) = link {
+            link = &spec.item_type;
+        }
+        if let (FieldType::EntityRef { target_schema }, Some(given)) =
+            (link, values.get(&field.name))
+        {
+            let target = adapter.canonical_schema_id(target_schema);
+            check_refs_in(planned, given, target, &format!("{path}/{}", field.name))?;
         }
     }
     Ok(())
@@ -1633,7 +1670,13 @@ pub fn register_authoring_commands(
                             }
                             let key_id = match_key.get("id");
                             let planned = &state.planned_operations;
-                            let kinds = check_ref_kinds(planned, (id.as_ref(), key_id), schema_id);
+                            let mut kinds =
+                                check_ref_kinds(planned, (id.as_ref(), key_id), schema_id);
+                            for given in [(match_key, "/match_key"), (fields, "/fields")] {
+                                kinds = kinds.and_then(|()| {
+                                    check_field_refs(planned, adapter, schema_id, given)
+                                });
+                            }
                             if let Err(mut diagnostic) = kinds {
                                 diagnostic.resource_ref = Some(res_ref.clone());
                                 state.diagnostics.push(*diagnostic);

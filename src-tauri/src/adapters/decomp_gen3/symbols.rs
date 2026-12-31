@@ -2,7 +2,9 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
+use super::budget::Budget;
 use super::c_scan::{is_word, Built, CSource, Token, TokenKind};
 use super::labels::words;
 use super::numbers::Counted;
@@ -21,6 +23,8 @@ pub(super) struct Symbols {
     /// Names that were used and that some builds don't have.
     unsure: RefCell<BTreeSet<String>>,
     pub(super) counted: RefCell<Counted>,
+    /// The edit's, so numbers and macros share one.
+    pub budget: Rc<Budget>,
 }
 
 #[derive(Debug)]

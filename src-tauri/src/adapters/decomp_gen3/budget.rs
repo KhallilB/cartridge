@@ -31,13 +31,12 @@ impl Budget {
 
     /// Takes one step over this many letters. Once this is `false`, the answer is "can't tell".
     pub fn spend(&self, letters: usize) -> bool {
-        let work = letters.saturating_add(STEP);
-        let take = |from: &Cell<usize>| {
-            let left = from.get().checked_sub(work);
-            from.set(left.unwrap_or(0));
-            left.is_some()
-        };
-        take(&self.for_one) && take(&self.left)
+        take(&self.for_one, letters) && take(&self.left, letters)
+    }
+
+    /// The same for a step that belongs to no line.
+    pub fn spend_shared(&self, letters: usize) -> bool {
+        take(&self.left, letters)
     }
 
     /// Whether the line, or the whole edit, has nothing left.
@@ -59,4 +58,10 @@ impl Budget {
     pub fn used(&self) -> f64 {
         1.0 - self.left.get() as f64 / MOST_WORK as f64
     }
+}
+
+fn take(from: &Cell<usize>, letters: usize) -> bool {
+    let left = from.get().checked_sub(letters.saturating_add(STEP));
+    from.set(left.unwrap_or(0));
+    left.is_some()
 }

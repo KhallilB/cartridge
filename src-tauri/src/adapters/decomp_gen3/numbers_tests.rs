@@ -110,6 +110,35 @@ fn names_that_multiply_are_worked_out_once() {
 }
 
 #[test]
+fn names_nobody_can_work_out_are_tried_once() {
+    // Far past what is followed, and just inside it.
+    for deep in [40, 14] {
+        let mut text = String::from("#define A0 NOBODY\n");
+        for n in 1..=deep {
+            let sum = vec![format!("A{}", n - 1); 8].join(" + ");
+            text.push_str(&format!("#define A{n} {sum}\n"));
+        }
+        let all = symbols(&text);
+        for n in (0..=deep).rev() {
+            assert_eq!(all.number(&format!("A{n}")), None);
+        }
+        let share = all.budget.used();
+        assert!(share < 0.001, "{deep} took {share}");
+    }
+}
+
+#[test]
+fn a_name_too_far_from_one_question_is_still_known_to_the_next() {
+    let mut text = String::from("#define A0 1\n");
+    for n in 1..=20 {
+        text.push_str(&format!("#define A{n} A{} * 1\n", n - 1));
+    }
+    let all = symbols(&text);
+    assert_eq!(all.number("A20"), None);
+    assert_eq!(all.written("A4 + 1"), Some(2));
+}
+
+#[test]
 fn numbers_are_read_as_c_reads_them() {
     for (word, number) in [
         ("010", Some(8)),

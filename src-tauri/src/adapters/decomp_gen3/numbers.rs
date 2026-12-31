@@ -217,7 +217,7 @@ impl Symbols {
     }
 
     fn sum(&self, value: &str, depth: usize) -> Option<Written> {
-        if depth > MAX_DEPTH {
+        if depth > MAX_DEPTH || !self.budget.spend_shared(value.len()) {
             return None;
         }
         work_out(value, &mut |name| self.count(name, depth + 1))

@@ -174,8 +174,8 @@ describe("EntityRefPicker", () => {
           : matching(params),
       );
       const client = { mode: "tauri", invokeCommand: respond } as unknown as StudioClient;
-      const ui = (id: string) => (
-        <RefSource client={client} projectId="p1" rev={3} refs={[{ schema_id: "rooms", id }]}>
+      const ui = (id: string, rev = 3) => (
+        <RefSource client={client} projectId="p1" rev={rev} refs={[{ schema_id: "rooms", id }]}>
           <EntityRefPicker
             field={ROOM}
             value={{ kind: "entity_ref", value: id }}
@@ -194,7 +194,7 @@ describe("EntityRefPicker", () => {
         act(async () => {
           for (const tell of held) tell();
         });
-      return { box, type, name, link: (id: string) => rerender(ui(id)) };
+      return { box, type, name, link: (id: string, rev?: number) => rerender(ui(id, rev)) };
     };
 
     it("keeps what was typed when it comes, and what that finds", async () => {
@@ -215,6 +215,18 @@ describe("EntityRefPicker", () => {
       type("r-1");
       await name();
       expect(box.value).toBe("Cellar");
+    });
+
+    it("is ready to be typed over again after each version", async () => {
+      const { box, name, link } = await waiting();
+      const selected = () => box.value.slice(box.selectionStart ?? 0, box.selectionEnd ?? 0);
+      expect(selected()).toBe("r-1");
+      await name();
+      expect(selected()).toBe("Cellar");
+      link("r-1", 4);
+      expect(selected()).toBe("r-1");
+      await name();
+      expect(selected()).toBe("Cellar");
     });
 
     it("drops what was typed once another record is linked", async () => {

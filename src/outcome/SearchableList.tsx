@@ -111,13 +111,20 @@ export function SearchableList({
   // Leaving, or a new value, drops the search. Otherwise a cleared box would look like no value.
   if (search && search.over !== value) setSearch(null);
   const hasPicked = useRef(false);
+  const input = useRef<HTMLInputElement>(null);
+  const lastName = useRef(name);
+  // Another text in the box ends its selection, and typing would add to the name.
   useLayoutEffect(() => {
-    if (hasPicked.current) selectName(document.activeElement, name);
+    const isRenamed = lastName.current !== name && search === null;
+    const hasFocus = document.activeElement === input.current;
+    if (hasFocus && (hasPicked.current || isRenamed)) selectName(input.current, name);
     hasPicked.current = false;
+    lastName.current = name;
   });
   return (
     <Combobox
       {...rest}
+      ref={input}
       options={comboboxOptions}
       value={value}
       onValueChange={(next) => {

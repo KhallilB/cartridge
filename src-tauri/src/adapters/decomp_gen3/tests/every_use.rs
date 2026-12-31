@@ -633,3 +633,24 @@ fn an_ordinary_project_gets_no_more_warnings() {
         assert_eq!(told(&mut ordinary.clone(), &change), want, "{change:?}");
     }
 }
+
+/// The assembler can end a name with a number that isn't written anywhere.
+#[test]
+#[rustfmt::skip]
+fn every_way_a_count_can_end_a_name_counts() {
+    let joined: &[&str] = &[JOINED];
+    let lamp = "\t.macro lamp n=1\n\t.set LOCALID_LAMP_\\n, 9\n\t.endm\n";
+    let other = "\t.macro lamp n=1\n\t.set LOCALID_DOOR_\\n, 9\n\t.endm\n";
+    check(
+        &rename("LOCALID_LAMP_12"),
+        &[
+            ("another number", &[(MACROS, lamp), (EXTRA, "\tlamp 11\n")], &[]),
+            ("a count of macros", &[(MACROS, "\t.macro lamp\n\t.set LOCALID_LAMP_\\@, 9\n\t.endm\n"), (EXTRA, "\tlamp\n")], joined),
+            ("a count, then given on", &[(MACROS, &format!("{lamp}\t.macro next\n\tlamp \\@\n\t.endm\n")), (EXTRA, "\tnext\n")], joined),
+            ("a count of something else", &[(MACROS, "\t.macro lamp\n.Llamp_\\@:\n\t.set LOCALID_DOOR_\\@, 9\n\t.endm\n"), (EXTRA, "\tlamp\n")], &[]),
+            ("a count of repeats", &[(EXTRA, "\t.rept 20\n\t.set LOCALID_LAMP_\\+, 9\n\t.endr\n")], joined),
+            ("a number worked out first", &[(MACROS, lamp), (EXTRA, "\t.altmacro\n\t.set count, 12\n\tlamp %count\n")], joined),
+            ("a number worked out for something else", &[(MACROS, other), (EXTRA, "\t.altmacro\n\t.set count, 12\n\tlamp %count\n")], &[]),
+        ],
+    );
+}

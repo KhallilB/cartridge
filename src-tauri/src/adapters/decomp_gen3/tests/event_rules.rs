@@ -1,6 +1,7 @@
 //! What each value on a map may be, and what a change to one is checked against.
 
 use super::*;
+use crate::adapters::decomp_gen3::c_uses::MOST_FOLDERS;
 
 const SCRIPTS: &str = "data/maps/HollowFen/scripts.inc";
 const TOWER_SCRIPTS: &str = "data/maps/TidalTower/scripts.inc";
@@ -580,7 +581,7 @@ fn a_search_of_too_many_c_folders_says_so() {
     let rename = on_person("local_id", text("LOCALID_GUARD"));
     let mut folder = emerald();
     name_people(&mut folder);
-    for n in 0..320 {
+    for n in 0..=MOST_FOLDERS {
         folder.put(&format!("src/made_up_{n}/a.c"), "");
     }
     assert_eq!(notes(folder.stage(&rename)), ["C_SEARCH_INCOMPLETE"; 2]);

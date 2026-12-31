@@ -1,6 +1,7 @@
 //! Everything the game is built from, and which files name something.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::c_scan::{is_word, Built, CSource};
 use super::labels::words;
@@ -10,10 +11,11 @@ use super::script_files::ScriptFiles;
 use super::source::Source;
 use crate::sdk::{AuthoringDiagnostic, DiagnosticSeverity, WorkspaceResult};
 
-const MOST_FILES: usize = 3_000;
-const MOST_FOLDERS: usize = 300;
+/// Room for a project twice as large as the largest one timed, in under 10 seconds an edit.
+pub(super) const MOST_FILES: usize = 8_000;
+pub(super) const MOST_FOLDERS: usize = 1_000;
 const DEEPEST_FOLDER: usize = 16;
-const MOST_BYTES: usize = 64 * 1024 * 1024;
+const MOST_BYTES: usize = 128 * 1024 * 1024;
 
 /// The text of the project: the one place every search for a use looks in.
 #[derive(Debug, Default)]
@@ -21,7 +23,7 @@ pub(super) struct Texts {
     /// Map scripts, and every other assembly file with what it includes.
     pub scripts: ScriptFiles,
     /// Each C or data file, by path.
-    pub c: Vec<(String, String)>,
+    pub c: Vec<(String, Rc<str>)>,
     /// Some file is missing or can't be read, or there are too many.
     pub incomplete: bool,
 }
@@ -31,7 +33,7 @@ impl Texts {
         let mut texts = Self::default();
         let mut roots = Vec::new();
         texts.incomplete = !each_file(source, |path, text| match text {
-            Some(text) => texts.c.push((path.into(), text)),
+            Some(text) => texts.c.push((path.into(), text.into())),
             None => roots.push(path.to_string()),
         });
         // What the others include comes in its place there.

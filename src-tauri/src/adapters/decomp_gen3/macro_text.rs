@@ -197,6 +197,8 @@ pub(super) struct Filled {
     pub text: String,
     /// Each place where two parts may have become one name.
     seams: Vec<usize>,
+    /// Whether a number only the assembler counts is in it, shown as 0.
+    pub counts: bool,
 }
 
 impl Filled {
@@ -242,7 +244,10 @@ pub(super) fn fill<'v>(
         let count = rest.strip_prefix(['@', '+']).filter(|_| name.is_empty());
         out.seams.push(out.text.len());
         match (count, value(name, after_join || joins_next)) {
-            (Some(_), _) => out.text.push('0'),
+            (Some(_), _) => {
+                out.counts = true;
+                out.text.push('0');
+            }
             (None, Some(value)) => out.text.push_str(&value),
             (None, None) => {
                 out.text.push('\\');

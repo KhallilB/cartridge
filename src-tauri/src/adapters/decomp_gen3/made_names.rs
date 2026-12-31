@@ -14,6 +14,8 @@ use super::write_out::Writer;
 pub(super) struct MadeNames {
     /// Each name, and the file whose macro makes it.
     names: BTreeMap<String, String>,
+    /// The same for names with a number in them that only the assembler counts, without it.
+    counted: BTreeMap<String, String>,
     /// Uses that couldn't be written out, and their files.
     unclear: Vec<(String, String)>,
     /// The text that macros put next to what they are given.
@@ -44,6 +46,10 @@ impl MadeNames {
     /// The file that makes this name, or that may do.
     pub fn maker(&self, name: &str) -> Option<&str> {
         let known = self.names.get(name).map(String::as_str);
+        let known = known.or_else(|| {
+            let counted = self.counted.get(&without_numbers(name));
+            counted.map(String::as_str)
+        });
         known.or_else(|| {
             let mut unclear = self.unclear.iter();
             let found = unclear.find(|(text, _)| {
@@ -62,6 +68,10 @@ impl MadeNames {
             self.unclear.push((text, writer.file.into()));
         }
         for (name, file) in writer.joined.into_iter().flatten() {
+            if writer.counts {
+                let shown = without_numbers(&name);
+                self.counted.entry(shown).or_insert_with(|| file.into());
+            }
             self.names.entry(name).or_insert_with(|| file.into());
         }
     }
@@ -232,6 +242,18 @@ fn quoted_end(rest: &[u8]) -> usize {
         ends
     });
     end.map_or(rest.len(), |end| end + 2)
+}
+
+/// The same name whatever its numbers are.
+fn without_numbers(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for letter in name.chars() {
+        let shown = if letter.is_ascii_digit() { '0' } else { letter };
+        if shown != '0' || !out.ends_with('0') {
+            out.push(shown);
+        }
+    }
+    out
 }
 
 /// Whether a name is two or more of these parts, one after the other.

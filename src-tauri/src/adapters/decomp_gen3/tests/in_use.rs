@@ -1,4 +1,5 @@
 use super::*;
+use crate::adapters::decomp_gen3::c_uses::MOST_FILES;
 
 const SCRIPTS: &str = "data/maps/HollowFen/scripts.inc";
 const PORY: &str = "data/maps/HollowFen/scripts.pory";
@@ -304,7 +305,7 @@ fn a_search_of_c_code_that_cannot_finish_says_so() {
     let mut folder = emerald();
     let [from, to] = NAME_KEEPER;
     folder.edit(HOLLOW, from, to);
-    for n in 0..3_100 {
+    for n in 0..=MOST_FILES {
         folder.put(&format!("src/made_up_{n}.c"), "");
     }
     let rename = update(

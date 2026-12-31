@@ -30,6 +30,8 @@ pub(super) struct Writer<'m> {
     pub unclear: bool,
     /// Each name put together from parts, and the file that does it. `None` when nobody asked.
     pub joined: Option<Vec<(String, &'m str)>>,
+    /// Whether a 0 in what was joined can stand for any number.
+    pub counts: bool,
     /// Each macro the text makes.
     pub made: Vec<Macro>,
 }
@@ -44,6 +46,7 @@ impl<'m> Writer<'m> {
             inside: Vec::new(),
             unclear: false,
             joined: None,
+            counts: false,
             made: Vec::new(),
         }
     }
@@ -56,6 +59,7 @@ impl<'m> Writer<'m> {
     }
 
     fn keep(&mut self, filled: Filled) -> String {
+        self.counts |= filled.counts;
         if let Some(joined) = &mut self.joined {
             joined.extend(filled.joined().map(|name| (name.to_string(), self.file)));
         }
@@ -101,10 +105,10 @@ impl<'m> Writer<'m> {
         let (_, rest) = first_word(head.trim().trim_end_matches(';'));
         let all = split_args(rest);
         let (Some(name), given) = (all.first(), all.get(1..).unwrap_or_default()) else {
-            return self.again(body);
+            return self.repeat(body);
         };
         let letters: Vec<_> = match directive(head).as_ref() {
-            ".rept" => return self.again(body),
+            ".rept" => return self.repeat(body),
             ".irpc" => given.iter().flat_map(|g| unquoted(g).split("")).collect(),
             _ => given.iter().map(|given| unquoted(given)).collect(),
         };
@@ -120,6 +124,16 @@ impl<'m> Writer<'m> {
             out.push('\n');
         }
         out
+    }
+
+    /// Lines that are the same each time, apart from a count.
+    fn repeat(&mut self, body: &str) -> String {
+        if !body.contains("\\+") {
+            return self.again(body);
+        }
+        let filled = fill(body, &mut |_, _| None);
+        let text = self.keep(filled);
+        self.again(&text)
     }
 
     /// The lines of a list, which can hold another one.
@@ -296,7 +310,8 @@ impl<'m> Writer<'m> {
             return Vec::new();
         }
         self.file = &found.file;
-        let args = self.for_joining(found, &call.args);
+        let args = self.worked_out(found, &call.args);
+        let args = self.for_joining(found, &args);
         let filled = fill(&found.body, &mut |name, _| found.given(&args, name));
         let mut text = self.keep(filled);
         if text.contains(".macro") || text.contains(".MACRO") {
@@ -305,6 +320,22 @@ impl<'m> Writer<'m> {
         }
         let text = self.unrolled(&text).into_owned();
         self.commands(&text)
+    }
+
+    /// `%count` is the number it stands for, which nobody knows when it is joined to a name.
+    fn worked_out<'a>(&mut self, found: &Macro, args: &'a [String]) -> Cow<'a, [String]> {
+        if !args.iter().any(|arg| arg.starts_with('%')) {
+            return args.into();
+        }
+        // The same number may also be used as it is.
+        self.counts |= found.joins;
+        self.unclear |= found.joins;
+        let one = |arg: &String| match arg.strip_prefix('%') {
+            Some(_) if found.joins => "0".into(),
+            Some(sum) => sum.into(),
+            None => arg.clone(),
+        };
+        args.iter().map(one).collect()
     }
 
     /// What a macro is given. A part of a name is what C makes of it, not the name for it.

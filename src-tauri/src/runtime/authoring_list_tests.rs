@@ -485,6 +485,47 @@ async fn nothing_reaches_a_deleted_record_or_one_only_the_bundle_has() {
 }
 
 #[tokio::test]
+async fn no_value_is_set_twice_even_where_the_bytes_dont_meet() {
+    let room = Room::new().await;
+    let clash = one("b", "CONFLICTING_CHANGE", "");
+    for (first, second) in [
+        (
+            set("a", "0", &[("glow", 11)]),
+            set("b", "0", &[("glow", 12)]),
+        ),
+        // Already so, and nothing is written.
+        (
+            set("a", "0", &[("glow", 10)]),
+            set("b", "0", &[("glow", 12)]),
+        ),
+        // No record shows a note.
+        (set("a", "0", &[("note", 1)]), set("b", "0", &[("note", 2)])),
+        (set("a", "0", &[("note", 0)]), set("b", "0", &[("note", 2)])),
+        (set("a", "0", &[("glow", 11)]), gone("b", "0")),
+        (add("a", &[("glow", 1)]), gone("b", to("a"))),
+    ] {
+        let bundle = json!([first, second]);
+        assert_eq!(room.problems(bundle.clone()).await, clash, "{bundle}");
+    }
+    // What was refused isn't there for whoever comes next.
+    let bundle = json!([
+        set("a", "0", &[("glow", 11)]),
+        set("b", "0", &[("glow", 12)]),
+        set("c", "1", &[("shade", 9)]),
+    ]);
+    assert_eq!(room.problems(bundle).await, clash);
+
+    let bundle = json!([
+        set("a", "0", &[("glow", 11), ("note", 1)]),
+        set("b", "0", &[("shade", 9), ("note", 1)]),
+        set("c", "0", &[("glow", 11)]),
+        set("d", "1", &[("note", 2)]),
+    ]);
+    let (_, lamps) = room.save(bundle).await;
+    assert_eq!(lamps, [[11, 9, 1], [20, 2, 2], LAMPS[2], LAMPS[3]]);
+}
+
+#[tokio::test]
 async fn a_bundle_that_changes_nothing_says_so_and_is_not_suggested() {
     let room = Room::new().await;
     let same = json!([set("a", "0", &[("glow", 10)])]);

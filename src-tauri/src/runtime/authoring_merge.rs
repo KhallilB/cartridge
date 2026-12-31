@@ -11,6 +11,24 @@ pub(super) struct AskedRecord {
     schema_id: String,
     id: EntityId,
     fields: BTreeMap<String, FieldValue>,
+    /// Values asked for that the record doesn't show, so only a second request can tell.
+    unseen: BTreeMap<String, FieldValue>,
+}
+
+impl AskedRecord {
+    fn is_set_again(&self, mutation: Option<&AuthoringMutation>) -> bool {
+        let Some(AuthoringMutation::Update {
+            schema_id,
+            id,
+            changes,
+        }) = mutation
+        else {
+            return false;
+        };
+        let mut unseen = self.unseen.iter();
+        (schema_id, id) == (&self.schema_id, &self.id)
+            && unseen.any(|(name, value)| changes.get(name).is_some_and(|now| now != value))
+    }
 }
 
 /// Which later writes may touch the same bytes.
@@ -82,7 +100,8 @@ impl Writes {
             Some(AuthoringMutation::Delete { schema_id, id }) => Some((schema_id.as_str(), id)),
             _ => None,
         };
-        let mut touches_records = deleted.is_some();
+        // Patches leave out bytes that are already right, so they can't show every clash.
+        let mut touches_records = mutation.is_some();
         for earlier in self.all.iter().filter(|w| overlap(&w.patches, patches)) {
             if matches!(earlier.overwritable, Overwritable::No) {
                 return Err(Clash::SameBytes);
@@ -105,7 +124,7 @@ impl Writes {
                 let mut asked = asked.fields.iter();
                 asked.all(|(name, value)| record.fields.get(name) == Some(value))
             });
-            if !holds {
+            if !holds || asked.is_set_again(mutation) {
                 return Err(Clash::Undoes(earlier.resource_ref.clone()));
             }
         }
@@ -127,11 +146,16 @@ impl Writes {
             let Ok(record) = adapter.read_entity(after, schema_id, &id) else {
                 return Overwritable::No;
             };
+            let shown = |name: &String| record.fields.contains_key(name);
+            let unseen = fields.iter().filter(|(name, _)| !shown(name));
+            let unseen = unseen.map(|(name, value)| (name.clone(), value.clone()));
+            let unseen = unseen.collect();
             let held = record.fields.into_iter();
             Overwritable::ByRecords(Some(AskedRecord {
                 schema_id: schema_id.clone(),
                 id,
                 fields: held.filter(|(name, _)| fields.contains_key(name)).collect(),
+                unseen,
             }))
         };
         let overwritable = match mutation {

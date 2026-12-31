@@ -1,4 +1,12 @@
-import { type ReactNode, createContext, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type ReactNode,
+  createContext,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySearchResponse, parseEntitySearchResponse } from "../ipc/contracts";
 import type { FieldDescriptor, FieldValue, RecordRef } from "../ipc/types";
@@ -82,9 +90,15 @@ export interface RefNamesProps {
   readonly refs: readonly RecordRef[];
 }
 
+/** The searches begun for one client, project and version. A late answer to another is dropped. */
+interface Lookup {
+  readonly from: Pick<RefSourceValue, "client" | "projectId" | "rev">;
+  readonly asked: Set<string>;
+}
+
 /** Names for linked records, read at this version only: an id can mean another record later. */
 export function useRefSource({ client, projectId, rev, refs }: RefNamesProps) {
-  const scope = JSON.stringify([projectId, rev]);
+  const scope = useMemo(() => ({ client, projectId, rev }), [client, projectId, rev]);
   const [held, setHeld] = useState({ scope, names: NO_NAMES });
   const names = held.scope === scope ? held.names : NO_NAMES;
   const learn = useCallback(
@@ -97,24 +111,31 @@ export function useRefSource({ client, projectId, rev, refs }: RefNamesProps) {
   );
   const missing = refs.map((ref) => keyOf(ref.schema_id, ref.id)).filter((key) => !names.has(key));
   const wanted = JSON.stringify([...new Set(missing)]);
+  const lookup = useRef<Lookup | null>(null);
+  // Runs before the effect below, which then searches with the new lookup.
   useEffect(() => {
-    if (!client) return;
-    let active = true;
+    lookup.current = client ? { from: { client, projectId, rev }, asked: new Set() } : null;
+    return () => {
+      lookup.current = null;
+    };
+  }, [client, projectId, rev]);
+  useEffect(() => {
+    const mine = lookup.current;
+    if (!mine) return;
     for (const key of JSON.parse(wanted) as readonly string[]) {
+      if (mine.asked.has(key)) continue;
+      mine.asked.add(key);
       const [schemaId = "", id = ""] = JSON.parse(key) as readonly string[];
-      searchRecords({ client, projectId, rev }, schemaId, id, ROWS).then(
+      searchRecords(mine.from, schemaId, id, ROWS).then(
         ({ items }) => {
           const found = items.find((item) => item.id === id);
-          if (active && found) learn(schemaId, id, found.label);
+          if (lookup.current === mine && found) learn(schemaId, id, found.label);
         },
         // It then goes by its id.
         () => {},
       );
     }
-    return () => {
-      active = false;
-    };
-  }, [client, projectId, rev, wanted, learn]);
+  }, [wanted, learn]);
   return useMemo<RefSourceValue | null>(
     () =>
       client

@@ -601,7 +601,7 @@ fn copy_rule(
     );
     let target = format!("/{folder}/{stem}.4bpp");
     let (mut found, mut unclear) = (Vec::new(), None);
-    for (path, text) in makefiles(source)? {
+    for (path, text) in makefiles(source, &target)? {
         let mut at = 0;
         for line in text.split_inclusive('\n') {
             match names_target(line, &target) {
@@ -657,7 +657,7 @@ fn copy_rule(
 }
 
 /// Each makefile, with those that it or another one includes by a plain name.
-fn makefiles(source: &Source<'_>) -> WorkspaceResult<BTreeMap<String, String>> {
+fn makefiles(source: &Source<'_>, target: &str) -> WorkspaceResult<BTreeMap<String, String>> {
     let mut found = BTreeMap::new();
     let roots = RULES.iter().map(|path| (path.to_string(), None));
     let mut next: Vec<(String, Option<(String, usize)>)> = roots.collect();
@@ -674,20 +674,71 @@ fn makefiles(source: &Source<'_>) -> WorkspaceResult<BTreeMap<String, String>> {
             }
             continue;
         };
-        for (n, line) in text.lines().enumerate() {
-            let line = line.split('#').next().unwrap_or_default();
-            let mut words = line.split_whitespace();
-            let needed = words.next().filter(|_| !line.starts_with('\t'));
-            if !matches!(needed, Some("include" | "-include" | "sinclude")) {
-                continue;
+        for (line, needed, files) in includes(&text) {
+            // A bracket can hold spaces, so its words aren't files of their own.
+            if files.contains(['$', '*', '?', '[', '%']) {
+                source.note(rules_not_checked(&path, line, target));
             }
-            let at = (needed == Some("include")).then(|| (path.clone(), n + 1));
-            let plain = words.filter(|word| !word.contains(['$', '*', '%']));
+            let at = needed.then(|| (path.clone(), line));
+            let plain = outside_brackets(&files);
+            let plain = plain
+                .split_whitespace()
+                .filter(|w| !w.contains(['$', '*', '?', '[', '%']));
             next.extend(plain.map(|word| (word.to_string(), at.clone())));
         }
         found.insert(path, text);
     }
     Ok(found)
+}
+
+/// The line of each include, whether the build needs it, and what it names.
+fn includes(text: &str) -> Vec<(usize, bool, String)> {
+    let mut found = Vec::new();
+    let mut lines = text.lines().enumerate();
+    while let Some((n, first)) = lines.next() {
+        let mut line = first.to_string();
+        while line.ends_with('\\') {
+            line.pop();
+            line.push(' ');
+            line.push_str(lines.next().map_or("", |(_, more)| more));
+        }
+        let line = line.split('#').next().unwrap_or_default();
+        let (word, files) = line
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .unwrap_or_default();
+        if !line.starts_with('\t') && matches!(word, "include" | "-include" | "sinclude") {
+            found.push((n + 1, word == "include", files.into()));
+        }
+    }
+    found
+}
+
+/// The text with each `$(...)` or `${...}` left as a bare `$`.
+fn outside_brackets(text: &str) -> String {
+    let mut depth = 0_usize;
+    let keep = |letter: &char| {
+        let inside = depth > 0;
+        match letter {
+            '(' | '{' => depth += 1,
+            ')' | '}' => depth = depth.saturating_sub(1),
+            _ => return !inside,
+        }
+        false
+    };
+    text.chars().filter(keep).collect()
+}
+
+fn rules_not_checked(path: &str, line: usize, target: &str) -> AuthoringDiagnostic {
+    let made = target.rsplit('/').next().unwrap_or(target);
+    let message = format!(
+        "Line {line} of {path} includes files Cartridge can't work out, so it didn't check them for a rule that builds the picture."
+    );
+    let fix = format!("Look in those files for a rule for {made}. If there is one, the new picture needs its own.");
+    problem("BUILD_RULES_NOT_CHECKED", None, message, fix)
+        .with("file", path)
+        .with("line", line)
+        .severity(DiagnosticSeverity::Warning)
 }
 
 /// Whether a line of a makefile starts the rule for `target`, or names it among other things.

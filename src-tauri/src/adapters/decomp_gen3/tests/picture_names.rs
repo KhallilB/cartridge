@@ -76,8 +76,50 @@ fn the_tile_rule_is_found_in_any_makefile_the_build_includes() {
     let mut gone = with(RULES, "");
     gone.put("Makefile", include);
     assert_eq!(codes(stage(&gone)), ["UNSUPPORTED_SOURCE_LAYOUT"]);
-    for skipped in ["-include more.mk\n", "include $(DEPENDS)\n"] {
-        gone.put("Makefile", skipped);
-        stage(&gone).expect(skipped);
+    gone.put("Makefile", "-include more.mk\n");
+    assert_eq!(notes(stage(&gone)), ["SHARED_PALETTE_SLOT"]);
+}
+
+#[test]
+fn a_makefile_include_that_cannot_be_followed_is_pointed_out() {
+    for include in [
+        "include $(DEPENDS)",
+        "-include $(DEPENDS)",
+        "sinclude $(DEPENDS)",
+        "include reeds/*.mk",
+        "-include reeds/?.mk",
+        "include reeds/[ab].mk",
+        "include $(addprefix reeds/, a.mk b.mk) more.mk",
+        "include ${DEPENDS}",
+        "include more.mk \\\n  $(DEPENDS)",
+    ] {
+        for path in ["Makefile", "other.mk"] {
+            let mut folder = with("more.mk", "more:\n");
+            folder.put("Makefile", "include other.mk\n");
+            folder.put("other.mk", "");
+            folder.put(path, format!("all:\n\ttrue\n{include}\n"));
+            let staged = stage(&folder).expect(include);
+            let mut said = staged.diagnostics.iter();
+            let said = said.find(|d| d.code == "BUILD_RULES_NOT_CHECKED");
+            let said = said.unwrap_or_else(|| panic!("nothing said about {path} {include}"));
+            assert_eq!(said.severity, DiagnosticSeverity::Warning);
+            let place = (&*said.constraints["file"], &*said.constraints["line"]);
+            assert_eq!(place, (path, "3"), "{include}");
+            let named = format!("Line 3 of {path} ");
+            assert!(said.message.starts_with(&named), "{}", said.message);
+            // Nothing else asks how a picture is built.
+            let look = [("graphics_id", text("OBJ_EVENT_GFX_LAMP_GIRL"))];
+            let change = update("map_events", "MAP_HOLLOW_FEN:0", look);
+            assert_eq!(notes(folder.stage(&change)), [""; 0]);
+        }
+    }
+    for followed in [
+        "# include $(DEPENDS)",
+        "include more.mk # $(DEPENDS)",
+        "X := $(Y)",
+    ] {
+        let mut folder = with("more.mk", "more:\n");
+        folder.put("Makefile", format!("{followed}\n"));
+        assert_eq!(notes(stage(&folder)), ["SHARED_PALETTE_SLOT"], "{followed}");
     }
 }

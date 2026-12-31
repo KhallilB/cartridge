@@ -981,6 +981,34 @@ async fn a_folder_lists_which_script_actions_work() {
 }
 
 #[tokio::test]
+async fn a_script_step_only_takes_a_ref_to_the_kind_it_works_on() {
+    let studio = Studio::with(emerald()).await;
+    let walk = json!([
+        {"op": "move_actor", "actor": {"$ref": "a"}, "steps": [{"direction": "down", "count": 1}]},
+        {"op": "end"}
+    ]);
+    let walk = json!({"ref": "walk", "kind": "script", "schema_id": "map_scripts",
+        "id": "MAP_HOLLOW_FEN:HollowFen_EventScript_Walk",
+        "program": {"entry": "main", "blocks": [{"label": "main", "ops": walk}]}});
+    let moved = |schema: &str| {
+        let y = json!({"kind": "i16", "value": 1});
+        on(schema, change("a", "MAP_HOLLOW_FEN:0", "y", y))
+    };
+    let answer = studio
+        .dry_run(json!([moved("map_npcs"), walk.clone()]))
+        .await;
+    assert_eq!(answer["ok"], true, "{answer:#}");
+    for schema in ["map_triggers", "map_warps"] {
+        let bundle = json!([moved(schema), walk.clone()]);
+        assert_eq!(
+            studio.refusals(bundle).await,
+            ["REF_WRONG_KIND"],
+            "{schema}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_script_change_shows_only_its_own_lines() {
     let studio = Studio::with(emerald()).await;
     let talk = scripts::program(vec![

@@ -70,6 +70,7 @@ A project connected to a pokeemerald, pokeemerald-expansion or pokefirered sourc
 - A `match_key` that fits several records is refused with `AMBIGUOUS_MATCH`. Add a field that only one of them has.
 - Often only the last person on a map can be removed (`LOCAL_IDS_WOULD_CHANGE`). Hide anyone else with `flag_id`.
 - Write map script steps by name, as `{"op": "message", ...}`.
+- In `move_actor`, `actor` can also be a name such as `LOCALID_...`. A number is a place in the map's list of people, counted from 1. An id from another map is refused with `ACTOR_NOT_FOUND`, not warned about.
 - It covers maps, people (`map_events`), doors, triggers, signs, trainers and map scripts. Trainers can be changed but not added, and their parties can only be read.
 - Before a door or person is removed, every script and assembly file the game is built from is checked for uses. If a map script is missing or can't be read, the removal is refused.
 - `SCRIPT_USE_NOT_CHECKED` names commands that may use the door or person in a way Cartridge can't follow, such as a macro it couldn't write out in full. Ask the person to look at them before approving.

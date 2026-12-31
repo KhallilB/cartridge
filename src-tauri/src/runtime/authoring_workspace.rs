@@ -422,6 +422,12 @@ impl<'a> Run<'a> {
                 program,
                 ..
             } => {
+                let verbs = self.adapter.script_verbs(self.files);
+                let wrong =
+                    check_step_links(&self.planned_operations, &step_links(program, &verbs));
+                if !wrong.is_empty() {
+                    return Err(wrong);
+                }
                 let program = resolve_refs_in_value(program, &self.resolved_refs, false);
                 let program: ScriptProgram = serde_json::from_value(program).map_err(|e| {
                     vec![diag_error(
@@ -433,8 +439,7 @@ impl<'a> Run<'a> {
                         "Provide a valid ScriptProgram with entry and blocks.",
                     )]
                 })?;
-                let checks =
-                    validate_script_program(&program, &self.adapter.script_verbs(self.files));
+                let checks = validate_script_program(&program, &verbs);
                 if has_errors(&checks) {
                     return Err(checks);
                 }

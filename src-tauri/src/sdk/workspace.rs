@@ -84,6 +84,17 @@ pub struct StagedFiles {
     pub diagnostics: Vec<AuthoringDiagnostic>,
 }
 
+/// A record that one part of a script's step means, however the step names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepRecord {
+    /// Where it is in the program, such as `/blocks/0/ops/0/actor`.
+    pub at: String,
+    pub schema_id: String,
+    pub id: EntityId,
+    /// By the record's own name, which can't come to mean another one.
+    pub by_name: bool,
+}
+
 /// Layer 3 adapter for local GBA source/decomp/homebrew workspaces (ADR-0011).
 /// Pure: it reads through `WorkspaceFiles` and never writes or starts a program.
 pub trait SourceWorkspaceAdapter: Send + Sync {
@@ -157,6 +168,17 @@ pub trait SourceWorkspaceAdapter: Send + Sync {
         _program: &ScriptProgram,
     ) -> WorkspaceResult<StagedFiles> {
         unsupported(CapabilityKind::ScriptEdit, schema_id)
+    }
+
+    /// The records a script's steps change; empty by default.
+    fn step_records(
+        &self,
+        _files: &dyn WorkspaceFiles,
+        _schema_id: &str,
+        _id: Option<&EntityId>,
+        _program: &ScriptProgram,
+    ) -> WorkspaceResult<Vec<StepRecord>> {
+        Ok(Vec::new())
     }
 
     /// Stage file changes for one picture; fails closed unless overridden.

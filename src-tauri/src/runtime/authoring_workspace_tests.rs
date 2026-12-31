@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
-use crate::adapters::decomp_gen3::tests::{emerald, scripts, Folder as Memory, HOLLOW};
+use crate::adapters::decomp_gen3::tests::{emerald, expansion, scripts, Folder as Memory, HOLLOW};
 use crate::adapters::decomp_gen3::DecompGen3Adapter;
 use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::homebrew_fixture::build_homebrew_rom;
@@ -1059,4 +1059,101 @@ async fn a_script_change_shows_only_its_own_lines() {
         .filter(|l| l.starts_with(['+', '-']))
         .count();
     assert!((1..12).contains(&changed), "{diff}");
+}
+
+fn walks(actor: &Value) -> Value {
+    let ops = json!([
+        {"op": "move_actor", "actor": actor, "steps": [{"direction": "down", "count": 1}]},
+        {"op": "end"}
+    ]);
+    json!({"ref": "walk", "kind": "script", "schema_id": "map_scripts",
+        "id": "MAP_HOLLOW_FEN:HollowFen_EventScript_Walk",
+        "program": {"entry": "main", "blocks": [{"label": "main", "ops": ops}]}})
+}
+
+/// Scripts can use a person's name here, and `LOCALID_POST` is a number.
+fn named_people(post: u8) -> Memory {
+    let mut folder = expansion();
+    let look = "\"graphics_id\": \"OBJ_EVENT_GFX_LAMP_GIRL\"";
+    let named = format!("\"local_id\": \"LOCALID_LAMP\",\n      {look}");
+    folder.edit(HOLLOW, look, &named);
+    let post = format!("#define LOCALID_POST {post}\n");
+    folder.put("include/constants/posts.h", post);
+    folder
+}
+
+#[tokio::test]
+async fn a_number_in_a_script_step_means_someone_there_before_the_bundle() {
+    let new = || person("a", 2, keeper());
+    let studio = Studio::with(emerald()).await;
+    let named = Studio::with(named_people(3)).await;
+    for (studio, actor) in [
+        (&studio, "3"),
+        (&studio, "actors:3"),
+        (&named, "3"),
+        (&named, "LOCALID_POST"),
+    ] {
+        let bundle = json!([new(), walks(&json!(actor))]);
+        let answer = studio.dry_run(bundle).await;
+        assert_eq!(codes(&answer), ["ENTITY_REF_MISSING"], "{actor}");
+        let problem = &answer["diagnostics"][0];
+        assert_eq!(problem["resource_ref"], "walk");
+        assert_eq!(problem["field_path"], "/blocks/0/ops/0/actor");
+        let message = problem["message"].as_str().expect("message");
+        assert!(message.contains(actor), "{message}");
+        let fix = problem["suggested_fix"].as_str().expect("fix");
+        assert!(fix.contains("$ref"), "{fix}");
+    }
+    for actor in ["1", "2", "actors:2", "player"] {
+        let bundle = json!([new(), walks(&json!(actor))]);
+        let answer = studio.dry_run(bundle).await;
+        assert_eq!(answer["ok"], true, "{actor}: {answer:#}");
+    }
+    let mut guard = new();
+    guard["fields"]["local_id"] = json!({"kind": "text", "value": "LOCALID_GUARD"});
+    let by_name = json!([guard, walks(&json!("LOCALID_GUARD"))]);
+    let answer = named.dry_run(by_name).await;
+    assert_eq!(answer["ok"], true, "a name can only mean them: {answer:#}");
+}
+
+#[tokio::test]
+async fn a_bundle_cannot_delete_someone_its_own_script_moves() {
+    let gone = |n: u8| delete("gone", &format!("MAP_HOLLOW_FEN:{n}"));
+    let numbered = Studio::with(emerald()).await;
+    let named = Studio::with(named_people(2)).await;
+    for (studio, actor) in [
+        (&numbered, "MAP_HOLLOW_FEN:1"),
+        (&numbered, "2"),
+        (&numbered, "actors:2"),
+        (&named, "MAP_HOLLOW_FEN:1"),
+        (&named, "2"),
+        (&named, "LOCALID_LAMP"),
+        (&named, "LOCALID_POST"),
+    ] {
+        let walk = walks(&json!(actor));
+        for bundle in [
+            json!([gone(1), walk.clone()]),
+            json!([walk.clone(), gone(1)]),
+        ] {
+            let answer = studio.dry_run(bundle).await;
+            assert_eq!(codes(&answer), ["ENTITY_DELETED_IN_BUNDLE"], "{actor}");
+            let problems = answer["diagnostics"].as_array().expect("diagnostics");
+            let problem = problems.last().expect("one");
+            let message = problem["message"].as_str().expect("message");
+            assert!(message.contains("'gone'") && message.contains("'walk'"));
+            assert!(message.contains("MAP_HOLLOW_FEN:1"), "{message}");
+        }
+    }
+    let other = json!([gone(1), walks(&json!("1"))]);
+    let answer = numbered.dry_run(other).await;
+    assert_eq!(answer["ok"], true, "someone who stays: {answer:#}");
+    // The door with the same id is someone else's.
+    let door = on("map_warps", gone(0));
+    let answer = numbered.dry_run(json!([door, walks(&json!("1"))])).await;
+    assert!(!codes(&answer).contains(&"ENTITY_DELETED_IN_BUNDLE".to_string()));
+    let npc = json!([walks(&json!("2")), on("map_npcs", gone(1))]);
+    assert_eq!(numbered.refusals(npc).await, ["ENTITY_DELETED_IN_BUNDLE"]);
+    let by_ref = json!([gone(1), walks(&json!({"$ref": "gone"}))]);
+    let refused = numbered.ask("dry_run", by_ref).await.expect_err("refused");
+    assert_eq!(refused[0].code, "ENTITY_DELETED_IN_BUNDLE");
 }

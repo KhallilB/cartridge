@@ -175,6 +175,19 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
             _ => Err(unknown_schema(schema_id)),
         }
     }
+
+    fn step_records(
+        &self,
+        files: &dyn WorkspaceFiles,
+        schema_id: &str,
+        id: Option<&EntityId>,
+        program: &ScriptProgram,
+    ) -> WorkspaceResult<Vec<StepRecord>> {
+        match schema_id {
+            "map_scripts" => scripts::people(&Source::open(files)?, id, program),
+            _ => Ok(Vec::new()),
+        }
+    }
 }
 
 fn stage_records(

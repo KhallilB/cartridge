@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::c_scan::{is_name, is_word, CSource};
+use super::commands::Commands;
 use super::event_edits::names_people;
 use super::labels::{asm_blocks, first_word, mask_asm, pory_blocks, script_path, ScriptFile};
 use super::layout::EVENT_MACROS;
@@ -308,6 +309,69 @@ pub(super) fn check_block(
     }
 }
 
+/// Everyone a script's steps move, whether by id, number or name.
+pub(super) fn people(
+    source: &Source<'_>,
+    id: Option<&EntityId>,
+    program: &ScriptProgram,
+) -> WorkspaceResult<Vec<StepRecord>> {
+    let (map, _) = target(source, id, program)?;
+    let file = script_file(source, map)?;
+    let masked = mask_asm(&file.text);
+    let commands = Commands::read(&file.path, &masked);
+    let symbols = source.symbols()?;
+    let names = local_ids(map)?;
+    let mut all = Vec::new();
+    for (b, block) in program.blocks.iter().enumerate() {
+        for (o, op) in block.ops.iter().enumerate() {
+            let ScriptOp::MoveActor { actor, .. } = op else {
+                continue;
+            };
+            let named = names.iter().position(|n| n.as_deref() == Some(actor));
+            let place = named.or_else(|| {
+                place_of(map, actor).or_else(|| {
+                    let number = commands.number(symbols, actor)?;
+                    usize::try_from(number).ok()?.checked_sub(1)
+                })
+            });
+            if let Some(place) = place {
+                all.push(StepRecord {
+                    at: format!("/blocks/{b}/ops/{o}/actor"),
+                    schema_id: "map_events".into(),
+                    id: EntityId(format!("{}:{place}", map.id)),
+                    by_name: named.is_some(),
+                });
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// The name of each person on a map, for those who have one.
+fn local_ids(map: &MapFile) -> WorkspaceResult<Vec<Option<String>>> {
+    let json = map.json();
+    let people = json.array(json.root()?.raw("object_events").unwrap_or("[]"))?;
+    let name = |raw| Ok(json.object(raw)?.text("local_id"));
+    people.into_iter().map(name).collect()
+}
+
+/// The last part of an id on this map.
+fn own_index<'a>(map: &MapFile, actor: &'a str) -> Option<&'a str> {
+    actor.strip_prefix(&map.id)?.strip_prefix(':')
+}
+
+/// The place an id or a plain number gives someone in their map's list, whether or not they're there.
+fn place_of(map: &MapFile, actor: &str) -> Option<usize> {
+    match own_index(map, actor) {
+        Some(index) => index.parse().ok(),
+        // A record's id counts from 0, and scripts count from 1.
+        None => {
+            let number = actor.strip_prefix("actors:").unwrap_or(actor);
+            number.parse::<usize>().ok()?.checked_sub(1)
+        }
+    }
+}
+
 /// The file a person would edit for this map's scripts.
 fn script_file(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<ScriptFile> {
     if let Some(owner) = map.json().root()?.text("shared_scripts_map") {
@@ -588,40 +652,21 @@ impl Compile<'_, '_> {
                 .find(|n| symbols.uses(n));
             return Ok(known.map_or_else(|| "OBJ_EVENT_ID_PLAYER".into(), String::from));
         }
-        let json = self.map.json();
-        let people = json.array(json.root()?.raw("object_events").unwrap_or("[]"))?;
         let made = names_people(self.source)?;
-        let mut names = Vec::new();
-        for person in &people {
-            names.push(json.object(person)?.text("local_id"));
-        }
-        let own = actor
-            .strip_prefix(&self.map.id)
-            .and_then(|a| a.strip_prefix(':'));
-        let number = match own {
-            // A record's id counts from 0, and scripts count from 1.
-            Some(index) => {
-                let place = index.parse::<usize>().ok();
-                // Ids are compared as text, so another spelling would slip past those checks.
-                if let Some(place) = place.filter(|n| n.to_string() != index) {
-                    let id = &self.map.id;
-                    let message = format!("{actor:?} isn't how an id is written.");
-                    let fix = format!("Write it as {id}:{place}.");
-                    return Err(vec![problem("ACTOR_NOT_FOUND", Some(path), message, fix)]);
-                }
-                place.and_then(|n| n.checked_add(1))
+        let names = local_ids(self.map)?;
+        let place = names.iter().position(|n| n.as_deref() == Some(actor));
+        let place = place.or_else(|| place_of(self.map, actor));
+        // Ids are compared as text, so another spelling would slip past those checks.
+        if let Some((id, index)) = place.zip(own_index(self.map, actor)) {
+            if id.to_string() != index {
+                let message = format!("{actor:?} isn't how an id is written.");
+                let fix = format!("Write it as {}:{id}.", self.map.id);
+                return Err(vec![problem("ACTOR_NOT_FOUND", Some(path), message, fix)]);
             }
-            None => match names.iter().position(|n| n.as_deref() == Some(actor)) {
-                Some(index) => Some(index + 1),
-                None => actor.strip_prefix("actors:").unwrap_or(actor).parse().ok(),
-            },
-        };
-        if let Some(name) = number.and_then(|n: usize| names.get(n.checked_sub(1)?)) {
+        }
+        if let Some((name, place)) = place.and_then(|at| Some((names.get(at)?, at))) {
             let name = name.as_deref().filter(|name| made && is_name(name));
-            return Ok(name
-                .map(String::from)
-                .or(number.map(|n| n.to_string()))
-                .unwrap_or_default());
+            return Ok(name.map_or_else(|| (place + 1).to_string(), String::from));
         }
         let defined = || {
             let masked = mask_asm(&self.file.text);
@@ -634,7 +679,7 @@ impl Compile<'_, '_> {
         let message = format!("Nobody on {} is {actor:?}.", self.map.id);
         let fix = format!(
             "Use player, a number from 1 to {}, or a person's local_id.",
-            people.len()
+            names.len()
         );
         Err(vec![problem("ACTOR_NOT_FOUND", Some(path), message, fix)])
     }

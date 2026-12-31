@@ -112,3 +112,21 @@ fn two_unlike_files_do_not_take_long() {
         started.elapsed()
     );
 }
+
+#[test]
+fn a_file_with_a_zero_byte_has_no_diff_and_a_new_one_comes_from_nothing() {
+    assert_eq!(unified("a.bin", Some(b"a\0"), b"a", 99), None);
+    assert_eq!(unified("a.bin", Some(b"a"), b"a\0", 99), None);
+    let made = unified("a.txt", None, b"one\n", 99).expect("text");
+    assert_eq!(
+        made.text,
+        "--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,1 @@\n+one\n"
+    );
+    let changed = unified("a.txt", Some(b"a\nb\nc\nd\n"), b"a\nx\ny\nd\n", 99).expect("text");
+    assert_eq!(
+        changed.text,
+        "--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1,4 @@\n a\n-b\n-c\n+x\n+y\n d\n"
+    );
+    let same = unified("a.txt", Some(b"a\n"), b"a\n", 99).expect("text");
+    assert_eq!(same.text, "--- a/a.txt\n+++ b/a.txt\n");
+}

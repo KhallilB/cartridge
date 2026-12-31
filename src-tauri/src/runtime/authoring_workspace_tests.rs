@@ -698,3 +698,229 @@ async fn a_diff_that_is_cut_short_says_so() {
     assert_eq!(whole["file_changes"][0]["truncated"], false);
     assert!(!whole.to_string().contains("DIFF_TRUNCATED"), "{whole:#}");
 }
+
+/// A new person at `x` across, whom `next` changes and `last` changes again.
+fn chain(x: i16) -> Value {
+    let height = || json!({"kind": "u8", "value": 4});
+    let by_ref = |name: &str, to: &str| {
+        let mut entry = change(name, "", "elevation", height());
+        entry["id"] = json!({"$ref": to});
+        entry
+    };
+    let mut first = person("first", x, keeper());
+    first["fields"]["elevation"] = height();
+    json!([first, by_ref("next", "first"), by_ref("last", "next")])
+}
+
+#[tokio::test]
+async fn only_the_first_of_a_chain_says_why_it_failed() {
+    let studio = Studio::with(emerald()).await;
+    let answer = studio.dry_run(chain(99)).await;
+    assert_eq!(codes(&answer), ["OUTSIDE_THE_MAP"], "{answer:#}");
+    assert_eq!(answer["diagnostics"][0]["resource_ref"], "first");
+    assert_eq!(answer["resolved_order"], json!(["first", "next", "last"]));
+    let fine = studio.dry_run(chain(2)).await;
+    assert_eq!(
+        (&fine["ok"], &fine["diagnostics"]),
+        (&json!(true), &json!([]))
+    );
+}
+
+#[tokio::test]
+async fn a_value_that_cannot_be_read_is_refused_with_its_place() {
+    let studio = Studio::with(emerald()).await;
+    let bad = change(
+        "a",
+        "MAP_HOLLOW_FEN:0",
+        "x",
+        json!({"kind": "i16", "value": "six"}),
+    );
+    let answer = studio.dry_run(json!([bad])).await;
+    assert_eq!(codes(&answer), ["INVALID_FIELD_VALUE"]);
+    assert_eq!(
+        answer["diagnostics"][0]["field_path"],
+        "/resources/0/fields/x"
+    );
+}
+
+#[tokio::test]
+async fn a_change_to_one_record_leaves_the_ids_of_later_ones() {
+    let studio = Studio::with(emerald()).await;
+    let y = || json!({"kind": "i16", "value": 3});
+    let bundle = json!([
+        person("new", 2, keeper()),
+        change("last", "MAP_HOLLOW_FEN:1", "y", y()),
+        change("first", "MAP_HOLLOW_FEN:0", "y", y()),
+    ]);
+    let answer = studio.dry_run(bundle).await;
+    assert_eq!(
+        answer["resolved_refs"],
+        json!({"new": "MAP_HOLLOW_FEN:2", "last": "MAP_HOLLOW_FEN:1", "first": "MAP_HOLLOW_FEN:0"})
+    );
+}
+
+#[tokio::test]
+async fn a_delete_moves_only_the_ids_after_it_on_the_same_map() {
+    let mut folder = two_triggers();
+    let list = "\"coord_events\": [\n";
+    let third = "    {\"type\": \"trigger\", \"x\": 9, \"y\": 9},\n";
+    folder.edit(HOLLOW, list, &format!("{list}{third}"));
+    let studio = Studio::with(folder).await;
+    let ids = |answer: &Value| answer["resolved_refs"].clone();
+    let gone = |name: &str, n: u8| on("map_triggers", delete(name, &format!("MAP_HOLLOW_FEN:{n}")));
+
+    let y = json!({"kind": "i16", "value": 3});
+    let kept = on("map_triggers", change("kept", "MAP_HOLLOW_FEN:1", "y", y));
+    let answer = studio
+        .dry_run(json!([kept, trigger("moved", 2), gone("gone", 2)]))
+        .await;
+    let want = json!({"kept": "MAP_HOLLOW_FEN:1", "moved": "MAP_HOLLOW_FEN:2", "gone": "MAP_HOLLOW_FEN:2"});
+    assert_eq!(ids(&answer), want, "{answer:#}");
+
+    let on_tower = |name: &str, x| {
+        let mut new = trigger(name, x);
+        new["fields"]["map_id"]["value"] = json!("MAP_TIDAL_TOWER");
+        new
+    };
+    let bundle = json!([on_tower("one", 1), on_tower("two", 2), gone("gone", 0)]);
+    let answer = studio.dry_run(bundle).await;
+    let want =
+        json!({"one": "MAP_TIDAL_TOWER:0", "two": "MAP_TIDAL_TOWER:1", "gone": "MAP_HOLLOW_FEN:0"});
+    assert_eq!(ids(&answer), want, "another map's list");
+
+    let answer = studio.dry_run(json!([gone("a", 0), gone("b", 1)])).await;
+    let want = json!({"a": "MAP_HOLLOW_FEN:0", "b": "MAP_HOLLOW_FEN:1"});
+    assert_eq!(ids(&answer), want, "deleted ones keep their ids");
+}
+
+#[tokio::test]
+async fn an_upsert_sends_only_what_differs_from_the_record() {
+    let mut folder = emerald();
+    let echo = "{\"id\": \"MAP_ECHO\", \"layout\": \"LAYOUT_HOLLOW_FEN\", \"shared_events_map\": \"HollowFen\"}";
+    folder.put("data/maps/Echo/map.json", echo);
+    let groups = "data/maps/map_groups.json";
+    folder.edit(groups, "\"TidalTower\"", "\"TidalTower\", \"Echo\"");
+    let studio = Studio::with(folder).await;
+    let at = |x: i16, y: i16| {
+        let key = json!({"x": {"kind": "i16", "value": x}});
+        let fields =
+            json!({"y": {"kind": "i16", "value": y}, "elevation": {"kind": "u8", "value": 3}});
+        json!([upsert("a", "map_events", key, fields)])
+    };
+    let codes = |answer: &Value| {
+        let notes = answer["diagnostics"].as_array().expect("notes").iter();
+        notes.map(|d| d["code"].clone()).collect::<Vec<_>>()
+    };
+    let same = studio.dry_run(at(7, 2)).await;
+    assert_eq!(
+        codes(&same),
+        ["NOTHING_TO_CHANGE"],
+        "nothing else is touched"
+    );
+    let moved = studio.dry_run(at(7, 3)).await;
+    assert_eq!(codes(&moved), ["SHARED_MAP_EVENTS"]);
+    let diff = moved["file_changes"][0]["diff"].as_str().expect("diff");
+    let changed = diff.lines().skip(2).filter(|l| l.starts_with(['+', '-']));
+    assert_eq!(
+        changed.collect::<Vec<_>>(),
+        ["-      \"y\": 2,", "+      \"y\": 3,"]
+    );
+    assert_eq!(moved["planned_operations"][0]["bytes_changed"], 1);
+}
+
+#[tokio::test]
+async fn a_key_that_fits_the_same_record_before_and_after_a_change_finds_it() {
+    let studio = Studio::with(emerald()).await;
+    let n = |n: i16| json!({"kind": "i16", "value": n});
+    let first = "MAP_HOLLOW_FEN:0";
+    let changed = on("map_triggers", change("a", first, "y", n(6)));
+    let keyed = upsert(
+        "b",
+        "map_triggers",
+        json!({"x": n(5)}),
+        json!({"elevation": {"kind": "u8", "value": 4}}),
+    );
+    let answer = studio.dry_run(json!([changed, keyed])).await;
+    assert_eq!(answer["resolved_refs"]["b"], first, "{answer:#}");
+
+    // A key nothing fits makes a second one, though the bundle has just made another.
+    let mut other = trigger("b", 4);
+    other["op"] = json!("upsert");
+    other["match_key"] = json!({"x": n(4)});
+    let answer = studio.dry_run(json!([trigger("a", 2), other])).await;
+    assert_eq!(
+        answer["resolved_refs"]["b"], "MAP_HOLLOW_FEN:2",
+        "{answer:#}"
+    );
+}
+
+#[tokio::test]
+async fn a_key_no_record_can_have_is_named() {
+    let studio = Studio::with(emerald()).await;
+    let word = || json!({"kind": "text", "value": "calm"});
+    let bundle = |schema: &str| {
+        json!([upsert(
+            "a",
+            schema,
+            json!({"mood": word()}),
+            json!({"x": {"kind": "i16", "value": 2}})
+        )])
+    };
+    let answer = studio.dry_run(bundle("map_events")).await;
+    let found = &answer["diagnostics"][0];
+    assert_eq!(found["code"], "UNKNOWN_FIELD");
+    assert_eq!(found["field_path"], "/match_key/mood");
+    assert_eq!(studio.refusals(bundle("moods")).await, ["UNKNOWN_SCHEMA"]);
+}
+
+#[test]
+fn the_changed_length_leaves_out_what_is_the_same_at_both_ends() {
+    for (before, after, want) in [
+        ("abcd", "abxd", 1),
+        ("abcd", "abcd", 0),
+        ("ad", "abcd", 2),
+        ("abcd", "ad", 2),
+        ("aaa", "aa", 1),
+        ("ab", "xyz", 3),
+        ("", "abc", 3),
+    ] {
+        let found = changed_len(before.as_bytes(), after.as_bytes());
+        assert_eq!(found, want, "{before} to {after}");
+    }
+}
+
+fn patch(path: &str, text: &str) -> crate::sdk::FilePatch {
+    crate::sdk::FilePatch {
+        rel_path: path.into(),
+        expected_sha256: None,
+        content: text.into(),
+    }
+}
+
+#[test]
+fn a_staged_file_is_there_for_what_comes_next_and_only_a_real_change_is_shown() {
+    let dir = tempfile::tempdir().expect("dir");
+    fs::write(dir.path().join("a.txt"), "one").expect("write");
+    let mut files = FolderFiles::new(dir.path().canonicalize().expect("root"));
+    let patches = vec![patch("a.txt", "one"), patch("new/b.txt", "two")];
+    files.stage(patches).expect("stage");
+    assert!(files.exists("new/b.txt") && !files.before().exists("new/b.txt"));
+    assert_eq!(files.list("new"), Ok(vec!["b.txt".to_string()]));
+    assert_eq!(files.before().list("new"), Ok(Vec::new()));
+    let changed: Vec<_> = files.changes().expect("changes");
+    assert_eq!(changed, [("new/b.txt", None, "two".as_bytes())]);
+}
+
+#[test]
+fn a_path_below_a_file_and_too_many_files_are_refused() {
+    let dir = tempfile::tempdir().expect("dir");
+    fs::write(dir.path().join("a.txt"), "one").expect("write");
+    let files = FolderFiles::new(dir.path().canonicalize().expect("root"));
+    assert!(files.read("a.txt/b").is_err());
+    assert!(files.list("a.txt").is_err());
+    for n in 0..20_000 {
+        assert_eq!(files.read(&format!("missing{n}")), Ok(None), "{n}");
+    }
+    let problems = files.read("one_more").expect_err("too many");
+    assert_eq!(problems[0].code, "SOURCE_READ_FAILED");
+}

@@ -243,6 +243,13 @@ fn is_delete(res: &AuthoringResource) -> bool {
     )
 }
 
+/// Whether a value is a `$ref` or has one inside, such as in a tagged value.
+fn holds_ref(given: &Value) -> bool {
+    let mut found = Vec::new();
+    collect_value_refs(given, "", "", &mut found, &mut Vec::new());
+    !found.is_empty()
+}
+
 fn nothing_to_change() -> AuthoringDiagnostic {
     AuthoringDiagnostic {
         severity: DiagnosticSeverity::Info,
@@ -470,7 +477,10 @@ impl<'a> Run<'a> {
                     schema_id,
                     [("match_key", match_key), ("fields", given_fields)],
                 )?;
-                let by_ref = [given.as_ref(), key_id].into_iter().flatten().any(is_ref);
+                let by_ref = [given.as_ref(), key_id]
+                    .into_iter()
+                    .flatten()
+                    .any(holds_ref);
                 if let Some(id) = id.as_ref().filter(|_| !by_ref) {
                     let same = self.touched.get(&(schema_id.clone(), id.0.clone()));
                     if same.is_some_and(|was| was.made) {
@@ -560,12 +570,15 @@ impl<'a> Run<'a> {
         let schema = schemas.iter().find(|s| s.id == schema_id);
         let mut problems = Vec::new();
         for (name, target, at) in refs {
+            // A key's id is that of the record itself.
+            let own_id = name == "id" && at.starts_with("/match_key/");
             let name = self.adapter.canonical_field_name(name);
             let field = schema.and_then(|s| s.fields.iter().find(|f| f.name == name));
             let link = field.and_then(|field| match &field.field_type {
                 FieldType::EntityRef { target_schema } => Some(target_schema),
                 _ => field.display.link_schema.as_ref(),
             });
+            let link = link.map(String::as_str).or(own_id.then_some(schema_id));
             let checked =
                 link.map(|link| check_ref_kind(&self.planned_operations, &target, link, &at));
             problems.extend(checked.and_then(Result::err).map(|problem| *problem));

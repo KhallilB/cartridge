@@ -327,6 +327,42 @@ async fn a_ref_only_means_a_record_of_the_kind_asked_for() {
 }
 
 #[tokio::test]
+async fn a_ref_inside_a_tagged_value_is_treated_like_a_plain_one() {
+    let studio = Studio::with(two_triggers()).await;
+    let y = json!({"kind": "i16", "value": 2});
+    let first = "MAP_HOLLOW_FEN:0";
+    let mut taken = Vec::new();
+    for tag in ["entity_ref", "text", "enum"] {
+        let inside = json!({"kind": tag, "value": {"$ref": "a"}});
+        let keyed = |schema: &str| {
+            let key = json!({"id": inside});
+            upsert("b", schema, key, json!({"y": y}))
+        };
+        for (from, to) in [
+            ("map_warps", "map_events"),
+            ("map_events", "map_triggers"),
+            ("map_triggers", "map_warps"),
+        ] {
+            let bundle = json!([on(from, change("a", first, "y", y.clone())), keyed(to)]);
+            if codes(&studio.dry_run(bundle).await) != ["REF_WRONG_KIND"] {
+                taken.push((tag, from, to));
+            }
+        }
+        let mut same = keyed("map_triggers");
+        same["fields"] = json!({"value": {"kind": "text", "value": "1"}});
+        let answer = studio.dry_run(json!([trigger("a", 2), same])).await;
+        assert_eq!(answer["ok"], true, "{tag}: {answer:#}");
+        assert_eq!(answer["resolved_refs"]["b"], "MAP_HOLLOW_FEN:2");
+
+        let mut by_id = on("map_triggers", change("b", "", "y", y.clone()));
+        by_id["id"] = inside;
+        let bundle = json!([on("map_warps", change("a", first, "y", y.clone())), by_id]);
+        assert_eq!(studio.refusals(bundle).await, ["INVALID_ENTITY_ID"]);
+    }
+    assert_eq!(taken, []);
+}
+
+#[tokio::test]
 async fn a_link_only_takes_a_ref_to_the_kind_it_links_to() {
     let studio = Studio::with(emerald()).await;
     let one = || json!({"kind": "i16", "value": 1});

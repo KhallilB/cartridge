@@ -512,6 +512,17 @@ pub fn plan_bundle(bundle: &AuthoringBundle) -> Result<Vec<usize>, RuntimeError>
         for (target_ref, path) in refs {
             match ref_to_idx.get(target_ref.as_str()) {
                 Some(&dep_idx) => {
+                    let target = bundle.resources.get(dep_idx);
+                    if let Some(AuthoringResource::Entity {
+                        op: EntityOp::Delete,
+                        schema_id,
+                        ..
+                    }) = target
+                    {
+                        let mut deleted = deleted_in_bundle(&target_ref, schema_id, &path);
+                        deleted.resource_ref = Some(res.resource_ref().to_string());
+                        diagnostics.push(deleted);
+                    }
                     if let Some(dep_set) = dependents.get_mut(dep_idx) {
                         if dep_set.insert(idx) {
                             if let Some(deg) = in_degree.get_mut(idx) {
@@ -711,15 +722,25 @@ fn parse_entity_id(
     }
 }
 
-fn resolve_upsert_mutation(
+fn deleted_in_bundle(id: &str, schema_id: &str, path: &str) -> AuthoringDiagnostic {
+    diag_error(
+        "ENTITY_DELETED_IN_BUNDLE",
+        None,
+        Some(path.into()),
+        format!("An earlier resource in this bundle deletes '{id}' in '{schema_id}'."),
+        BTreeMap::from([("id".into(), id.into())]),
+        "Remove one of the two. Ids and keys mean the records as they were before the bundle.",
+    )
+}
+
+/// The first record that holds every value of `match_key`, where `id` is its own id.
+fn find_match(
     adapter: &dyn GameAdapter,
     rom: &[u8],
     schema_id: &str,
-    match_key: BTreeMap<String, FieldValue>,
-    fields: BTreeMap<String, FieldValue>,
-) -> Result<(&'static str, AuthoringMutation), AdapterError> {
-    let summaries = adapter.list_entities(rom, schema_id)?;
-    for summary in summaries {
+    match_key: &BTreeMap<String, FieldValue>,
+) -> Result<Option<EntityId>, AdapterError> {
+    for summary in adapter.list_entities(rom, schema_id)? {
         let record = adapter.read_entity(rom, schema_id, &summary.id)?;
         let matched = match_key.iter().all(|(k, expected)| {
             if let Some(actual) = record.fields.get(k) {
@@ -734,26 +755,43 @@ fn resolve_upsert_mutation(
             }
         });
         if matched {
-            return Ok((
-                "update",
-                AuthoringMutation::Update {
-                    schema_id: schema_id.to_string(),
-                    id: record.id,
-                    changes: fields,
-                },
-            ));
+            return Ok(Some(record.id));
         }
     }
-    let mut create_fields = match_key;
-    create_fields.extend(fields);
-    Ok((
+    Ok(None)
+}
+
+/// `found` is the record an upsert's key means, or `None` to make a new one from the key.
+fn resolve_upsert_mutation(
+    schema_id: &str,
+    found: Option<EntityId>,
+    match_key: BTreeMap<String, FieldValue>,
+    mut fields: BTreeMap<String, FieldValue>,
+) -> (&'static str, AuthoringMutation) {
+    let schema_id = schema_id.to_string();
+    if let Some(id) = found {
+        let changes = fields;
+        return (
+            "update",
+            AuthoringMutation::Update {
+                schema_id,
+                id,
+                changes,
+            },
+        );
+    }
+    for (name, value) in match_key {
+        fields.entry(name).or_insert(value);
+    }
+    let id = None;
+    (
         "create",
         AuthoringMutation::Create {
-            schema_id: schema_id.to_string(),
-            id: None,
-            fields: create_fields,
+            schema_id,
+            id,
+            fields,
         },
-    ))
+    )
 }
 
 fn adapter_err_to_diagnostic(err: AdapterError, resource_ref: &str) -> AuthoringDiagnostic {
@@ -1031,16 +1069,41 @@ impl ReconcileState {
             .map_err(|err| Box::new(adapter_err_to_diagnostic(err, "")))?;
         self.writes
             .current_id(adapter, schema_id, &id)
-            .ok_or_else(|| {
-                Box::new(diag_error(
-                    "ENTITY_DELETED_IN_BUNDLE",
-                    None,
-                    Some("/id".into()),
-                    format!("An earlier resource in this bundle deletes '{id}' in '{schema_id}'."),
-                    BTreeMap::from([("id".into(), id.0.clone())]),
-                    "Remove one of the two. Ids mean the records as they were before the bundle.",
-                ))
-            })
+            .ok_or_else(|| Box::new(deleted_in_bundle(id.as_str(), schema_id, "/id")))
+    }
+
+    /// Where the record that fitted an upsert's key before the bundle is now, or `None` when none did.
+    /// A key that names a record by `$ref` means it as it is now.
+    fn find_by_key(
+        &self,
+        (adapter, before): (&dyn GameAdapter, &[u8]),
+        schema_id: &str,
+        match_key: &BTreeMap<String, FieldValue>,
+        is_ref: bool,
+    ) -> Result<Option<EntityId>, Box<AuthoringDiagnostic>> {
+        let find = |rom| {
+            find_match(adapter, rom, schema_id, match_key)
+                .map_err(|err| Box::new(adapter_err_to_diagnostic(err, "")))
+        };
+        if is_ref {
+            return find(&self.working_rom);
+        }
+        if let Some(found) = find(before)? {
+            let now = self.writes.current_id(adapter, schema_id, &found);
+            let gone = || Box::new(deleted_in_bundle(found.as_str(), schema_id, "/match_key"));
+            return now.map(Some).ok_or_else(gone);
+        }
+        if find(&self.working_rom)?.is_some() {
+            return Err(Box::new(diag_error(
+                "KEY_FITS_ONLY_THIS_BUNDLE",
+                None,
+                Some("/match_key".into()),
+                "Only something an earlier part of this bundle adds or changes fits this key.",
+                BTreeMap::new(),
+                "Use its $ref as the id of an update. A key means the records as they were before the bundle.",
+            )));
+        }
+        Ok(None)
     }
 }
 
@@ -1390,7 +1453,7 @@ pub fn register_authoring_commands(
                                 idx,
                                 &mut state.diagnostics,
                             );
-                            let mut parsed_match = parse_field_map(
+                            let parsed_match = parse_field_map(
                                 match_key,
                                 &state.resolved_refs,
                                 &res_ref,
@@ -1425,71 +1488,55 @@ pub fn register_authoring_commands(
                                 }
                                 (_, given) => given,
                             };
-                            if let Some(FieldValue::Text(given) | FieldValue::EntityRef(given)) =
-                                parsed_match.get_mut("id")
-                            {
-                                let id = EntityId::from(given.as_str());
+                            let mut found = None;
+                            if *op == EntityOp::Upsert {
                                 let is_ref = match_key.get("id").is_some_and(is_ref);
-                                let now = state.writes.current_id(adapter, schema_id, &id);
-                                if let Some(now) = now.filter(|_| !is_ref) {
-                                    *given = now.0;
+                                let game = (adapter, &game.rom[..]);
+                                match state.find_by_key(game, schema_id, &parsed_match, is_ref) {
+                                    Ok(id) => found = id,
+                                    Err(mut diagnostic) => {
+                                        diagnostic.resource_ref = Some(res_ref.clone());
+                                        state.diagnostics.push(*diagnostic);
+                                        state.failed_refs.insert(res_ref);
+                                        continue;
+                                    }
                                 }
                             }
 
-                            let resolved_mut = match op {
-                                EntityOp::Create => Ok((
+                            let (resolved_op, mutation) = match (op, parsed_id) {
+                                (EntityOp::Create, id) => (
                                     "create",
                                     AuthoringMutation::Create {
                                         schema_id: schema_id.clone(),
-                                        id: parsed_id,
+                                        id,
                                         fields: parsed_fields,
                                     },
-                                )),
-                                EntityOp::Update => match parsed_id {
-                                    Some(id) => Ok((
-                                        "update",
-                                        AuthoringMutation::Update {
-                                            schema_id: schema_id.clone(),
-                                            id,
-                                            changes: parsed_fields,
-                                        },
-                                    )),
-                                    None => {
-                                        state.failed_refs.insert(res_ref);
-                                        continue;
-                                    }
-                                },
-                                EntityOp::Delete => match parsed_id {
-                                    Some(id) => Ok((
-                                        "delete",
-                                        AuthoringMutation::Delete {
-                                            schema_id: schema_id.clone(),
-                                            id,
-                                        },
-                                    )),
-                                    None => {
-                                        state.failed_refs.insert(res_ref);
-                                        continue;
-                                    }
-                                },
-                                EntityOp::Upsert => resolve_upsert_mutation(
-                                    &*game.adapter,
-                                    &state.working_rom,
-                                    schema_id,
-                                    parsed_match,
-                                    parsed_fields,
                                 ),
-                            };
-
-                            let (resolved_op, mutation) = match resolved_mut {
-                                Ok(pair) => pair,
-                                Err(err) => {
-                                    state
-                                        .diagnostics
-                                        .push(adapter_err_to_diagnostic(err, &res_ref));
+                                (EntityOp::Update, Some(id)) => (
+                                    "update",
+                                    AuthoringMutation::Update {
+                                        schema_id: schema_id.clone(),
+                                        id,
+                                        changes: parsed_fields,
+                                    },
+                                ),
+                                (EntityOp::Delete, Some(id)) => (
+                                    "delete",
+                                    AuthoringMutation::Delete {
+                                        schema_id: schema_id.clone(),
+                                        id,
+                                    },
+                                ),
+                                (EntityOp::Update | EntityOp::Delete, None) => {
                                     state.failed_refs.insert(res_ref);
                                     continue;
                                 }
+                                (EntityOp::Upsert, _) => resolve_upsert_mutation(
+                                    schema_id,
+                                    found,
+                                    parsed_match,
+                                    parsed_fields,
+                                ),
                             };
 
                             match game.adapter.validate_mutation(

@@ -13,6 +13,7 @@ mod every_picture_name;
 mod every_script_use;
 mod every_use;
 mod folder;
+mod hidden_moves;
 mod hidden_uses;
 mod in_use;
 mod included_scripts;

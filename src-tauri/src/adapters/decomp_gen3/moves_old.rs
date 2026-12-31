@@ -236,7 +236,8 @@ fn describe(
         .ok_or_else(|| pointers.unclear(entry.start, "this description isn't one plain name"))?;
     let mut edits = Edits::default();
     // Its name appears once where it is defined and once for each move that uses it.
-    if c.tokens.iter().filter(|t| c.str(t) == name).count() == 2 {
+    let named = c.tokens.iter().flat_map(|t| c.names_in(t));
+    if named.filter(|n| *n == name).count() == 2 {
         let old = own_text(&c, name)?;
         let call = text_call(old.function, new, old.raw.contains('\n'));
         edits.replace(old.span, call.replace('\n', newline(&text)));

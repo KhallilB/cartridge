@@ -7,7 +7,9 @@ use super::c_scan::is_word;
 use super::c_table::statement;
 use super::c_uses;
 use super::edit::{newline, Edits};
-use super::labels::{asm_blocks, first_word, mask_asm, Block, ScriptFile};
+use super::labels::{
+    after_define, asm_blocks, first_word, mask_asm, mask_uses, refuse_unclosed, Block, ScriptFile,
+};
 use super::layout::Flavor;
 use super::macros::Macros;
 use super::moves::{users, Patches, INFO};
@@ -190,14 +192,18 @@ pub(super) struct Anims {
     pub file: ScriptFile,
     /// The same text without its comments.
     masked: String,
+    /// The same, but with each `#define`.
+    uses: String,
 }
 
 impl Anims {
     pub fn load(source: &Source<'_>) -> WorkspaceResult<Self> {
         let text = source.read(SCRIPTS)?;
+        refuse_unclosed(SCRIPTS, &text, false)?;
         let blocks = asm_blocks(&text);
         Ok(Self {
             masked: mask_asm(&text),
+            uses: mask_uses(&text),
             file: ScriptFile {
                 path: SCRIPTS.into(),
                 text,
@@ -398,7 +404,7 @@ pub(super) fn stage(
     );
     for block in &blocks {
         let is_new = !anims.file.blocks.iter().any(|b| b.label == block.label);
-        if is_new && words(&anims.masked).any(|(_, word)| word == block.label) {
+        if is_new && words(&anims.uses).any(|(_, word)| word == block.label) {
             let message = format!("{SCRIPTS} already uses the name {}.", block.label);
             let fix = "Use another name.";
             problems.push(problem("SCRIPT_LABEL_IN_USE", Some("/id"), message, fix));
@@ -457,7 +463,9 @@ fn shared_by(
         let named = || words(body(&anims.masked, b)).any(|(_, word)| names.contains(word));
         !mine && (runs_on(b) || named())
     };
-    let others = blocks.iter().filter(runs_it).count();
+    let mut defined = anims.uses.lines().filter_map(after_define);
+    let defined = defined.any(|text| words(text).any(|(_, word)| names.contains(word)));
+    let others = blocks.iter().filter(runs_it).count() + usize::from(defined);
     let mut in_c = c_uses::find(source, &names);
     // These moves are already counted, and a declaration runs nothing.
     in_c.files.retain(|path| path != INFO && path != EXTERNS);

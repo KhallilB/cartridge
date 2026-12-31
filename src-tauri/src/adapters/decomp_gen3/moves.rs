@@ -24,6 +24,8 @@ pub(super) const COUNT: &str = "MOVES_COUNT";
 pub(super) const INFO: &str = "src/data/moves_info.h";
 const NAME_LENGTH: i64 = 12;
 const LONGEST_DESCRIPTION: usize = 200;
+/// How many macros in a row are followed, whatever order they are in.
+const MOST_MACROS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -857,7 +859,7 @@ fn new_id(source: &Source<'_>, id: Option<&EntityId>) -> WorkspaceResult<String>
         let message = format!("{id:?} can't be a move's id.");
         return Err(vec![problem("INVALID_MOVE_ID", Some("/id"), message, fix)]);
     }
-    if source.symbols()?.has(id) {
+    if source.symbols()?.may_have(id) {
         let message = format!("{id} is already defined.");
         return Err(vec![problem("MOVE_NAME_TAKEN", Some("/id"), message, fix)]);
     }
@@ -876,5 +878,19 @@ pub(super) fn users(source: &Source<'_>, anims: &Anims, label: &str) -> Workspac
         return Ok(0);
     };
     let c = scan(INFO, &text)?;
-    Ok(c.tokens.iter().filter(|t| c.str(t) == label).count())
+    let mut names = BTreeSet::from([label]);
+    // A macro for the label, or for another such macro, stands for it too.
+    for _ in 0..MOST_MACROS {
+        let known = names.len();
+        for line in c.tokens.iter().filter(|t| t.kind == TokenKind::Directive) {
+            if let ["define", name, text @ ..] = c.names_in(line).as_slice() {
+                names.extend(text.iter().any(|t| names.contains(t)).then_some(*name));
+            }
+        }
+        if names.len() == known {
+            break;
+        }
+    }
+    let used = c.tokens.iter().filter(|t| names.contains(c.str(t)));
+    Ok(used.count())
 }

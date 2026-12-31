@@ -8,6 +8,7 @@ use super::budget::Budget;
 use super::c_scan::CSource;
 use super::c_uses::Texts;
 use super::json::Json;
+use super::labels::words;
 use super::layout::{unmatched, Layout, LAYOUTS, MAP_GROUPS};
 use super::macro_calls::Macros;
 use crate::sdk::{AuthoringDiagnostic, DiagnosticSeverity, FilePatch, StagedFiles, WorkspaceFiles, WorkspaceResult};
@@ -300,15 +301,30 @@ pub(super) fn scan<'a>(path: &'a str, text: &'a str) -> WorkspaceResult<CSource<
     CSource::scan(path, text).map_err(|(at, why)| vec![unreadable(path, line_of(text, at), why)])
 }
 
-/// Also knows which macros in it, or in the constants, set more than their own value.
+/// Also knows which macros it can use set more than their own value, or can't be found.
 pub(super) fn scan_to_edit<'a>(
     source: &Source<'_>,
     path: &'a str,
     text: &'a str,
 ) -> WorkspaceResult<CSource<'a>> {
     let mut c = scan(path, text)?;
-    let mut extras = source.symbols()?.macros.clone();
+    let (symbols, texts) = (source.symbols()?, source.texts()?);
+    let mut extras = symbols.macros.clone();
     extras.add(&c);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    for (other, text) in texts.c.iter().filter(|(other, _)| other != path) {
+        // Any header could be in reach, but only C code that includes this file.
+        if other.ends_with(".h") || (other.ends_with(".c") && text.contains(name)) {
+            extras.add_from(text);
+        }
+    }
+    let mut lost = extras.not_found(&c, symbols);
+    for (other, text) in &texts.c {
+        if other != path && !lost.is_empty() {
+            words(text).for_each(|word| _ = lost.remove(word));
+        }
+    }
+    extras.refuse(lost);
     extras.follow();
     c.extras = extras;
     Ok(c)

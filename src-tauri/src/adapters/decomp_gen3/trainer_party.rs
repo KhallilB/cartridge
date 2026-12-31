@@ -1,9 +1,10 @@
 //! The expansion's `trainers.party`: a `=== TRAINER_X ===` line, then `Key: value` lines.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use super::edit::{newline, Edits};
+use super::labels::{after_define, first_word, words};
 use super::problem::{line_of, unreadable};
 use super::source::Source;
 use super::symbols::Symbols;
@@ -185,8 +186,14 @@ pub(super) fn update(
         }
         at += line.len();
     }
+    let replaced = replaced(source, &masked)?;
+    let unknown = section.lines.iter().find(|line| {
+        let line = masked.get((*line).clone()).unwrap_or_default();
+        !line.contains(':') || words(line).any(&replaced)
+    });
+    let unknown = unknown.map(|line| (line.start, "a macro may change what this line says"));
     let open = open.map(|at| (at, "this comment never ends"));
-    if let Some((at, why)) = open.or(section.unclear) {
+    if let Some((at, why)) = open.or(section.unclear).or(unknown) {
         return Err(vec![refuse(at, why.into())]);
     }
     for (field, value) in changes {
@@ -210,6 +217,11 @@ pub(super) fn update(
             ));
             continue;
         };
+        if words(&new).any(&replaced) {
+            let why = format!("a macro may change what {new} means here");
+            problems.push(refuse(section.end, why));
+            continue;
+        }
         let mut lines = section
             .lines
             .iter()
@@ -259,6 +271,21 @@ pub(super) fn update(
         }
     }
     problems.is_empty().then_some(Some(edits)).ok_or(problems)
+}
+
+/// Which words a macro in this file, or in one it includes, puts something else in place of.
+fn replaced<'s>(
+    source: &'s Source<'_>,
+    masked: &str,
+) -> WorkspaceResult<impl Fn(&str) -> bool + use<'s>> {
+    let own = masked.lines().filter_map(after_define);
+    let own: BTreeSet<_> = own.map(|rest| first_word(rest).0.to_string()).collect();
+    let mut lines = masked
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix('#'));
+    let includes = lines.any(|line| line.trim_start().starts_with("include"));
+    let macros = includes.then(|| source.macros()).transpose()?;
+    Ok(move |word: &str| own.contains(word) || macros.is_some_and(|m| m.has(word)))
 }
 
 /// Whether a line sets `key` once the space and comments before it are gone.

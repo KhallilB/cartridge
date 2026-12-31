@@ -232,6 +232,7 @@ pub(crate) fn emerald() -> Folder {
         ),
         ("include/constants/items.h", "#define ITEM_NONE 0\n#define ITEM_LAMP_OIL 1\n"),
         ("src/data/trainers.h", TRAINERS),
+        ("include/data.h", "#define NO_ITEM_DEFAULT_MOVES(party) { .NoItemDefaultMoves = party }\n"),
     ] {
         folder.put(path, text);
     }

@@ -282,6 +282,8 @@ fn a_c_value_that_something_below_may_set_again_is_not_changed() {
         (whole, "    },\n    [5] = {0},\n};\n".into(), None),
     ] {
         let mut folder = emerald();
+        let known = "#define A 1\n#define B 1\n#define C 1\n#define DIVER 1\n#define F(x) x\n#define DEEP_DIVER(a, b) a\n";
+        folder.put("include/known.h", known);
         folder.edit(TABLE, from, &to);
         let lines = folder.text(TABLE).lines().map(String::from);
         let line = blocker.and_then(|b| lines.into_iter().position(|l| l.contains(b)));
@@ -382,7 +384,8 @@ fn a_macro_that_sets_the_same_field_after_a_comma_is_noticed() {
         ("STUFF F(0, 1)", "STUFF", false),
         ("STUFF {0, 1}", "STUFF", false),
         ("STUFF 0, .trainerClass = CLASS", "{ STUFF }", false),
-        ("OTHER 0, .trainerClass = CLASS", "STUFF", false),
+        // Nothing says what this one is.
+        ("OTHER 0", "STUFF", true),
     ] {
         let define = format!("#define {}\n", define.replace("CLASS", class));
         for header in [None, Some("include/constants/stuff.h")] {
@@ -413,4 +416,153 @@ fn a_macro_that_sets_the_same_field_after_a_comma_is_noticed() {
     next.put("include/constants/more.h", NUMBERS);
     next.edit(TABLE, "\n};\n", "\n    [TRAINER_OTHER] = PAIR,\n};\n");
     refused_for(&next, &diver(), TABLE, Some("[TRAINER_OTHER]"));
+}
+
+/// One row for each place a macro a trainer uses can be defined, or not be found at all.
+#[test]
+fn a_macro_that_may_set_the_class_again_is_found_wherever_it_is() {
+    let sets = "#define PARTY_OF(x) x, .trainerClass = TRAINER_CLASS_LAMPLIGHTER\n";
+    let does_not = "#define PARTY_OF(x) { .NoItemDefaultMoves = x }\n";
+    let party = "NO_ITEM_DEFAULT_MOVES(sParty_Wren)";
+    let answer = |to: &str, path: &str, text: &str| {
+        let mut folder = emerald();
+        folder.edit(TABLE, party, to);
+        if !path.is_empty() {
+            let old = folder.files.get(path).cloned().unwrap_or_default();
+            folder.put(path, String::from_utf8(old).expect("text") + text);
+        }
+        refused(&folder, &diver())
+    };
+    let used = "PARTY_OF(sParty_Wren)";
+    let mut wrong = Vec::new();
+    for (what, to, path, text, stops) in [
+        ("nothing new", party, "", "", false),
+        (
+            "in the constants",
+            used,
+            "include/constants/a.h",
+            sets,
+            true,
+        ),
+        (
+            "in a folder in the constants",
+            used,
+            "include/constants/more/a.h",
+            sets,
+            true,
+        ),
+        ("in another header", used, "include/data.h", sets, true),
+        (
+            "in a header beside the C code",
+            used,
+            "src/data/a.h",
+            sets,
+            true,
+        ),
+        (
+            "in the C file with the table",
+            used,
+            "src/data.c",
+            &format!("{sets}#include \"data/trainers.h\"\n"),
+            true,
+        ),
+        (
+            "over two lines",
+            used,
+            "include/data.h",
+            "#define PARTY_OF(x) x, \\\n  .trainerClass = 1\n",
+            true,
+        ),
+        (
+            "through another macro",
+            used,
+            "include/data.h",
+            &format!(
+                "{}#define PARTY_OF(x) INNER(x)\n",
+                sets.replace("PARTY_OF", "INNER")
+            ),
+            true,
+        ),
+        (
+            "one that sets nothing more",
+            used,
+            "include/data.h",
+            does_not,
+            false,
+        ),
+        (
+            "in a C file of its own",
+            party,
+            "src/other.c",
+            &sets.replace("PARTY_OF", "NO_ITEM_DEFAULT_MOVES"),
+            false,
+        ),
+        ("nowhere", used, "", "", true),
+        ("nowhere, without brackets", "PARTY_OF_WREN", "", "", true),
+        ("a variable", "sParty_Wren", "", "", false),
+        (
+            "a name an enum has",
+            "PARTY_OF_WREN",
+            "include/data.h",
+            "enum { PARTY_OF_WREN };\n",
+            false,
+        ),
+    ] {
+        let got = answer(to, path, text);
+        if got.is_some() != stops {
+            wrong.push(format!("{what}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_party_file_whose_words_could_mean_something_else_is_not_changed() {
+    let macros = "#define Lamplighter Diver\n";
+    let block = "=== TRAINER_WREN ===\nName: WREN\n";
+    let mut wrong = Vec::new();
+    for (what, from, to, stops) in [
+        ("nothing new", block, block.to_string(), false),
+        ("its own #define", "/*\n", format!("{macros}/*\n"), true),
+        (
+            "a #define of the new word",
+            "/*\n",
+            "#define Diver 1\n/*\n".into(),
+            true,
+        ),
+        (
+            "a #define of another word",
+            "/*\n",
+            "#define Heron 1\n/*\n".into(),
+            false,
+        ),
+        (
+            "a header with one",
+            "/*\n",
+            "#include \"party.h\"\n/*\n".into(),
+            true,
+        ),
+        (
+            "a line that isn't a value",
+            block,
+            format!("{block}SOME_MACRO\n"),
+            true,
+        ),
+    ] {
+        let mut folder = expansion();
+        folder.put("include/party.h", macros);
+        let whole = folder.text(PARTIES).to_string();
+        let at = if from == block {
+            whole.rfind(block)
+        } else {
+            Some(0)
+        };
+        let (head, tail) = whole.split_at(at.expect("there"));
+        folder.put(PARTIES, head.to_string() + &tail.replacen(from, &to, 1));
+        let got = refused(&folder, &diver());
+        if got.is_some() != stops {
+            wrong.push(format!("{what}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

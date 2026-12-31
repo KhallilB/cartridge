@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::c_scan::{is_word, Built, CSource, Token, TokenKind};
+use super::labels::{after_define, join_lines};
+use super::symbols::Symbols;
 
 /// How many macros in a row are followed, whatever order they are in.
 const MOST_ROUNDS: usize = 16;
@@ -34,6 +36,43 @@ pub(super) struct Extras(BTreeMap<String, Extra>);
 impl Extras {
     pub fn get(&self, name: &str) -> Option<&Extra> {
         self.0.get(name).filter(|extra| !extra.is_none())
+    }
+
+    /// Adds what a file defines, whether or not each build has it.
+    pub fn add_from(&mut self, text: &str) {
+        let text = join_lines(text);
+        let lines = text.lines().filter(|line| after_define(line).is_some());
+        for line in lines {
+            if let Ok(line) = CSource::scan("", line) {
+                self.add(&line);
+            }
+        }
+    }
+
+    /// The macros a file uses that nothing found so far defines. A plain one looks like
+    /// a variable unless it is all in capitals.
+    pub fn not_found<'a>(&self, source: &CSource<'a>, symbols: &Symbols) -> BTreeSet<&'a str> {
+        const BUILT_IN: &[&str] = &["_", "__", "sizeof", "defined", "TRUE", "FALSE", "NULL"];
+        let after = source.tokens.iter().skip(1).map(|t| t.kind);
+        let after = after.chain([TokenKind::Directive]);
+        let used = source.tokens.iter().zip(after).filter(|(token, after)| {
+            let name = source.str(token);
+            let is_plain = name.bytes().all(|b| is_word(b) && !b.is_ascii_lowercase());
+            token.kind == TokenKind::Name
+                && (*after == TokenKind::Mark(b'(') || is_plain)
+                && !BUILT_IN.contains(&name)
+                && !name.starts_with("INCBIN_")
+                && !self.0.contains_key(name)
+                && !symbols.may_have(name)
+        });
+        used.map(|(token, _)| source.str(token)).collect()
+    }
+
+    /// Takes each of these as setting anything at all.
+    pub fn refuse(&mut self, names: BTreeSet<&str>) {
+        for name in names {
+            self.0.entry(name.into()).or_default().unclear = true;
+        }
     }
 
     pub fn add(&mut self, source: &CSource<'_>) {

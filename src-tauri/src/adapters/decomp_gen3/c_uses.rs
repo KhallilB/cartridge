@@ -184,7 +184,7 @@ fn in_code<'n>(
         return maybe;
     }
     // A file that can't be followed may well use it.
-    let Ok(c) = CSource::scan(text) else {
+    let Ok(c) = CSource::scan(path, text) else {
         return maybe;
     };
     let built = c.tokens.iter().filter(|t| t.built != Built::Never);

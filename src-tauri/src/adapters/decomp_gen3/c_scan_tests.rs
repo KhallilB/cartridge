@@ -68,7 +68,7 @@ fn a_directive_ends_where_its_line_does() {
         ("#error \"oops /* a\nb */\nc", [Directive, Name]),
         ("#error \"a // b\" // c\nd", [Directive, Name]),
     ] {
-        let source = CSource::scan(text).expect("scan");
+        let source = CSource::scan("", text).expect("scan");
         let found: Vec<_> = source.tokens.iter().map(|t| t.kind).collect();
         assert_eq!(found, kinds, "{text:?}");
         let line = source.tokens.first().map(|t| source.str(t));

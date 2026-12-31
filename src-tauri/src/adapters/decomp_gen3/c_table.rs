@@ -1,0 +1,240 @@
+//! Finds one initializer in a C file, and the span of each value in it.
+
+use std::ops::Range;
+
+use super::c_scan::{CSource, Token, TokenKind};
+use super::problem::{line_of, unreadable};
+use crate::sdk::{AuthoringDiagnostic, WorkspaceResult};
+
+/// One `[KEY] = value` or `.key = value`.
+#[derive(Debug, Clone)]
+pub(super) struct Entry {
+    pub key: Option<String>,
+    pub value: Range<usize>,
+    /// Token numbers of the value.
+    tokens: Range<usize>,
+    /// In the same `#if` branch as the list, with no `#` line inside.
+    plain: bool,
+    conditions: usize,
+}
+
+#[derive(Debug)]
+pub(super) struct List {
+    pub entries: Vec<Entry>,
+    close: usize,
+    conditions: usize,
+}
+
+pub(super) struct Table<'s, 'a> {
+    pub source: &'s CSource<'a>,
+    pub list: List,
+}
+
+impl<'s, 'a> Table<'s, 'a> {
+    /// The one array called `name`. Two of them, or one inside `#if`, can't be edited safely.
+    pub fn find(source: &'s CSource<'a>, name: &str) -> WorkspaceResult<Self> {
+        let tokens = &source.tokens;
+        let (mut depth, mut found) = (0_usize, Vec::new());
+        for (n, token) in tokens.iter().enumerate() {
+            match token.kind {
+                TokenKind::Mark(b'{') => depth += 1,
+                TokenKind::Mark(b'}') => depth = depth.saturating_sub(1),
+                TokenKind::Name if depth == 0 && source.str(token) == name => {
+                    found.extend(opening_brace(tokens, n));
+                }
+                _ => {}
+            }
+        }
+        let refuse =
+            |at: usize, why: String| vec![unreadable(source.path, line_of(source.text, at), why)];
+        let &[open] = found.as_slice() else {
+            let why = match found.len() {
+                0 => format!("there is no list called {name}"),
+                n => format!("{name} is defined {n} times"),
+            };
+            return Err(refuse(0, why));
+        };
+        let start = tokens.get(open).map_or(0, |t| t.span.start);
+        if tokens.get(open).is_none_or(|t| t.conditions > 0) {
+            return Err(refuse(start, format!("{name} is inside #if")));
+        }
+        let list = read_list(source, open)
+            .ok_or_else(|| refuse(start, format!("{name} can't be followed to its end")))?;
+        Ok(Self { source, list })
+    }
+
+    /// The one entry for `key`. It may have `#if` inside, which `find_entry` checks per field.
+    pub fn entry(&self, key: &str) -> WorkspaceResult<Option<&Entry>> {
+        find_one(self.source, &self.list, key)
+    }
+
+    /// The `{ .field = value }` list an entry holds.
+    pub fn fields(&self, entry: &Entry) -> WorkspaceResult<List> {
+        let start = entry.value.start;
+        let first = self.source.tokens.get(entry.tokens.start);
+        first
+            .filter(|t| t.kind == TokenKind::Mark(b'{'))
+            .and_then(|_| read_list(self.source, entry.tokens.start))
+            .filter(|list| list.close.checked_add(1) == Some(entry.tokens.end))
+            .ok_or_else(|| self.unclear(start, "this isn't a plain { .field = value } list"))
+    }
+
+    pub fn unclear(&self, at: usize, why: &str) -> Vec<AuthoringDiagnostic> {
+        let line = line_of(self.source.text, at);
+        vec![unreadable(self.source.path, line, why)]
+    }
+
+    pub fn text(&self, entry: &Entry) -> &'a str {
+        self.source
+            .text
+            .get(entry.value.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn value_tokens(&self, entry: &Entry) -> &'s [Token] {
+        self.source
+            .tokens
+            .get(entry.tokens.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The entry for `key`, refused when any part of it depends on `#if`.
+pub(super) fn find_entry<'l>(
+    source: &CSource<'_>,
+    list: &'l List,
+    key: &str,
+) -> WorkspaceResult<Option<&'l Entry>> {
+    let found = find_one(source, list, key)?;
+    match found.filter(|entry| !entry.plain) {
+        Some(entry) => Err(conditional(source, entry, key)),
+        None => Ok(found),
+    }
+}
+
+fn conditional(source: &CSource<'_>, entry: &Entry, key: &str) -> Vec<AuthoringDiagnostic> {
+    let line = line_of(source.text, entry.value.start);
+    vec![unreadable(
+        source.path,
+        line,
+        format!("{key} depends on #if"),
+    )]
+}
+
+fn find_one<'l>(
+    source: &CSource<'_>,
+    list: &'l List,
+    key: &str,
+) -> WorkspaceResult<Option<&'l Entry>> {
+    let mut found = list
+        .entries
+        .iter()
+        .filter(|e| e.key.as_deref() == Some(key));
+    let Some(entry) = found.next() else {
+        return Ok(None);
+    };
+    if found.next().is_some() {
+        let line = line_of(source.text, entry.value.start);
+        let why = format!("{key} is set more than once");
+        return Err(vec![unreadable(source.path, line, why)]);
+    }
+    if entry.conditions != list.conditions {
+        return Err(conditional(source, entry, key));
+    }
+    Ok(Some(entry))
+}
+
+/// Follows `name[...] = {`, and gives the brace's token number.
+fn opening_brace(tokens: &[Token], name: usize) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (n, token) in tokens.iter().enumerate().skip(name + 1) {
+        match token.kind {
+            TokenKind::Mark(b'[') => depth += 1,
+            TokenKind::Mark(b']') => depth = depth.checked_sub(1)?,
+            _ if depth > 0 => {}
+            TokenKind::Mark(b'=') => {
+                let next = tokens.get(n + 1)?;
+                return (next.kind == TokenKind::Mark(b'{')).then_some(n + 1);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn read_list(source: &CSource<'_>, open: usize) -> Option<List> {
+    let tokens = &source.tokens;
+    let conditions = tokens.get(open)?.conditions;
+    let mut entries = Vec::new();
+    let mut at = open.checked_add(1)?;
+    loop {
+        // `#` lines between entries belong to neither.
+        while tokens.get(at)?.kind == TokenKind::Directive {
+            at += 1;
+        }
+        if tokens.get(at)?.kind == TokenKind::Mark(b'}') {
+            return (tokens.get(at)?.conditions == conditions).then_some(List {
+                entries,
+                close: at,
+                conditions,
+            });
+        }
+        let end = end_of_value(tokens, at)?;
+        let (key, value) = read_key(source, at, end);
+        let part = tokens.get(at..end)?;
+        let depth = tokens.get(at)?.conditions;
+        entries.push(Entry {
+            key,
+            value: tokens.get(value)?.span.start..tokens.get(end.checked_sub(1)?)?.span.end,
+            tokens: value..end,
+            plain: part.iter().all(|t| t.kind != TokenKind::Directive),
+            conditions: depth,
+        });
+        at = end;
+        if tokens.get(at)?.kind == TokenKind::Mark(b',') {
+            at += 1;
+        }
+    }
+}
+
+/// The number of the `,` or `}` that ends the value starting at `at`.
+fn end_of_value(tokens: &[Token], at: usize) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (n, token) in tokens.iter().enumerate().skip(at) {
+        let TokenKind::Mark(mark) = token.kind else {
+            continue;
+        };
+        match mark {
+            b',' | b'}' if depth == 0 => return (n > at).then_some(n),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            b';' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// An entry's key, and where its value starts. An unusual one has no key, so nothing edits it.
+fn read_key(source: &CSource<'_>, at: usize, end: usize) -> (Option<String>, usize) {
+    let part = source.tokens.get(at..end).unwrap_or_default();
+    let is = |n: usize, mark: u8| part.get(n).is_some_and(|t| t.kind == TokenKind::Mark(mark));
+    let key_end = if is(0, b'[') {
+        part.iter().position(|t| t.kind == TokenKind::Mark(b']'))
+    } else if is(0, b'.') {
+        Some(1)
+    } else {
+        None
+    };
+    let Some(key_end) = key_end.filter(|&n| is(n + 1, b'=') && n + 2 < part.len()) else {
+        return (None, at);
+    };
+    let key_tokens = if is(0, b'[') { 1..key_end } else { 1..2 };
+    let key = part.get(key_tokens).unwrap_or_default();
+    let words: Vec<_> = key.iter().map(|t| source.str(t)).collect();
+    (Some(words.join(" ")), at + key_end + 2)
+}
+
+#[cfg(test)]
+#[path = "c_table_tests.rs"]
+mod tests;

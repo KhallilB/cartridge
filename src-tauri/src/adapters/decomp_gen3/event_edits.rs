@@ -326,7 +326,7 @@ fn sharing(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<Vec<AuthoringD
 pub(super) fn names_people(source: &Source<'_>) -> WorkspaceResult<bool> {
     let tool = source.read_if_any("tools/mapjson/mapjson.cpp")?;
     let reads_it = |text: &str| {
-        let c = CSource::scan(text).ok()?;
+        let c = CSource::scan("", text).ok()?;
         Some(
             c.tokens
                 .iter()

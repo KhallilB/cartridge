@@ -5,24 +5,24 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::budget::Budget;
+use super::c_scan::CSource;
 use super::c_uses::Texts;
 use super::json::Json;
 use super::layout::{unmatched, Layout, LAYOUTS, MAP_GROUPS};
 use super::macro_calls::Macros;
+use crate::sdk::{AuthoringDiagnostic, DiagnosticSeverity, FilePatch, StagedFiles, WorkspaceFiles, WorkspaceResult};
 use super::made_names::MadeNames;
-use super::problem::{keep, missing_file, problem, unreadable, Details};
+use super::problem::{Details, keep, line_of, missing_file, problem, unreadable};
 use super::script_files::ScriptFiles;
 use super::symbols::Symbols;
-use crate::sdk::{
-    AuthoringDiagnostic, DiagnosticSeverity, FilePatch, StagedFiles, WorkspaceFiles,
-    WorkspaceResult,
-};
+use super::text::Charmap;
 
 pub(super) struct Source<'f> {
     pub files: &'f dyn WorkspaceFiles,
     pub layout: Layout,
     maps: OnceCell<Vec<MapFile>>,
     symbols: OnceCell<Symbols>,
+    charmap: OnceCell<Charmap>,
     scripts: OnceCell<ScriptFiles>,
     texts: OnceCell<Texts>,
     macros: OnceCell<Macros>,
@@ -77,6 +77,7 @@ impl<'f> Source<'f> {
             layout: Layout::detect(files).map_err(unmatched)?,
             maps: OnceCell::new(),
             symbols: OnceCell::new(),
+            charmap: OnceCell::new(),
             scripts: OnceCell::new(),
             texts: OnceCell::new(),
             macros: OnceCell::new(),
@@ -131,6 +132,10 @@ impl<'f> Source<'f> {
             .diagnostics
             .extend(self.budget.ran_out().then(stopped));
         staged
+    }
+
+    pub fn charmap(&self) -> WorkspaceResult<&Charmap> {
+        once(&self.charmap, || Charmap::load(self))
     }
 
     /// Everything the game is built from, read once: each question about a use asks this.
@@ -289,4 +294,8 @@ fn stopped() -> AuthoringDiagnostic {
         "Look for other uses yourself, and build the project before you go on.",
     )
     .severity(DiagnosticSeverity::Warning)
+}
+
+pub(super) fn scan<'a>(path: &'a str, text: &'a str) -> WorkspaceResult<CSource<'a>> {
+    CSource::scan(path, text).map_err(|(at, why)| vec![unreadable(path, line_of(text, at), why)])
 }

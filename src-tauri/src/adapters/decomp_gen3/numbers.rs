@@ -181,7 +181,7 @@ impl Symbols {
         if depth > MAX_DEPTH {
             return None;
         }
-        let source = CSource::scan(value).ok()?;
+        let source = CSource::scan("", value).ok()?;
         let (mut total, mut minus, mut want_value) = (Numbers::one(0), false, true);
         // A minus before a bracket would need real grouping.
         let may_take_away = !value.contains('(') || self.simple(value);

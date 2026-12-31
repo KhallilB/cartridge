@@ -2,20 +2,55 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::c_scan::is_word;
 use super::labels::{after_define, first_word, is_block_word};
-use super::macro_calls::split_args;
+use super::macro_text::split_args;
 
 pub(super) struct Command<'a> {
     pub name: &'a str,
     pub args: Vec<&'a str>,
+    /// The arguments as they are written, unless they are over several lines.
+    pub rest: Option<&'a str>,
     in_brackets: bool,
+    /// Whether `rest` is everything between the brackets.
+    inside: bool,
+}
+
+impl<'a> Command<'a> {
+    pub fn new(name: &'a str, args: Vec<&'a str>) -> Self {
+        Self {
+            name,
+            args,
+            rest: None,
+            in_brackets: false,
+            inside: false,
+        }
+    }
+
+    /// The command as one line, for a macro to be found in any part of it.
+    pub fn line(&self) -> String {
+        let args = self.rest.map_or_else(|| self.args.join(", "), String::from);
+        if self.inside {
+            format!("{}({args})", self.name)
+        } else {
+            format!("{} {args}", self.name)
+        }
+    }
 }
 
 /// Each statement without the labels before it. Comments and quoted text are blank in `masked`.
 pub(super) fn statements(masked: &str) -> impl Iterator<Item = &str> {
     masked.split(['\n', ';', '{', '}', '`']).map(|statement| {
         let mut rest = statement.trim();
-        while let Some(after) = first_word(rest).1.trim_start().strip_prefix(':') {
+        let of_label = |b: u8| is_word(b) || matches!(b, b'.' | b'$');
+        let after_label = |text: &'_ str| -> Option<usize> {
+            let end = text.bytes().position(|b| !of_label(b))?;
+            let after = text.get(end..)?.trim_start();
+            after
+                .starts_with(':')
+                .then_some(text.len() - after.len() + 1)
+        };
+        while let Some(after) = after_label(rest).and_then(|at| rest.get(at..)) {
             rest = after.trim_start_matches(':').trim_start();
         }
         rest
@@ -33,15 +68,15 @@ impl<'a> Commands<'a> {
     /// `masked` is from `mask_uses`.
     pub fn read(path: &str, masked: &'a str) -> Self {
         let pory = path.ends_with(".pory");
-        let all = statements(masked);
-        let all = all.map(|text| defined(text).map_or(text, |(_, text)| text));
-        let mut all: Vec<_> = all.filter_map(command).collect();
+        let mut all: Vec<_> = statements(masked).filter_map(command).collect();
         if pory {
             // Brackets there are read below, over as many lines as they take.
             all.retain(|command| !command.in_brackets);
             all.extend(calls(masked));
             // These head a block; `movement Name { }` moves nobody.
             all.retain(|command| !is_block_word(command.name));
+            // A `switch` comes before its cases.
+            all.sort_by_key(|command| command.name.as_ptr() as usize);
         }
         let mut values = BTreeMap::<_, BTreeSet<_>>::new();
         for (name, value) in statements(masked).filter_map(named_value) {
@@ -58,10 +93,13 @@ pub(super) fn command(statement: &str) -> Option<Command<'_>> {
     let whole = rest.trim();
     let last = closes(whole).filter(|at| in_brackets && at + 1 == whole.len());
     let args = last.and_then(|last| whole.get(1..last));
+    let rest = args.unwrap_or(rest);
     (!name.is_empty()).then(|| Command {
         name,
-        args: split_args(args.unwrap_or(rest)),
+        args: split_args(rest),
+        rest: Some(rest),
         in_brackets,
+        inside: last.is_some(),
     })
 }
 
@@ -81,20 +119,18 @@ const MOST_BRACKETS: usize = 8;
 /// Poryscript's `name(a, b)`, which can follow anything and span lines.
 fn calls(masked: &str) -> Vec<Command<'_>> {
     let (mut all, mut open): (_, Vec<(Command<'_>, usize)>) = (Vec::new(), Vec::new());
+    let mut quoted = false;
     for (at, letter) in masked.char_indices() {
+        quoted ^= letter == '"';
         match letter {
+            _ if quoted => {}
             '(' => {
                 let before = masked.get(..at).unwrap_or_default().trim_end();
                 let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
                 let start = before.trim_end_matches(word).len();
                 let name = before.get(start..).unwrap_or_default();
-                let args = Vec::new();
-                let in_brackets = true;
-                let command = Command {
-                    name,
-                    args,
-                    in_brackets,
-                };
+                let mut command = Command::new(name, Vec::new());
+                (command.in_brackets, command.inside) = (true, true);
                 open.push((command, at + 1));
             }
             ',' | ')' => {

@@ -183,6 +183,8 @@ impl Symbols {
         }
         let source = CSource::scan(value).ok()?;
         let (mut total, mut minus, mut want_value) = (Numbers::one(0), false, true);
+        // A minus before a bracket would need real grouping.
+        let may_take_away = !value.contains('(') || self.simple(value);
         for token in &source.tokens {
             let word = source.str(token);
             let number = match token.kind {
@@ -191,8 +193,7 @@ impl Symbols {
                     (minus, want_value) = (false, true);
                     continue;
                 }
-                // A minus before a bracket would need real grouping.
-                TokenKind::Mark(b'-') if !value.contains('(') || self.simple(value) => {
+                TokenKind::Mark(b'-') if may_take_away => {
                     // A second one in a row turns the number back.
                     (minus, want_value) = (!(want_value && minus), true);
                     continue;

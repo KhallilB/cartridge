@@ -8,11 +8,13 @@ use super::commands::{Command, Commands};
 use super::event_calls::{Here, People, Use};
 use super::event_edits::{ids_for_events, names_people};
 use super::labels::{words, ScriptFile};
-use super::macro_calls::without_macros;
+use super::macro_calls::Found;
+use super::macro_text::without_macros;
 use super::map_scripts;
 use super::numbers::parse_number;
 use super::problem::{problem, Details};
 use super::source::{MapFile, Source};
+use super::write_out::Writer;
 use crate::sdk::*;
 
 /// Made by the map tool, and only gives each map its number.
@@ -178,9 +180,22 @@ impl Unsure {
     /// The answer for `Macros::any`, after noting a command nobody can follow.
     fn decide(&mut self, found: Use, file: &ScriptFile, command: &Command<'_>) -> Option<bool> {
         if found == Use::Unsure {
-            self.0.insert((file.path.clone(), command.name.into()));
+            self.add(file, command);
         }
         (found != Use::LookInside).then_some(found == Use::Yes)
+    }
+
+    fn add(&mut self, file: &ScriptFile, command: &Command<'_>) {
+        self.0.insert((file.path.clone(), command.name.into()));
+    }
+
+    /// Whether the command is a use. One that couldn't be written out is noted, unless the
+    /// whole edit is said to be unclear anyway.
+    fn uses(&mut self, found: Found, source: &Source<'_>, at: (&ScriptFile, &Command<'_>)) -> bool {
+        if found == Found::Unclear && !source.budget.ran_out() {
+            self.add(at.0, at.1);
+        }
+        found == Found::Yes
     }
 
     fn note(self, what: &str) -> Option<AuthoringDiagnostic> {
@@ -214,24 +229,46 @@ fn number_users(
     let (here, runs) = (Here::of(source, map)?, map_scripts::run_on(source, map)?);
     let names = people_names(source)?;
     let people = People { numbers, names };
+    loop {
+        let copies = here.talked_to.copies();
+        let found = number_users_once(source, &here, &runs, &people)?;
+        // A variable found to hold who was talked to may have been asked about before that.
+        if here.talked_to.copies() == copies {
+            return Ok(found);
+        }
+    }
+}
+
+fn number_users_once(
+    source: &Source<'_>,
+    here: &Here<'_>,
+    runs: &map_scripts::RunOn,
+    people: &People,
+) -> WorkspaceResult<ByNumber> {
     let mut found = ByNumber::default();
+    found.unsure.0.extend(here.macros.unmade.iter().cloned());
+    found.unsure.0.extend(runs.unclear.iter().cloned());
     for file in &source.scripts()?.files {
+        let mut writer = Writer::new(here.macros, &file.path, false);
         let masked = without_macros(&file.masked);
-        let whole = Commands::read(&file.path, &masked);
+        let text = writer.unrolled(&masked);
+        let whole = Commands::read(&file.path, &text);
         let ByNumber { held, unsure, .. } = &mut found;
         let mut check = |command: &Command<'_>, ours: bool| {
             let mut held = |variable: &str| {
                 held.insert((file.path.clone(), variable.into()));
             };
-            here.macros.any(command, &mut |call, written| {
-                let answer = here.person(&whole, call, &people, (ours, written), &mut held);
+            let found = here.macros.any(command, false, &mut |call| {
+                let answer = here.person(&whole, call, people, ours, &mut held);
                 unsure.decide(answer, file, command)
-            })
+            });
+            unsure.uses(found, source, (file, command))
         };
         let ours = runs.whole(&file.path);
         let mut used = whole.all.iter().filter(|c| check(c, ours)).count() > 0;
         for text in runs.parts(file) {
-            let part = Commands::read(&file.path, text);
+            let text = writer.unrolled(text);
+            let part = Commands::read(&file.path, &text);
             used |= part.all.iter().filter(|c| check(c, true)).count() > 0;
         }
         found.sure.extend(used.then(|| file.path.clone()));
@@ -268,14 +305,18 @@ pub(super) fn door_can_go(
         }
     }
     let here = Here::of(source, map)?;
-    let mut unsure = Unsure::default();
+    let mut unsure = Unsure(here.macros.unmade.clone());
     for file in &source.scripts()?.files {
         let masked = without_macros(&file.masked);
-        let commands = Commands::read(&file.path, &masked);
+        let text = Writer::new(here.macros, &file.path, false)
+            .unrolled(&masked)
+            .into_owned();
+        let commands = Commands::read(&file.path, &text);
         let mut leads_here = |command: &&Command<'_>| {
-            here.macros.any(command, &mut |call, _| {
+            let found = here.macros.any(command, false, &mut |call| {
                 unsure.decide(here.door(&commands, call, index), file, command)
-            })
+            });
+            unsure.uses(found, source, (file, command))
         };
         let used = commands.all.iter().filter(&mut leads_here).count() > 0;
         users.extend(used.then(|| file.path.clone()));

@@ -1,5 +1,6 @@
 //! Reads and edits pokeemerald, pokeemerald-expansion and pokefirered source folders (ADR-0011).
 
+mod budget;
 mod c_scan;
 mod c_uses;
 mod commands;
@@ -13,6 +14,8 @@ mod json;
 mod labels;
 mod layout;
 mod macro_calls;
+mod macro_text;
+mod made_names;
 mod map_scripts;
 mod maps;
 mod numbers;
@@ -22,7 +25,9 @@ mod script_files;
 mod script_order;
 mod source;
 mod symbols;
+mod talked_to;
 mod values;
+mod write_out;
 
 use crate::sdk::*;
 use layout::Layout;

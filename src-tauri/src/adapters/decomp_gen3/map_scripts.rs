@@ -6,10 +6,12 @@ use super::commands::Commands;
 use super::event_edits::ids_for_events;
 use super::labels::{words, Block, ScriptFile};
 use super::layout::ALL_SCRIPTS;
+use super::macro_calls::Found;
 use super::problem::unreadable;
 use super::run_ons::run_ons;
 use super::script_order::Order;
 use super::source::{MapFile, Source};
+use super::write_out::Writer;
 use crate::sdk::WorkspaceResult;
 
 /// The scripts a map can run, in its own files and in others.
@@ -17,6 +19,8 @@ pub(super) struct RunOn {
     folders: Vec<String>,
     /// The text of each script in another file its own lead to, by file.
     reached: BTreeMap<String, Vec<String>>,
+    /// Lines that couldn't be written out, so where they lead isn't known, with their files.
+    pub unclear: BTreeSet<(String, String)>,
 }
 
 impl RunOn {
@@ -49,6 +53,7 @@ pub(super) fn run_on(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<RunO
     let mut runs = RunOn {
         folders,
         reached: BTreeMap::new(),
+        unclear: BTreeSet::new(),
     };
     let (scripts, macros) = (source.scripts()?, source.macros()?);
     let order = Order::read(scripts, ALL_SCRIPTS);
@@ -76,7 +81,8 @@ pub(super) fn run_on(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<RunO
         for block in blocks.get(label).into_iter().flatten() {
             let path = order.file_at(block.span.start);
             let text = order.script(block);
-            let commands = Commands::read(path, &text);
+            let shown = Writer::new(macros, path, true).unrolled(&text).into_owned();
+            let commands = Commands::read(path, &shown);
             let mut looked_up = BTreeSet::new();
             let mut visit = |word: &str| {
                 if looked_up.contains(word) {
@@ -90,11 +96,20 @@ pub(super) fn run_on(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<RunO
                 }
             };
             for command in &commands.all {
-                macros.any(command, &mut |call, _| {
+                command
+                    .args
+                    .iter()
+                    .flat_map(|arg| words(arg))
+                    .for_each(&mut visit);
+                let found = macros.any(command, true, &mut |call| {
                     let args = call.args.iter();
                     args.flat_map(|arg| words(arg)).for_each(&mut visit);
                     None
                 });
+                if found == Found::Unclear && !source.budget.ran_out() {
+                    let at = (path.to_string(), command.name.to_string());
+                    runs.unclear.insert(at);
+                }
             }
             if !runs.whole(path) {
                 reached.push((path, text));

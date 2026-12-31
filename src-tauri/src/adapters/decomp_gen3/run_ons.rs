@@ -2,7 +2,7 @@
 
 use super::commands::statements;
 use super::labels::{conditions, first_word, Block, ScriptFile};
-use super::macro_calls::without_macros;
+use super::macro_text::without_macros;
 
 /// How many blocks inside `#if` one block is followed past.
 const MOST_SKIPPED: usize = 200;

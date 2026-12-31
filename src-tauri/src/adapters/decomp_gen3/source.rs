@@ -1,15 +1,21 @@
 //! One look at a folder: each part is read at most once per request.
 
 use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
 
+use super::budget::Budget;
 use super::c_uses::Texts;
 use super::json::Json;
 use super::layout::{unmatched, Layout, LAYOUTS, MAP_GROUPS};
 use super::macro_calls::Macros;
-use super::problem::{keep, missing_file, unreadable};
+use super::made_names::MadeNames;
+use super::problem::{keep, missing_file, problem, unreadable, Details};
 use super::script_files::ScriptFiles;
 use super::symbols::Symbols;
-use crate::sdk::{AuthoringDiagnostic, FilePatch, StagedFiles, WorkspaceFiles, WorkspaceResult};
+use crate::sdk::{
+    AuthoringDiagnostic, DiagnosticSeverity, FilePatch, StagedFiles, WorkspaceFiles,
+    WorkspaceResult,
+};
 
 pub(super) struct Source<'f> {
     pub files: &'f dyn WorkspaceFiles,
@@ -19,6 +25,9 @@ pub(super) struct Source<'f> {
     scripts: OnceCell<ScriptFiles>,
     texts: OnceCell<Texts>,
     macros: OnceCell<Macros>,
+    made_names: OnceCell<MadeNames>,
+    /// Shared by everything that writes macros out or works out what names stand for.
+    pub budget: Rc<Budget>,
     /// What a check couldn't be sure of, for the person to look at.
     notes: RefCell<Vec<AuthoringDiagnostic>>,
 }
@@ -70,6 +79,8 @@ impl<'f> Source<'f> {
             scripts: OnceCell::new(),
             texts: OnceCell::new(),
             macros: OnceCell::new(),
+            made_names: OnceCell::new(),
+            budget: Rc::default(),
             notes: RefCell::default(),
         })
     }
@@ -116,6 +127,9 @@ impl<'f> Source<'f> {
             .diagnostics
             .extend(self.notes.borrow().iter().cloned());
         staged
+            .diagnostics
+            .extend(self.budget.ran_out().then(stopped));
+        staged
     }
 
     /// Everything the game is built from, read once: each question about a use asks this.
@@ -134,7 +148,16 @@ impl<'f> Source<'f> {
 
     /// What every macro and name in the project stands for.
     pub fn macros(&self) -> WorkspaceResult<&Macros> {
-        once(&self.macros, || Ok(Macros::of(self.texts()?)))
+        once(&self.macros, || {
+            Ok(Macros::of(self.texts()?, Rc::clone(&self.budget)))
+        })
+    }
+
+    /// Every name that macros put together out of parts.
+    pub fn made_names(&self) -> WorkspaceResult<&MadeNames> {
+        once(&self.made_names, || {
+            Ok(MadeNames::find(self.texts()?, self.macros()?))
+        })
     }
 
     /// The map scripts that can be read, to show them or to find one.
@@ -248,4 +271,16 @@ pub(super) fn whole_file(path: &str, text: String) -> FilePatch {
         expected_sha256: None,
         content: text.into_bytes(),
     }
+}
+
+/// Said once for the whole edit, since any answer after this may be missing something.
+fn stopped() -> AuthoringDiagnostic {
+    problem(
+        "MACROS_NOT_FOLLOWED",
+        None,
+        "This project's macros take too much work to write out. Cartridge stopped before it had \
+         looked at every use of what you changed.",
+        "Look for other uses yourself, and build the project before you go on.",
+    )
+    .severity(DiagnosticSeverity::Warning)
 }

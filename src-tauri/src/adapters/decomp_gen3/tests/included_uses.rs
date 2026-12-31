@@ -196,8 +196,8 @@ fn a_use_inside_a_macro_counts_where_the_macro_is_used() {
         ),
         (
             "round",
-            vec!["PERSON_USED_BY_NUMBER"],
-            vec!["PERSON_IN_USE"],
+            vec!["SCRIPT_USE_NOT_CHECKED"],
+            vec!["IDS_MOVED", "SCRIPT_USE_NOT_CHECKED"],
         ),
     ] {
         let mut folder = script(&format!("\t{line}\n"));

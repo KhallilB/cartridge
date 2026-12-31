@@ -2,10 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::c_scan::{Built, CSource};
+use super::c_scan::{is_word, Built, CSource};
 use super::labels::words;
 use super::layout::ALL_SCRIPTS;
-use super::macro_calls::{Macros, Piece};
 use super::problem::{problem, Details};
 use super::script_files::ScriptFiles;
 use super::source::Source;
@@ -36,7 +35,7 @@ impl Texts {
             None => roots.push(path.to_string()),
         });
         // What the others include comes in its place there.
-        roots.sort_by_key(|path| !path.ends_with(".s"));
+        roots.sort_by_key(|path| !path.ends_with(".s") && !path.ends_with(".S"));
         texts.scripts = source.known_scripts()?.and(source, &roots);
         texts.incomplete |= !texts.scripts.unread.is_empty();
         Ok(texts)
@@ -62,11 +61,11 @@ fn each_file(source: &Source<'_>, mut look: impl FnMut(&str, Option<String>)) ->
             let path = format!("{folder}/{name}");
             let ends = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
             // The rest of `data` is what these files include.
-            if folder == "data" && (!ends(&[".s"]) || path == ALL_SCRIPTS) {
+            if folder == "data" && (!ends(&[".s", ".S"]) || path == ALL_SCRIPTS) {
                 continue;
             }
             let is_c = ends(&[".c", ".h", ".json"]);
-            if !is_c && !ends(&[".s", ".inc", ".pory"]) {
+            if !is_c && !ends(&[".s", ".S", ".inc", ".pory"]) {
                 if !source.files.exists(&path) {
                     folders.push(path);
                 }
@@ -123,63 +122,20 @@ pub(super) fn unseen(
     source: &Source<'_>,
     names: &BTreeSet<&str>,
 ) -> WorkspaceResult<Vec<AuthoringDiagnostic>> {
-    let (texts, macros) = (source.texts()?, source.macros()?);
+    let (texts, made) = (source.texts()?, source.made_names()?);
     let mut notes: Vec<_> = names.iter().take(1).map(|name| incomplete(name)).collect();
     notes.retain(|_| texts.incomplete);
-    for (name, file) in joined(texts, macros, names) {
+    for name in names {
+        let Some(file) = made.maker(name) else {
+            continue;
+        };
         let message = format!("{file} joins parts into names, and one could be {name}.");
         let fix = format!("Look in {file} for what makes {name} before building.");
         let note = problem("NAME_MAY_BE_JOINED", None, message, fix);
-        let note = note.with("symbol", name).with("used_by", file);
+        let note = note.with("symbol", *name).with("used_by", file);
         notes.push(note.severity(DiagnosticSeverity::Warning));
     }
     Ok(notes)
-}
-
-/// The names a macro could put together out of what it is given, and where the macro is.
-fn joined<'m>(
-    texts: &Texts,
-    macros: &'m Macros,
-    names: &BTreeSet<&str>,
-) -> BTreeMap<String, &'m str> {
-    let mut made = BTreeMap::new();
-    for (by, all) in macros.joining() {
-        let could = |known: &dyn Fn(&str) -> bool| {
-            let made = |name: &&&str| all.iter().any(|pieces| fits(name, pieces, known));
-            names.iter().filter(made).copied().collect::<Vec<_>>()
-        };
-        if could(&|_| true).is_empty() {
-            continue;
-        }
-        let given = macros.given(texts, &by.name);
-        for name in could(&|part| given.contains(part)) {
-            made.entry(name.to_string()).or_insert(by.file.as_str());
-        }
-    }
-    made
-}
-
-/// Whether these pieces can make up the whole name.
-fn fits(name: &str, pieces: &[Piece], known: &dyn Fn(&str) -> bool) -> bool {
-    let mut starts = BTreeSet::from([0]);
-    for piece in pieces {
-        let mut next = BTreeSet::new();
-        for at in starts {
-            let rest = name.get(at..).unwrap_or_default();
-            match piece {
-                Piece::Text(text) if rest.starts_with(text) => {
-                    next.insert(at + text.len());
-                }
-                Piece::Text(_) => {}
-                Piece::Given => next.extend((1..=rest.len()).filter_map(|end| {
-                    let part = rest.get(..end)?;
-                    known(part).then_some(at + end)
-                })),
-            }
-        }
-        starts = next;
-    }
-    starts.contains(&name.len())
 }
 
 /// With `defined`, the file that defines a name counts too.
@@ -191,11 +147,34 @@ fn names_in<'n>(
 ) -> BTreeSet<&'n str> {
     let known = |word: &str| names.get(word).copied();
     let maybe: BTreeSet<_> = names.iter().copied().filter(|n| text.contains(n)).collect();
+    if !path.ends_with(".json") && text.contains("asm") {
+        let in_asm = in_asm(text);
+        let used: BTreeSet<_> = words(&in_asm).filter_map(known).collect();
+        if !used.is_empty() {
+            return used
+                .into_iter()
+                .chain(in_code(text, names, maybe, defined))
+                .collect();
+        }
+    }
     if maybe.is_empty() {
         return maybe;
     }
     if path.ends_with(".json") {
         return words(text).filter_map(known).collect();
+    }
+    in_code(text, names, maybe, defined)
+}
+
+fn in_code<'n>(
+    text: &str,
+    names: &BTreeSet<&'n str>,
+    maybe: BTreeSet<&'n str>,
+    defined: bool,
+) -> BTreeSet<&'n str> {
+    let known = |word: &str| names.get(word).copied();
+    if maybe.is_empty() {
+        return maybe;
     }
     // A file that can't be followed may well use it.
     let Ok(c) = CSource::scan(text) else {
@@ -209,6 +188,40 @@ fn names_in<'n>(
         all.into_iter().skip(if defines { 2 } else { 0 })
     });
     used.filter_map(known).collect()
+}
+
+/// The assembly inside each `asm("...")` of a C file, with strings next to each other as one.
+fn in_asm(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find("asm") {
+        let before = rest.get(..at).unwrap_or_default().trim_end_matches('_');
+        let starts = !before.bytes().next_back().is_some_and(is_word);
+        rest = rest.get(at + 3..).unwrap_or_default();
+        let mut after = rest.trim_start_matches('_').trim_start();
+        for how in ["__volatile__", "volatile", "inline", "goto"] {
+            after = after.strip_prefix(how).unwrap_or(after).trim_start();
+        }
+        if !starts || !after.starts_with('(') {
+            continue;
+        }
+        let (mut quoted, mut escaped, mut depth) = (false, false, 0_usize);
+        let end = after.char_indices().find(|(_, c)| {
+            let ends = !escaped && *c == '"';
+            escaped = quoted && *c == '\\' && !escaped;
+            quoted ^= ends;
+            if quoted && !ends {
+                out.push(*c);
+            } else if !quoted && !ends && !c.is_whitespace() {
+                out.push(' ');
+                depth += usize::from(*c == '(');
+                depth = depth.saturating_sub(usize::from(*c == ')'));
+            }
+            !quoted && (depth == 0 || *c == ';')
+        });
+        out.push('\n');
+        rest = end.and_then(|(end, _)| after.get(end..)).unwrap_or("");
+    }
+    out
 }
 
 fn incomplete(what: &str) -> AuthoringDiagnostic {

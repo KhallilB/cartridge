@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::commands::statements;
 use super::labels::{first_word, Block, ScriptFile};
-use super::macro_calls::without_macros;
+use super::macro_text::without_macros;
 use super::script_files::{parts, Part, ScriptFiles};
 
 pub(super) struct Order<'s> {

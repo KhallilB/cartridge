@@ -7,6 +7,7 @@ use std::sync::Arc;
 use super::DecompGen3Adapter;
 use crate::sdk::*;
 
+mod event_macros;
 mod event_rules;
 mod every_use;
 mod folder;
@@ -14,6 +15,7 @@ mod hidden_uses;
 mod in_use;
 mod included_uses;
 mod people;
+mod work;
 
 /// A folder held in memory, which also notes what was read.
 #[derive(Default, Clone)]

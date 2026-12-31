@@ -52,7 +52,7 @@ pub(super) fn script_path(source: &Source<'_>, dir: &str, stem: &str) -> String 
 /// Refuses a file whose end is hidden by something never closed, as uses there would be missed.
 pub(super) fn refuse_unclosed(path: &str, text: &str, pory: bool) -> WorkspaceResult<()> {
     let comments: &[&str] = if pory { PORY_COMMENTS } else { ASM_COMMENTS };
-    let comment = mask_and_open(text, comments).1;
+    let comment = mask_and_open(text, comments, false).1;
     let block = || read_pory(text).1.filter(|_| pory);
     let (at, what) = match (comment, block) {
         (Some(at), _) => (at, "comment"),
@@ -70,11 +70,16 @@ const PORY_COMMENTS: &[&str] = &["//", "#"];
 
 /// The same length as `text`, with comments and quoted text blanked out and lines kept.
 pub(super) fn mask(text: &str, line_comments: &[&str]) -> String {
-    mask_and_open(text, line_comments).0
+    mask_and_open(text, line_comments, false).0
+}
+
+/// Like `mask`, but quoted text that could be a name, a number or a command is kept.
+pub(super) fn mask_but_words(text: &str, line_comments: &[&str]) -> String {
+    mask_and_open(text, line_comments, true).0
 }
 
 /// Also gives where a comment that never ends starts.
-fn mask_and_open(text: &str, line_comments: &[&str]) -> (String, Option<usize>) {
+fn mask_and_open(text: &str, line_comments: &[&str], keep_words: bool) -> (String, Option<usize>) {
     let mut out = String::with_capacity(text.len());
     let (mut rest, mut open) = (text, None);
     while let Some(first) = rest.chars().next() {
@@ -94,6 +99,11 @@ fn mask_and_open(text: &str, line_comments: &[&str]) -> (String, Option<usize>) 
             continue;
         };
         let (gone, after) = rest.split_at_checked(hidden).unwrap_or((rest, ""));
+        rest = after;
+        if keep_words && first == '"' && gone.bytes().all(may_be_code) {
+            out.push_str(gone);
+            continue;
+        }
         out.extend(gone.bytes().map(|b| {
             if matches!(b, b'\n' | b'\r') {
                 b as char
@@ -101,9 +111,13 @@ fn mask_and_open(text: &str, line_comments: &[&str]) -> (String, Option<usize>) 
                 ' '
             }
         }));
-        rest = after;
     }
     (out, open)
+}
+
+/// Whether quoted text with this in it can be one part of a command, not what someone says.
+fn may_be_code(byte: u8) -> bool {
+    is_word(byte) || b"\" \t,.+-*|&<>()=\\~!%^".contains(&byte)
 }
 
 /// `'@'` or `'"'`, which starts neither a comment nor quoted text.
@@ -133,11 +147,11 @@ pub(super) fn mask_asm(text: &str) -> String {
 /// Like `mask_asm` but with each `#define` and `#if`, which use names and decide what is built.
 /// Lines a backslash joins are one line here, of the same length.
 pub(super) fn mask_uses(text: &str) -> String {
-    let masked = mask_asm(text);
+    let masked = mask_but_words(text, ASM_COMMENTS);
     let lines = text.split_inclusive('\n').zip(masked.split_inclusive('\n'));
     let shown = lines.map(|(line, masked)| match directive(line) {
-        Some(("define" | "elif" | "else" | "endif", _)) => mask(line, &["@", "//"]),
-        Some((word, _)) if word.starts_with("if") => mask(line, &["@", "//"]),
+        Some(("define" | "elif" | "else" | "endif", _)) => mask_but_words(line, &["@", "//"]),
+        Some((word, _)) if word.starts_with("if") => mask_but_words(line, &["@", "//"]),
         _ => masked.to_string(),
     });
     join_lines(&shown.collect::<String>())

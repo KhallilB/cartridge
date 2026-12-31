@@ -16,6 +16,7 @@ mod in_use;
 mod included_uses;
 mod own_macros;
 mod people;
+mod trainer_lines;
 mod trainers;
 mod work;
 

@@ -1,0 +1,206 @@
+//! How each trainer value is written back, in the C table and in the expansion's party file.
+
+use super::*;
+
+const TABLE: &str = "src/data/trainers.h";
+const PARTIES: &str = "src/data/trainers.party";
+const REFUSED: Option<&str> = Some("UNSUPPORTED_SOURCE_LAYOUT");
+
+fn list(names: &[&str]) -> FieldValue {
+    FieldValue::List(names.iter().map(|n| text(n)).collect())
+}
+
+fn change(field: &str, value: FieldValue) -> AuthoringMutation {
+    update("trainers", "TRAINER_WREN", [(field, value)])
+}
+
+fn refused(folder: &Folder, change: &AuthoringMutation) -> Option<String> {
+    codes(folder.clone().stage(change)).into_iter().next()
+}
+
+fn diver() -> AuthoringMutation {
+    change("trainer_class", text("TRAINER_CLASS_DIVER"))
+}
+
+#[test]
+fn a_value_no_trainer_can_have_is_refused_in_every_layout() {
+    for folder in [emerald(), expansion()] {
+        let schemas = DecompGen3Adapter.schemas(&folder).expect("schemas");
+        let schema = schemas.iter().find(|s| s.id == "trainers").expect("schema");
+        let both = [SchemaOperation::Read, SchemaOperation::Update];
+        assert_eq!(schema.operations, both);
+        for (field, value, code) in [
+            ("hat", text("red"), "UNKNOWN_FIELD"),
+            ("party", text("sParty_Other"), "UNKNOWN_FIELD"),
+            ("items", list(&["ITEM_NONE"; 5]), "CONSTRAINT_VIOLATION"),
+            (
+                "items",
+                list(&["ITEM_NONE", "ITEM_MADE_UP"]),
+                "UNKNOWN_DECOMP_SYMBOL",
+            ),
+        ] {
+            let found = refused(&folder, &change(field, value));
+            assert_eq!(found.as_deref(), Some(code), "{field}");
+        }
+    }
+}
+
+#[test]
+fn each_c_value_is_written_the_way_the_table_has_it() {
+    let items = "{ITEM_LAMP_OIL, ITEM_NONE}";
+    let flags = "= AI_SCRIPT_CHECK_BAD_MOVE";
+    let music = "= F_TRAINER_FEMALE | TRAINER_ENCOUNTER_MUSIC_CALM";
+    let calm = "TRAINER_ENCOUNTER_MUSIC_CALM";
+    for (was, from, to, field, value) in [
+        (items, items, "{ITEM_NONE}", "items", list(&["ITEM_NONE"])),
+        (
+            items,
+            "{ITEM_LAMP_OIL, ITEM_NONE,}",
+            "{ITEM_NONE, ITEM_LAMP_OIL}",
+            "items",
+            list(&["ITEM_NONE", "ITEM_LAMP_OIL"]),
+        ),
+        (items, "{}", "{ITEM_NONE}", "items", list(&["ITEM_NONE"])),
+        (flags, flags, "= 0", "ai_flags", list(&[])),
+        (
+            "= FALSE",
+            "= TRUE",
+            "= FALSE",
+            "double_battle",
+            FieldValue::Bool(false),
+        ),
+        (
+            music,
+            music,
+            "= TRAINER_ENCOUNTER_MUSIC_CALM",
+            "encounter_music_gender",
+            list(&[calm]),
+        ),
+    ] {
+        let mut folder = emerald();
+        folder.edit(TABLE, was, from);
+        let want = folder.text(TABLE).replacen(from, to, 1);
+        folder.stage(&change(field, value)).expect(to);
+        assert_eq!(folder.text(TABLE), want);
+    }
+}
+
+#[test]
+fn music_and_gender_are_read_as_two_names() {
+    let wren = read(&emerald(), "trainers", "TRAINER_WREN");
+    assert_eq!(
+        wren["encounter_music_gender"],
+        list(&["F_TRAINER_FEMALE", "TRAINER_ENCOUNTER_MUSIC_CALM"])
+    );
+}
+
+#[test]
+fn a_c_value_that_is_missing_or_not_plain_text_is_not_written_over() {
+    let on_none = update(
+        "trainers",
+        "TRAINER_NONE",
+        [("trainer_class", text("TRAINER_CLASS_DIVER"))],
+    );
+    assert_eq!(refused(&emerald(), &on_none).as_deref(), REFUSED);
+    let rename = change("trainer_name", text("DORA"));
+    for name in ["_(/* short */ \"WREN\")", "OTHER(\"WREN\")", "_(sName)"] {
+        let mut folder = emerald();
+        folder.edit(TABLE, "_(\"WREN\")", name);
+        assert!(!read(&folder, "trainers", "TRAINER_WREN").contains_key("trainer_name"));
+        assert_eq!(refused(&folder, &rename).as_deref(), REFUSED, "{name}");
+    }
+}
+
+#[test]
+fn words_in_a_party_file_are_read_however_they_are_spaced() {
+    for (from, to) in [
+        ("AI: Check Bad Move", "AI: check - bad  move"),
+        ("AI: Check Bad Move", "AI: Check Bad Move /"),
+        ("AI: Check Bad Move", "AI:\t(Check Bad Move)"),
+    ] {
+        let mut folder = expansion();
+        folder.edit(PARTIES, from, to);
+        let wren = read(&folder, "trainers", "TRAINER_WREN");
+        assert_eq!(wren["ai_flags"], list(&["AI_FLAG_CHECK_BAD_MOVE"]), "{to}");
+    }
+}
+
+#[test]
+fn a_party_file_line_is_filled_in_or_turned_off_in_place() {
+    for (from, to, edit) in [
+        ("Class:\n", "Class: Diver\n", diver()),
+        (
+            "Double Battle: Yes\n",
+            "Double Battle: No\n",
+            change("double_battle", FieldValue::Bool(false)),
+        ),
+    ] {
+        let mut folder = expansion();
+        let old = if from.starts_with("Class") {
+            "Class: Lamplighter\n"
+        } else {
+            "Double Battle: No\n"
+        };
+        folder.edit(PARTIES, old, from);
+        let want = folder.text(PARTIES).replacen(from, to, 1);
+        folder.stage(&edit).expect(to);
+        assert_eq!(folder.text(PARTIES), want);
+    }
+}
+
+#[test]
+fn a_party_file_line_that_would_lose_something_is_left_alone() {
+    let rename = change("trainer_name", text("DORA"));
+    for (from, to, edit) in [
+        ("Name: WREN", "Name: WREN // was DOVE", &rename),
+        ("Name: WREN", "Name: WREN /* was DOVE */", &rename),
+        ("Name: WREN", "Name: WREN\nName: DOVE", &rename),
+        // The words for this name would be read back as another one.
+        (
+            "Name: WREN",
+            "Name: WREN",
+            &change("trainer_class", text("TRAINER_CLASS_SEA__FARER")),
+        ),
+    ] {
+        let mut folder = expansion();
+        folder.put(
+            "include/constants/made_up_classes.h",
+            "#define TRAINER_CLASS_SEA__FARER 9\n",
+        );
+        folder.edit(PARTIES, from, to);
+        assert_eq!(refused(&folder, edit).as_deref(), REFUSED, "{to}");
+    }
+}
+
+#[test]
+fn a_party_file_line_is_added_only_where_the_file_shows_how() {
+    let double = change("double_battle", FieldValue::Bool(true));
+    let mut folder = expansion();
+    folder.edit(PARTIES, "Double Battle: No\n", "");
+    assert_eq!(
+        refused(&folder, &double).as_deref(),
+        REFUSED,
+        "nobody has it"
+    );
+    folder.edit(
+        PARTIES,
+        "=== TRAINER_NONE ===\n",
+        "=== TRAINER_NONE ===\nDouble Battle: No\n",
+    );
+    assert_eq!(refused(&folder, &double), None);
+    folder.edit(PARTIES, "Music: Calm\n", "Battle Type: Singles\n");
+    assert_eq!(
+        refused(&folder, &double).as_deref(),
+        REFUSED,
+        "this one says it another way"
+    );
+}
+
+#[test]
+fn a_line_added_at_the_very_end_of_a_party_file_starts_a_new_one() {
+    let mut folder = expansion();
+    let short = "=== TRAINER_NONE ===\nClass: Diver\n\n=== TRAINER_WREN ===\nName: WREN";
+    folder.put(PARTIES, short);
+    folder.stage(&diver()).expect("stage");
+    assert_eq!(folder.text(PARTIES), format!("{short}\nClass: Diver\n"));
+}

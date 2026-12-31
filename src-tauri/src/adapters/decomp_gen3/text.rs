@@ -135,3 +135,7 @@ pub(super) fn decode(literals: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "text_tests.rs"]
+mod tests;

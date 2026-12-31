@@ -216,3 +216,14 @@ fn a_picture_number_over_one_byte_needs_room_everywhere_it_is_kept() {
     let refused = codes(stage(&folder, NEW, 144));
     assert_eq!(refused, ["NO_SPRITE_NUMBERS_LEFT"]);
 }
+
+#[test]
+fn a_function_above_the_copied_set_up_stays_where_it_is() {
+    let function = "static int Tall(void) { return 32; }\n";
+    let first = "const struct ObjectEventGraphicsInfo gObjectEventGraphicsInfo_MothKeeper = {";
+    let mut folder = edited(INFO, first, &format!("{function}{first}"));
+    folder.apply(&stage(&folder, NEW, 144).expect("stage"));
+    let info = folder.text(INFO);
+    assert_eq!(info.matches("Tall").count(), 1, "{info}");
+    assert!(info.contains(&first.replace("MothKeeper", "FenWarden")));
+}

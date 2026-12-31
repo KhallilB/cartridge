@@ -345,12 +345,24 @@ pub(super) fn statement(
     defines: bool,
 ) -> WorkspaceResult<Range<usize>> {
     let (mut depth, mut start, mut named, mut assigned) = (0_usize, 0, None, false);
+    let mut in_function = false;
     let mut found = Vec::new();
     for (n, token) in source.tokens.iter().enumerate() {
         match token.kind {
             TokenKind::Directive if depth == 0 && named.is_none() => start = n + 1,
-            TokenKind::Mark(b'{') => depth += 1,
-            TokenKind::Mark(b'}') => depth = depth.saturating_sub(1),
+            TokenKind::Mark(b'{') => {
+                if depth == 0 {
+                    in_function = opens_function(source, n);
+                }
+                depth += 1;
+            }
+            TokenKind::Mark(b'}') => {
+                depth = depth.saturating_sub(1);
+                // A function ends here, with no `;`.
+                if depth == 0 && std::mem::take(&mut in_function) {
+                    (start, named, assigned) = (n + 1, None, false);
+                }
+            }
             TokenKind::Mark(b'=') if depth == 0 => assigned = true,
             TokenKind::Name if depth == 0 && !assigned && source.str(token) == name => {
                 named = Some(token.conditions);
@@ -375,6 +387,34 @@ pub(super) fn statement(
         let why = format!("{name} isn't here exactly once, outside any #if");
         vec![unreadable(source.path, 1, why)]
     })
+}
+
+/// The brace follows `name(...)`, and isn't that of a `struct __attribute__((packed)) {`.
+fn opens_function(source: &CSource<'_>, brace: usize) -> bool {
+    let before = source.tokens.get(..brace).unwrap_or_default();
+    let mut depth = 0_usize;
+    let open = before.iter().rposition(|t| {
+        match t.kind {
+            TokenKind::Mark(b')') => depth += 1,
+            TokenKind::Mark(b'(') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0
+    });
+    // Without a `)` right before the brace, this stops at once on some other token.
+    let head = open.filter(|at| {
+        before
+            .get(*at)
+            .is_some_and(|t| t.kind == TokenKind::Mark(b'('))
+    });
+    let mut head = before
+        .get(..head.unwrap_or(0))
+        .unwrap_or_default()
+        .iter()
+        .rev();
+    let is_named = head.next().is_some_and(|t| t.kind == TokenKind::Name);
+    let of_type = |t: &Token| matches!(source.str(t), "struct" | "union" | "enum");
+    is_named && !head.next().is_some_and(of_type)
 }
 
 /// Follows `name[...] = {`, and gives the brace's token number.

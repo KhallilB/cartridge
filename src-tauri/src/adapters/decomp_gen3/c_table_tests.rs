@@ -146,7 +146,30 @@ fn a_statement_is_the_whole_one_that_declares_or_defines_the_name() {
         let span = statement(&source, "gA", defines).expect(text);
         assert_eq!(&text[span], want);
     }
-    let text = "void F(void) { int x = 1; }\nextern int gA[];";
+}
+
+#[test]
+fn a_function_right_above_is_not_part_of_a_statement() {
+    let made = "struct __attribute__((packed)) { int a; } gA = { 1 };";
+    for (above, whole) in [
+        ("void F(void) { int x = 1; }\n", "int gA[] = { 1 };"),
+        (
+            "void F(void) { }\nint G(int b) { return b; }\n",
+            "int gA = 1;",
+        ),
+        ("struct B *F(int (*g)(void)) { return 0; }\n", "int gA = 1;"),
+        ("", "struct A { int a; } gA = { 1 };"),
+        ("", "struct ALIGNED(4) { int a; } gA = { 1 };"),
+        ("", "struct B gA = (struct B) { 1 };"),
+        ("", made),
+    ] {
+        let text = format!("{above}{whole}");
+        let source = CSource::scan("x.h", &text).expect("scan");
+        let span = statement(&source, "gA", true).expect(whole);
+        assert_eq!(&text[span], whole);
+    }
+    let text = "void gA(void) { int x = 1; }\nextern int gB;\nextern int gA[];";
     let source = CSource::scan("x.h", text).expect("scan");
-    assert!(statement(&source, "gA", false).is_ok());
+    let span = statement(&source, "gA", false).expect("the last one");
+    assert_eq!(&text[span], "extern int gA[];");
 }

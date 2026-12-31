@@ -195,7 +195,7 @@ fn rename(source: &Source<'_>, id: &str, name: &str, patches: &mut Patches) -> W
     let c = scan(NAMES, &text)?;
     let names = Table::find(&c, "gMoveNames")?;
     let entry = names
-        .entry(id)?
+        .entry_to_edit(source.symbols()?, id)?
         .ok_or_else(|| names.unclear(0, &format!("{id} has no name here")))?;
     let function = text_function(&c, names.value_tokens(entry))
         .ok_or_else(|| names.unclear(entry.start, "this name isn't written as plain text"))?;

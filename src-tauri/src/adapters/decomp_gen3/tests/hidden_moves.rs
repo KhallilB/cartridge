@@ -121,3 +121,40 @@ fn an_animation_file_with_no_clear_end_is_not_added_to() {
         assert_eq!(changed == [code], code == UNCLEAR, "{changed:?}");
     }
 }
+
+#[test]
+fn a_move_that_something_below_may_set_again_is_not_changed() {
+    let end = "    },\n};\n";
+    let field = "        .pp = 20,\n";
+    let all = "    ALL_MOVES\n};\n";
+    let power = ("power", FieldValue::I32(70));
+    let name = ("name", text("Reeds"));
+    for (path, from, to, change) in [
+        (INFO, end, format!("    }},\n{all}"), power.clone()),
+        (
+            INFO,
+            field,
+            format!("{field}        MORE,\n"),
+            power.clone(),
+        ),
+        (STATS, end, format!("    }},\n{all}"), power.clone()),
+        (STATS, field, format!("{field}        MORE,\n"), power),
+        (NAMES, "};\n", all.into(), name),
+        (TEXTS, "};\n", all.into(), ("description", text("Reeds."))),
+    ] {
+        let mut folder = if path == INFO {
+            expansion_with_moves()
+        } else {
+            emerald_with_moves()
+        };
+        let change = update("moves", "MOVE_FEN_SLAP", [change]);
+        folder.clone().stage(&change).expect("nothing below");
+        let whole = folder.text(path).to_string();
+        let at = whole.rfind(from).expect("there");
+        let (head, tail) = whole.split_at(at);
+        folder.put(path, head.to_string() + &tail.replacen(from, &to, 1));
+        let found = codes(folder.stage(&change));
+        assert_eq!(found, [UNCLEAR], "{path} {to}");
+        read(&folder, "moves", "MOVE_FEN_SLAP");
+    }
+}

@@ -576,7 +576,7 @@ pub(super) fn update(
     let c = scan(path, &text)?;
     let table = Table::find(&c, name)?;
     let entry = table
-        .entry(id.as_str())?
+        .entry_to_edit(source.symbols()?, id.as_str())?
         .ok_or_else(|| unknown_entity("moves", id.as_str()))?;
     let list = table.fields(entry)?;
     let anims = Anims::load(source)?;

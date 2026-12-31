@@ -7,7 +7,8 @@ use super::commands::{closes, command, statements};
 use super::labels::first_word;
 use super::macro_calls::{Call, Macros};
 use super::macro_text::{
-    definitions, directive, fill, pieces, split_args, unquoted, without_macros, Filled, Kind, Macro,
+    definitions, directive, fill, pieces, split_args, unquoted, with_backslashes, without_macros,
+    Filled, Kind, Macro,
 };
 
 /// How many macros inside each other are written out.
@@ -107,12 +108,13 @@ impl<'m> Writer<'m> {
             ".irpc" => given.iter().flat_map(|g| unquoted(g).split("")).collect(),
             _ => given.iter().map(|given| unquoted(given)).collect(),
         };
+        let body = with_backslashes(body, &|arg| arg == *name);
         let mut out = String::new();
         for given in letters.into_iter().filter(|given| !given.is_empty()) {
             if !self.spend(body.len() + given.len()) {
                 break;
             }
-            let filled = fill(body, &mut |arg, _| (arg == *name).then(|| given.into()));
+            let filled = fill(&body, &mut |arg, _| (arg == *name).then(|| given.into()));
             let text = self.keep(filled);
             out.push_str(&self.again(&text));
             out.push('\n');

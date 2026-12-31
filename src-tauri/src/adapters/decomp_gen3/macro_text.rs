@@ -301,7 +301,31 @@ pub(super) fn definitions(masked: &str) -> Vec<Macro> {
         }
     }
     all.extend(open);
+    for found in all.iter_mut().filter(|found| found.body.contains('&')) {
+        found.body = with_backslashes(&found.body, &|name| {
+            found.args.iter().any(|a| a.name == name)
+        });
+    }
     all
+}
+
+/// The same text with `&name&` as `\name\()`, which mean the same.
+pub(super) fn with_backslashes(body: &str, is_arg: &dyn Fn(&str) -> bool) -> String {
+    let mut parts = body.split('&');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    let mut closes = false;
+    for part in parts {
+        let end = part.bytes().position(|b| !is_word(b)).unwrap_or(part.len());
+        let (name, rest) = part.split_at_checked(end).unwrap_or((part, ""));
+        if is_arg(name) {
+            out.push_str(&format!("\\{name}\\(){rest}"));
+            closes = rest.is_empty();
+            continue;
+        }
+        out.extend((!std::mem::take(&mut closes)).then_some('&'));
+        out.push_str(part);
+    }
+    out
 }
 
 fn definition(piece: &str) -> Macro {

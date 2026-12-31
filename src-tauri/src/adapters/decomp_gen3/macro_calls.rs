@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use super::budget::Budget;
 use super::c_uses::Texts;
-use super::commands::{named_value, statements, Command, Commands};
+use super::commands::{is_set, named_value, statements, Command, Commands};
 use super::labels::{after_define, conditions, first_word, join_lines, mask_but_words, words};
 use super::macro_text::{
     c_macro, definitions, split_args, unquoted, with_marks, without_macros, Kind, Macro,
@@ -466,13 +466,11 @@ fn makes_more(found: &Macro) -> bool {
 /// The name a line gives a value, and the value.
 fn value_of(call: &Call<'_>) -> Option<(String, String)> {
     let (first, second) = (call.args.first()?, call.args.get(1));
-    match &*call.name {
-        ".set" | ".equ" | ".equiv" => Some((first.clone(), second?.clone())),
-        name => {
-            let value = first.strip_prefix('=')?.trim();
-            (!value.starts_with('=')).then(|| (name.into(), value.into()))
-        }
+    if is_set(&call.name) {
+        return Some((first.clone(), second?.clone()));
     }
+    let value = first.strip_prefix('=')?.trim_start_matches('=').trim();
+    Some((call.name.clone(), value.into()))
 }
 
 /// These macros, and every one that names one of them or leads to one that does.
@@ -505,7 +503,13 @@ fn call<'m>(made: Option<&'m Macro>, command: &Command<'_>) -> Call<'m> {
     let any = made.filter(|m| m.takes_any).map(|m| m.args.len() - 1);
     let places = made.map_or(&[][..], |m| &m.args);
     let (mut args, mut at) = (Vec::<String>::new(), 0);
-    for arg in &command.args {
+    let given = command.rest.map_or_else(Vec::new, in_angles);
+    let given = if given.is_empty() {
+        &command.args
+    } else {
+        &given
+    };
+    for arg in given {
         // One that takes any gets the rest of the line as it is written.
         if Some(at) == any {
             args.resize(at, String::new());
@@ -545,6 +549,27 @@ fn call<'m>(made: Option<&'m Macro>, command: &Command<'_>) -> Call<'m> {
         written: false,
         in_warp: false,
     }
+}
+
+/// The arguments when some are in `< >`, as `.altmacro` allows. Empty when none are.
+fn in_angles(rest: &str) -> Vec<&str> {
+    let starts = |text: &str| text.trim_start().starts_with('<');
+    if !rest.contains('>') || !split_args(rest).iter().any(|arg| starts(arg)) {
+        return Vec::new();
+    }
+    let (mut all, mut left) = (Vec::new(), rest);
+    while let Some(first) = split_args(left).first().copied() {
+        let at = first.as_ptr() as usize - left.as_ptr() as usize;
+        let end = left.find('>').filter(|_| starts(first));
+        let (arg, end) = match end {
+            Some(end) => (left.get(at + 1..end), end + 1),
+            None => (Some(first), at + first.len()),
+        };
+        all.extend(arg);
+        left = left.get(end..).unwrap_or_default().trim_start();
+        left = left.strip_prefix(',').unwrap_or(left);
+    }
+    all
 }
 
 /// Without its quotes, when they are around all of it and not around each part.

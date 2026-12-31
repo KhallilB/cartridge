@@ -161,6 +161,12 @@ fn defined(statement: &str) -> Option<(&str, &str)> {
     Some((name, text.map_or(rest, |(_, text)| text).trim()))
 }
 
+/// Whether a word gives the name after it a value.
+pub(super) fn is_set(word: &str) -> bool {
+    let all = [".set", ".equ", ".equiv", ".eqv"];
+    all.iter().any(|set| word.eq_ignore_ascii_case(set))
+}
+
 /// `.set NAME, 2`, `NAME = 2`, `#define NAME 2`, or Poryscript's `const NAME = 2`.
 pub(super) fn named_value(line: &str) -> Option<(&str, &str)> {
     if let Some((name, text)) = defined(line) {
@@ -168,9 +174,12 @@ pub(super) fn named_value(line: &str) -> Option<(&str, &str)> {
     }
     let (word, rest) = first_word(line);
     let (name, value) = match word {
-        ".set" | ".equ" => rest.split_once(',')?,
+        set if is_set(set) => rest.split_once(',')?,
         "const" => rest.split_once('=')?,
-        name => (name, rest.trim_start().strip_prefix('=')?),
+        name => (
+            name,
+            rest.trim_start().strip_prefix('=')?.trim_start_matches('='),
+        ),
     };
     Some((name.trim(), value.trim()))
 }

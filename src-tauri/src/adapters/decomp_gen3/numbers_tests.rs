@@ -45,7 +45,7 @@ fn a_long_enum_is_counted() {
 }
 
 #[test]
-fn names_that_multiply_are_given_up_on() {
+fn names_that_multiply_are_worked_out_once() {
     let mut text = String::from("#define A0 1\n");
     for n in 1..=8 {
         let sum = vec![format!("A{}", n - 1); 8].join(" + ");
@@ -54,7 +54,7 @@ fn names_that_multiply_are_given_up_on() {
     let all = symbols(&text);
     let started = std::time::Instant::now();
     assert_eq!(all.number("A3"), Some(512));
-    assert_eq!(all.number("A8"), None);
+    assert_eq!(all.number("A8"), Some(1 << 24));
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
 
@@ -107,4 +107,63 @@ fn asking_for_the_same_number_again_does_not_take_long() {
     }
     let took = started.elapsed();
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
+fn numbers_after_a_macro_call_in_an_enum_are_unknown_until_one_is_set() {
+    for (list, known) in [
+        ("A, PAIR(X) B, C = 7, D", [Some(0), None, Some(7), Some(8)]),
+        (
+            "A, PAIR(X, Y), B, C = 7, D",
+            [Some(0), None, Some(7), Some(8)],
+        ),
+        (
+            "A, PAIR(X = 3) B, C = 7, D",
+            [Some(0), None, Some(7), Some(8)],
+        ),
+        ("A, MORE B, C = 7, D", [Some(0), None, Some(7), Some(8)]),
+        (
+            "A, B\n#ifdef Z\n= 5\n#endif\n, C, D",
+            [Some(0), None, None, None],
+        ),
+        (
+            "A,\n#if 0\nPAIR(X)\n#endif\nB, C\n#ifdef Z\n#endif\n, D",
+            [Some(0), Some(1), Some(2), Some(3)],
+        ),
+    ] {
+        let all = symbols(&format!("enum {{ {list} }};"));
+        assert_eq!(
+            ["A", "B", "C", "D"].map(|name| all.number(name)),
+            known,
+            "{list}"
+        );
+        for inside in ["X", "PAIR", "MORE"] {
+            assert_eq!(all.number(inside), None, "{inside} in {list}");
+        }
+    }
+}
+
+#[test]
+fn a_minus_before_a_negative_number_adds_it() {
+    let all = symbols(
+        "#define A 5\n#define B A - -3\n#define C (A - - -3)\n#define D -A\n#define E (A) - (-3)\n",
+    );
+    let numbers = ["B", "C", "D", "E"].map(|name| all.number(name));
+    assert_eq!(numbers, [Some(8), Some(2), Some(-5), None]);
+}
+
+#[test]
+fn asking_for_every_number_in_a_long_list_does_not_take_long() {
+    let list: String = (0..10_000).map(|n| format!("M{n:05},\n")).collect();
+    let lines = (1..10_000).map(|n| format!("#define M{n:05} (M{:05} + 1)\n", n - 1));
+    let lines = "#define M00000 0\n".to_string() + &lines.collect::<String>();
+    for text in [format!("enum {{ {list} }};"), lines] {
+        let all = symbols(&text);
+        let started = std::time::Instant::now();
+        for (n, name) in all.starting_with("M").enumerate() {
+            assert_eq!(all.number(name), Some(n as i64));
+        }
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    }
 }

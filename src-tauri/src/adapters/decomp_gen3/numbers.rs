@@ -1,72 +1,201 @@
-//! The number each name stands for, where that is the same in every build.
+//! The numbers each name can stand for, which may depend on the build.
+
+use std::collections::BTreeMap;
 
 use super::c_scan::{is_word, CSource, TokenKind};
-use super::symbols::Symbols;
+use super::symbols::{MemberNumber, Symbols, Value};
 
 const MAX_DEPTH: usize = 16;
-/// Sums of sums double at every step, so depth alone doesn't bound the work.
-const MAX_STEPS: usize = 20_000;
+/// Past this many gaps between the numbers a name can have, it counts as unknown.
+const MAX_RANGES: usize = 16;
+
+/// Every number a name can have, as first and last of each run of them, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Numbers(Vec<(i64, i64)>);
+
+/// What has been worked out already, so a long list is counted once.
+#[derive(Debug, Default)]
+pub(super) struct Counted {
+    names: BTreeMap<String, Option<Numbers>>,
+    enums: BTreeMap<usize, Vec<Option<Numbers>>>,
+}
+
+impl Numbers {
+    fn one(number: i64) -> Self {
+        Self(vec![(number, number)])
+    }
+
+    /// The number, when it is the same in every build.
+    fn only(&self) -> Option<i64> {
+        match self.0.as_slice() {
+            [(first, last)] if first == last => Some(*first),
+            _ => None,
+        }
+    }
+
+    fn joined(mut all: Vec<(i64, i64)>) -> Option<Self> {
+        all.sort_unstable();
+        let mut runs: Vec<(i64, i64)> = Vec::new();
+        for (first, last) in all {
+            match runs.last_mut() {
+                Some(run) if first <= run.1.saturating_add(1) => run.1 = run.1.max(last),
+                _ => runs.push((first, last)),
+            }
+        }
+        (runs.len() <= MAX_RANGES).then_some(Self(runs))
+    }
+
+    fn or(mut self, other: Self) -> Option<Self> {
+        self.0.extend(other.0);
+        Self::joined(self.0)
+    }
+
+    pub fn plus(&self, other: &Self) -> Option<Self> {
+        let mut sums = Vec::new();
+        for (a, b) in &self.0 {
+            for (c, d) in &other.0 {
+                sums.push((a.checked_add(*c)?, b.checked_add(*d)?));
+            }
+        }
+        Self::joined(sums)
+    }
+
+    pub fn next(&self) -> Option<Self> {
+        self.plus(&Self::one(1))
+    }
+
+    fn negated(&self) -> Option<Self> {
+        let turned = self.0.iter().rev();
+        let turned = turned.map(|(a, b)| Some((b.checked_neg()?, a.checked_neg()?)));
+        turned.collect::<Option<_>>().map(Self)
+    }
+}
 
 impl Symbols {
-    /// The number a name stands for, or `None` when it isn't a plain sum of known numbers.
+    /// The number a name stands for, when it is the same in every build that has the name.
     pub fn number(&self, name: &str) -> Option<i64> {
-        if let Some(known) = self.numbers.borrow().get(name) {
-            return *known;
-        }
-        let mut steps = MAX_STEPS;
-        let number = self.number_at(name, 0, &mut steps);
-        self.numbers.borrow_mut().insert(name.into(), number);
-        number
+        self.numbers(name)?.only()
     }
 
-    fn number_at(&self, name: &str, depth: usize, steps: &mut usize) -> Option<i64> {
-        // An enum counts up through every earlier name, so follow that chain without recursion.
-        let (mut name, mut added) = (name, 0_i64);
-        loop {
-            *steps = steps.checked_sub(1)?;
-            let known = self.all.get(name)?;
-            if known.depends {
-                return None;
+    /// Every number a name can have, or `None` when one isn't a plain sum of known numbers.
+    pub fn numbers(&self, name: &str) -> Option<Numbers> {
+        self.count(name, 0)
+    }
+
+    fn count(&self, name: &str, depth: usize) -> Option<Numbers> {
+        // Long lists of `(BEFORE + 1)` are followed here, not by recursion.
+        let (mut chain, mut at) = (Vec::new(), name);
+        let mut found = loop {
+            if let Some(known) = self.counted.borrow().names.get(at) {
+                break known.clone();
             }
-            let value = known.value.as_deref()?;
-            let next = value
-                .strip_prefix('(')
-                .and_then(|v| v.strip_suffix(" + 1)"));
-            match next.filter(|n| n.bytes().all(is_word) && self.has(n)) {
-                Some(before) if added < self.all.len() as i64 => {
-                    added += 1;
-                    name = before;
+            chain.push(at);
+            match self.one_before(at) {
+                Some(before) if chain.len() <= self.all.len() => at = before,
+                _ => {
+                    let last = chain.pop();
+                    let found = last.and_then(|last| self.values(last, depth));
+                    self.keep(at, depth, &found);
+                    break found;
                 }
-                _ => return self.sum(value, depth, steps)?.checked_add(added),
             }
+        };
+        for name in chain.into_iter().rev() {
+            found = found.and_then(|n| n.next());
+            self.keep(name, depth, &found);
+        }
+        found
+    }
+
+    /// A failure further in may only mean the search went too deep, so it isn't kept.
+    fn keep(&self, name: &str, depth: usize, found: &Option<Numbers>) {
+        if depth == 0 || found.is_some() {
+            let mut counted = self.counted.borrow_mut();
+            counted.names.insert(name.into(), found.clone());
         }
     }
 
-    fn sum(&self, value: &str, depth: usize, steps: &mut usize) -> Option<i64> {
+    /// `BEFORE`, for a name whose one value is `(BEFORE + 1)`.
+    fn one_before(&self, name: &str) -> Option<&str> {
+        let values = &self.all.get(name)?.values;
+        let (Some(Value::Written(value)), 1) = (values.first(), values.len()) else {
+            return None;
+        };
+        let before = value.strip_prefix("( ")?.strip_suffix(" + 1 )")?;
+        (before.bytes().all(is_word) && self.has(before)).then_some(before)
+    }
+
+    fn values(&self, name: &str, depth: usize) -> Option<Numbers> {
+        let mut all: Option<Numbers> = None;
+        for value in &self.all.get(name)?.values {
+            let these = match value {
+                Value::Written(text) => self.sum(text, depth),
+                Value::Member(list, at) => self.member(*list, *at, depth),
+            }?;
+            all = match all {
+                Some(all) => Some(all.or(these)?),
+                None => Some(these),
+            };
+        }
+        all
+    }
+
+    fn member(&self, list: usize, at: usize, depth: usize) -> Option<Numbers> {
+        let is_new = !self.counted.borrow().enums.contains_key(&list);
+        if is_new {
+            self.count_enum(list, depth);
+        }
+        self.counted.borrow().enums.get(&list)?.get(at)?.clone()
+    }
+
+    fn count_enum(&self, list: usize, depth: usize) {
+        // Kept as it goes, since a value can name an earlier member.
+        self.counted.borrow_mut().enums.insert(list, Vec::new());
+        let mut next = Some(Numbers::one(0));
+        for member in self.enums.get(list).into_iter().flatten() {
+            let this = match &member.number {
+                MemberNumber::Next => next.clone(),
+                MemberNumber::Set(value) => self.sum(value, depth),
+                MemberNumber::Unknown => None,
+            };
+            let after = this.as_ref().and_then(Numbers::next);
+            next = match (after, next) {
+                (Some(after), Some(without)) if member.optional => after.or(without),
+                (after, _) if !member.optional => after,
+                _ => None,
+            };
+            let mut counted = self.counted.borrow_mut();
+            counted.enums.entry(list).or_default().push(this);
+        }
+    }
+
+    fn sum(&self, value: &str, depth: usize) -> Option<Numbers> {
         if depth > MAX_DEPTH {
             return None;
         }
         let source = CSource::scan(value).ok()?;
-        let (mut total, mut sign, mut want_value) = (0_i64, 1_i64, true);
+        let (mut total, mut minus, mut want_value) = (Numbers::one(0), false, true);
         for token in &source.tokens {
             let word = source.str(token);
             let number = match token.kind {
                 TokenKind::Mark(b'(' | b')') => continue,
                 TokenKind::Mark(b'+') if !want_value => {
-                    (sign, want_value) = (1, true);
+                    (minus, want_value) = (false, true);
                     continue;
                 }
                 // A minus before a bracket would need real grouping.
                 TokenKind::Mark(b'-') if !value.contains('(') || self.simple(value) => {
-                    (sign, want_value) = (-1, true);
+                    // A second one in a row turns the number back.
+                    (minus, want_value) = (!(want_value && minus), true);
                     continue;
                 }
-                TokenKind::Number if want_value => parse_number(word)?,
-                TokenKind::Name if want_value => self.number_at(word, depth + 1, steps)?,
+                TokenKind::Number if want_value => Numbers::one(parse_number(word)?),
+                TokenKind::Name if want_value => self.count(word, depth + 1)?,
                 _ => return None,
             };
-            total = total.checked_add(sign.checked_mul(number)?)?;
-            want_value = false;
+            let number = if minus { number.negated()? } else { number };
+            total = total.plus(&number)?;
+            (minus, want_value) = (false, false);
         }
         (!want_value).then_some(total)
     }

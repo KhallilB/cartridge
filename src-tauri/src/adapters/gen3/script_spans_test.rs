@@ -19,6 +19,10 @@ const GOTO: u8 = 0x05;
 const LOCK: u8 = 0x6A;
 const UNKNOWN: u8 = 0xE0;
 
+fn only(span: Range<usize>) -> Vec<Range<usize>> {
+    vec![span]
+}
+
 fn ends_at_edge() -> Game {
     Game::with(|rom, profile| {
         rom[EDGE..].fill(NOP);
@@ -28,7 +32,7 @@ fn ends_at_edge() -> Game {
 
 fn two_ranges() -> Game {
     Game::with(|_, profile| {
-        let mut second = profile.free_space[0].clone();
+        let mut second = profile.free_space[0];
         profile.free_space[0].end = EDGE;
         second.start = EDGE;
         profile.free_space.push(second);
@@ -78,7 +82,7 @@ fn a_script_that_runs_into_free_space_keeps_what_it_runs_there() {
     let mut game = Game::new();
     game.put(FREE - 2, &[NOP, NOP, LOCK, END]);
     game.point(FIRST_SCRIPT, FREE - 2);
-    assert_eq!(game.kept(FREE - 2), (vec![FREE..FREE + 2], Ok(())));
+    assert_eq!(game.kept(FREE - 2), (only(FREE..FREE + 2), Ok(())));
     assert!(game.is_known());
     try_growing_a_party(&game).expect("it was read to its end");
     assert!(!game.opens_with_a_door_at(FREE), "a door on the script");
@@ -101,7 +105,7 @@ fn only_what_matters_to_free_space_has_to_be_read() {
     );
     // It goes on past what was written there.
     game.put(FREE - 1, &[NOP, LOCK]);
-    let kept = (vec![FREE..FREE + 2], Err(Unread::Script));
+    let kept = (only(FREE..FREE + 2), Err(Unread::Script));
     assert_eq!(game.kept(FREE - 1), kept);
 }
 
@@ -110,7 +114,7 @@ fn a_script_that_runs_out_of_free_space_is_read_on() {
     let mut game = ends_at_edge();
     game.put(EDGE - 4, &[LOCK, NOP, NOP, NOP, LOCK, END]);
     game.point(FIRST_SCRIPT, EDGE - 4);
-    assert_eq!(game.kept(EDGE - 4), (vec![EDGE - 4..EDGE], Ok(())));
+    assert_eq!(game.kept(EDGE - 4), (only(EDGE - 4..EDGE), Ok(())));
     assert!(game.is_known());
     try_growing_a_party(&game).expect("it was read to its end");
     assert!(!game.opens_with_a_door_at(EDGE - 8), "a door on the script");
@@ -118,7 +122,7 @@ fn a_script_that_runs_out_of_free_space_is_read_on() {
     game.put(EDGE, &[UNKNOWN]);
     assert_eq!(
         game.kept(EDGE - 4),
-        (vec![EDGE - 4..EDGE], Err(Unread::Script))
+        (only(EDGE - 4..EDGE), Err(Unread::Script))
     );
     // Free space can also be the last thing in the game.
     let mut game = Game::new();
@@ -126,7 +130,7 @@ fn a_script_that_runs_out_of_free_space_is_read_on() {
     game.put(end - 1, &[LOCK]);
     assert_eq!(
         game.kept(end - 1),
-        (vec![end - 1..end], Err(Unread::Script))
+        (only(end - 1..end), Err(Unread::Script))
     );
 }
 
@@ -182,12 +186,12 @@ fn words_and_map_scripts_are_kept_across_the_edge_too() {
     let mut into = Game::new();
     says(&mut into, FREE - 2);
     into.put(FREE - 2, &[0xBB, 0xBB, 0xBC, 0xFF]);
-    assert_eq!(into.kept(0x3000), (vec![FREE..FREE + 2], Ok(())));
+    assert_eq!(into.kept(0x3000), (only(FREE..FREE + 2), Ok(())));
 
     let mut out = ends_at_edge();
     says(&mut out, EDGE - 2);
     out.put(EDGE - 2, &[0xBB, 0xBB, 0xBC, 0xFF]);
-    assert_eq!(out.kept(0x3000), (vec![EDGE - 2..EDGE], Ok(())));
+    assert_eq!(out.kept(0x3000), (only(EDGE - 2..EDGE), Ok(())));
 
     // A map's own scripts, listed across the edge.
     let mut listed = Game::new();

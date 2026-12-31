@@ -66,14 +66,14 @@ fn a_door_used_through_a_borrowing_map_is_not_deleted() {
     let mut folder = with_borrower();
     folder.stage(&door("MAP_ECHO", text("1"))).expect("door");
     let last = delete("map_warps", "MAP_TIDAL_TOWER:1");
-    assert_eq!(codes(folder.stage(&last)), ["WARP_IN_USE"]);
+    assert_eq!(codes(folder.stage(&last)), ["DOOR_STILL_USED"]);
     folder
         .stage(&door("MAP_TIDAL_TOWER", text("0")))
         .expect("door");
     let mut by_script = folder.clone();
     folder.stage(&last).expect("nobody goes there");
     by_script.edit(SCRIPTS, "\tlock\n", "\twarp MAP_ECHO, 1, 3, 3\n");
-    assert_eq!(codes(by_script.stage(&last)), ["WARP_IN_USE"]);
+    assert_eq!(codes(by_script.stage(&last)), ["DOOR_STILL_USED"]);
 }
 
 const NAME_KEEPER: [&str; 2] = [
@@ -195,7 +195,7 @@ fn a_door_a_script_leads_to_is_kept_however_the_line_is_written() {
         } else {
             folder.edit(SCRIPTS, "\tlock\n", lines);
         }
-        codes(folder.stage(&last)) == ["WARP_IN_USE"]
+        codes(folder.stage(&last)) == ["DOOR_STILL_USED"]
     };
     for (lines, want) in [
         ("\tlock; warp MAP_TIDAL_TOWER, 1\n", true),

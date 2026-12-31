@@ -795,7 +795,7 @@ fn door_can_go(source: &Source<'_>, map: &MapFile, index: usize) -> WorkspaceRes
             users.push(file.path.clone());
         }
     }
-    in_use("WARP_IN_USE", "This door, or one after it,", users)
+    in_use("DOOR_STILL_USED", "This door, or one after it,", users)
 }
 
 /// The door in a command such as `warp MAP_X, 2` or `warp MAP_X, 2, 5, 5`, when it is on `maps`.

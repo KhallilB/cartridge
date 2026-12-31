@@ -466,7 +466,7 @@ impl EventList {
 impl EventField {
     fn descriptor(&self) -> FieldDescriptor {
         let (field_type, limits) = match self.check {
-            Check::Across | Check::Down => (FieldType::I16, Some((0, None))),
+            Check::Across | Check::Down => (FieldType::U16, Some((0, None))),
             Check::Number(min, max) => (FieldType::U8, Some((min, Some(max)))),
             Check::Map => (link("maps"), None),
             Check::Script => (link("map_scripts"), None),
@@ -484,7 +484,7 @@ impl EventField {
     /// The value in the type the schema gives it, or `None` when it doesn't fit.
     fn value(&self, text: String) -> Option<FieldValue> {
         Some(match self.descriptor().field_type {
-            FieldType::I16 => FieldValue::I16(text.parse().ok()?),
+            FieldType::U16 => FieldValue::U16(text.parse().ok()?),
             FieldType::U8 => FieldValue::U8(text.parse().ok()?),
             FieldType::EntityRef { .. } => FieldValue::EntityRef(text),
             _ => FieldValue::Text(text),

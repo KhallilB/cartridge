@@ -243,7 +243,7 @@ fn a_door_another_map_leads_to_is_not_deleted() {
     let problems = folder
         .stage(&delete("map_warps", "MAP_TIDAL_TOWER:0"))
         .expect_err("refused");
-    assert_eq!(problems[0].code, "WARP_IN_USE");
+    assert_eq!(problems[0].code, "DOOR_STILL_USED");
     assert!(
         problems[0].message.contains("MAP_HOLLOW_FEN:0"),
         "{}",
@@ -261,7 +261,7 @@ fn a_door_another_map_leads_to_is_not_deleted() {
     folder.edit(HOLLOW, "\"MAP_TIDAL_TOWER\"", "\"MAP_HOLLOW_FEN\"");
     assert_eq!(
         codes(folder.stage(&delete("map_warps", "MAP_TIDAL_TOWER:0"))),
-        ["WARP_IN_USE"]
+        ["DOOR_STILL_USED"]
     );
 }
 
@@ -278,4 +278,25 @@ fn a_door_must_lead_to_a_door() {
         [("dest_map", text("MAP_NOWHERE"))],
     );
     assert_eq!(codes(folder.stage(&map)), ["UNKNOWN_DECOMP_SYMBOL"]);
+}
+
+#[test]
+fn places_have_the_type_they_have_in_a_rom() {
+    let folder = emerald();
+    let schemas = DecompGen3Adapter.schemas(&folder).expect("schemas");
+    for list in ["map_events", "map_warps", "map_triggers", "map_signs"] {
+        let schema = schemas.iter().find(|s| s.id == list).expect(list);
+        for name in ["x", "y"] {
+            let field = schema.fields.iter().find(|f| f.name == name);
+            assert_eq!(
+                field.expect(name).field_type,
+                FieldType::U16,
+                "{list} {name}"
+            );
+        }
+    }
+    assert_eq!(
+        read(&folder, "map_events", "MAP_HOLLOW_FEN:0")["x"],
+        FieldValue::U16(3)
+    );
 }

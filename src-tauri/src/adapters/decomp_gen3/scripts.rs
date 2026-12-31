@@ -10,7 +10,7 @@ use super::labels::{
 };
 use super::layout::EVENT_MACROS;
 use super::macros::{puts_something, Macros};
-use super::old_blocks::{not_owned, own_parts, run_ons, Words};
+use super::old_blocks::{not_owned, own_parts, run_ons, words, Words};
 use super::problem::{keep, problem, unreadable, Details};
 use super::script_write::{label_in_use, write, Content, NewBlock};
 use super::source::{whole_file, MapFile, Source};
@@ -264,6 +264,7 @@ fn target<'s>(
     let (map, label) = match id.map(|id| id.split_once(':').ok_or(id)) {
         Some(Ok((map, label))) => (Some(map.to_string()), Some(label.to_string())),
         Some(Err(label)) => {
+            source.scripts()?;
             let record = read(source, &EntityId(label.into())).map_err(|_| missing())?;
             match record.fields.get("map_id") {
                 Some(FieldValue::EntityRef(map)) => (Some(map.clone()), Some(label.into())),
@@ -701,13 +702,16 @@ impl Compile<'_, '_> {
         }
         let masked = mask_uses(&self.file.text);
         let commands = Commands::read(&self.file.path, &masked);
-        // One with no known number could be someone this bundle adds or deletes.
-        if is_label(actor)
-            && actor.starts_with("LOCALID_")
-            && commands.number(symbols, actor).is_some()
-        {
-            symbols.uses(actor);
-            return Ok(actor.into());
+        let mut words = words(&masked);
+        let named = symbols.uses(actor) || words.any(|(_, word)| word == actor);
+        if is_label(actor) && actor.starts_with("LOCALID_") && named {
+            if commands.number(symbols, actor).is_some() {
+                return Ok(actor.into());
+            }
+            // It could be someone this bundle adds or deletes.
+            let message = format!("The number {actor} stands for can't be worked out.");
+            let fix = "Use the person's id or number instead.";
+            return Err(vec![problem("ACTOR_NOT_FOUND", Some(path), message, fix)]);
         }
         let message = format!("Nobody on {} is {actor:?}.", self.map.id);
         let fix = format!(

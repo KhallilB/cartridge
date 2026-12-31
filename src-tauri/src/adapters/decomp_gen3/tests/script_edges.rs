@@ -138,6 +138,8 @@ fn a_label_in_a_poryscript_file_that_never_closes_is_not_used_again() {
     folder.put("data/maps/TidalTower/scripts.pory", other);
     let found = codes(stage(&mut folder, NEW, &quiet()));
     assert_eq!(found, ["UNSUPPORTED_SOURCE_LAYOUT"]);
+    let found = codes(stage(&mut folder, KEEPER, &quiet()));
+    assert_eq!(found, ["UNSUPPORTED_SOURCE_LAYOUT"], "one already there");
 }
 
 #[test]
@@ -165,6 +167,7 @@ fn a_persons_name_is_taken_only_when_its_number_is_known() {
             .expect("records");
         assert_eq!(moved.len(), usize::from(known), "{line}");
         let found = codes(stage(&mut folder, NEW, &walk("LOCALID_POST")));
-        assert_eq!(found.is_empty(), known, "{line} {found:?}");
+        let refused: &[&str] = if known { &[] } else { &["ACTOR_NOT_FOUND"] };
+        assert_eq!(found, refused, "{line}");
     }
 }

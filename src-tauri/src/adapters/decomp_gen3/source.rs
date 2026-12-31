@@ -299,3 +299,17 @@ fn stopped() -> AuthoringDiagnostic {
 pub(super) fn scan<'a>(path: &'a str, text: &'a str) -> WorkspaceResult<CSource<'a>> {
     CSource::scan(path, text).map_err(|(at, why)| vec![unreadable(path, line_of(text, at), why)])
 }
+
+/// Also knows which macros in it, or in the constants, set more than their own value.
+pub(super) fn scan_to_edit<'a>(
+    source: &Source<'_>,
+    path: &'a str,
+    text: &'a str,
+) -> WorkspaceResult<CSource<'a>> {
+    let mut c = scan(path, text)?;
+    let mut extras = source.symbols()?.macros.clone();
+    extras.add(&c);
+    extras.follow();
+    c.extras = extras;
+    Ok(c)
+}

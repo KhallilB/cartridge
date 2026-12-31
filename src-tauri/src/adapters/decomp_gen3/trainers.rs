@@ -6,7 +6,7 @@ use super::c_table::{find_entry, List, Table};
 use super::c_value;
 use super::edit::Edits;
 use super::problem::{keep, line_of, unreadable};
-use super::source::{scan, whole_file, Source};
+use super::source::{scan, scan_to_edit, whole_file, Source};
 use super::text::decode;
 use super::trainer_party;
 use super::values::*;
@@ -236,7 +236,7 @@ pub(super) fn update(
         (trainer_party::PATH, text, after)
     } else {
         let text = source.read(TABLE)?;
-        let edits = update_c(&text, id, &checked)?;
+        let edits = update_c(source, &text, id, &checked)?;
         let after = edits.apply(&text);
         (TABLE, text, after)
     };
@@ -322,13 +322,14 @@ fn read_c(table: &Table<'_, '_>, list: &List, field: &TrainerField) -> Option<Fi
 }
 
 fn update_c(
+    source: &Source<'_>,
     text: &str,
     id: &EntityId,
     changes: &[(&TrainerField, Checked)],
 ) -> WorkspaceResult<Edits> {
-    let c = scan(TABLE, text)?;
+    let c = scan_to_edit(source, TABLE, text)?;
     let table = Table::find(&c, "gTrainers")?;
-    let entry = table.entry_to_edit(id.as_str())?;
+    let entry = table.entry_to_edit(source.symbols()?, id.as_str())?;
     let entry = entry.ok_or_else(|| unknown_entity("trainers", id.as_str()))?;
     let list = table.fields(entry)?;
     let (mut edits, mut problems) = (Edits::default(), Vec::new());

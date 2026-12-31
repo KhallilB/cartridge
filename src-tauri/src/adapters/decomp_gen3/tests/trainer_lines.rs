@@ -279,11 +279,7 @@ fn a_c_value_that_something_below_may_set_again_is_not_changed() {
             "    },\n    [TRAINER_NONE ... TRAINER_WREN] = {0},\n};\n".into(),
             Some("..."),
         ),
-        (
-            whole,
-            "    },\n    [TRAINER_LAST] = {0},\n};\n".into(),
-            None,
-        ),
+        (whole, "    },\n    [5] = {0},\n};\n".into(), None),
     ] {
         let mut folder = emerald();
         folder.edit(TABLE, from, &to);
@@ -299,4 +295,122 @@ fn a_c_value_that_something_below_may_set_again_is_not_changed() {
         // It can still be looked at.
         read(&folder, "trainers", "TRAINER_WREN");
     }
+}
+
+/// Which line a change is refused for, by a word on it.
+fn refused_for(folder: &Folder, change: &AuthoringMutation, path: &str, word: Option<&str>) {
+    let mut lines = folder.text(path).lines();
+    let want = word.and_then(|word| lines.position(|line| line.contains(word)));
+    let found = folder.clone().stage(change).err().unwrap_or_default();
+    let said: Vec<_> = found
+        .iter()
+        .map(|p| p.constraints["line"].clone())
+        .collect();
+    let want: Vec<_> = want.iter().map(|n| (n + 1).to_string()).collect();
+    assert_eq!(said, want, "{word:?} {found:?}");
+}
+
+const NUMBERS: &str = "#define TRAINER_WREN_B TRAINER_WREN\n#define TRAINER_OTHER 2\n#define TRAINER_ODD (TRAINER_WREN * 2)\n#ifdef DARK\n#define TRAINER_SHIFTS 1\n#else\n#define TRAINER_SHIFTS 2\n#endif\n";
+
+#[test]
+fn a_trainer_listed_again_under_another_name_is_not_changed() {
+    for (key, same) in [
+        ("TRAINER_WREN_B", true),
+        ("1", true),
+        ("TRAINER_NONE + 1", true),
+        ("(TRAINER_WREN)", true),
+        ("TRAINER_SHIFTS", true),
+        // Nobody can say which number these are.
+        ("TRAINER_ODD", true),
+        ("TRAINER_NOWHERE", true),
+        ("TRAINER_OTHER", false),
+        ("TRAINER_WREN + 1", false),
+        ("5", false),
+    ] {
+        let mut folder = emerald();
+        folder.put("include/constants/more.h", NUMBERS);
+        let entry = format!("    [{key}] = {{ .trainerClass = TRAINER_CLASS_LAMPLIGHTER }},\n");
+        folder.edit(TABLE, "\n};\n", &format!("\n{entry}}};\n"));
+        let below = format!("[{key}] =");
+        refused_for(&folder, &diver(), TABLE, same.then_some(&below));
+        read(&folder, "trainers", "TRAINER_WREN");
+        // C keeps the last one, so an earlier one changes nothing.
+        let mut above = emerald();
+        above.put("include/constants/more.h", NUMBERS);
+        above.edit(
+            TABLE,
+            "    [TRAINER_NONE]",
+            &format!("{entry}    [TRAINER_NONE]"),
+        );
+        refused_for(&above, &diver(), TABLE, None);
+    }
+    for (name, same) in [
+        ("TRAINER_WREN_B", true),
+        ("TRAINER_NOWHERE", true),
+        ("TRAINER_OTHER", false),
+    ] {
+        let mut folder = expansion();
+        folder.put("include/constants/more.h", NUMBERS);
+        let again = format!("\n=== {name} ===\nName: WREN\nClass: Lamplighter\n");
+        folder.put(PARTIES, folder.text(PARTIES).to_string() + &again);
+        refused_for(&folder, &diver(), PARTIES, same.then_some(name));
+    }
+    let mut more = expansion();
+    more.put(
+        PARTIES,
+        more.text(PARTIES).to_string() + "\n#include \"more.party\"\n",
+    );
+    refused_for(&more, &diver(), PARTIES, Some("more.party"));
+}
+
+#[test]
+fn a_macro_that_sets_the_same_field_after_a_comma_is_noticed() {
+    let class = "TRAINER_CLASS_LAMPLIGHTER";
+    for (define, value, blocks) in [
+        ("STUFF 0, .trainerClass = CLASS", "STUFF", true),
+        ("STUFF(n) n, .trainerClass = CLASS", "STUFF(1)", true),
+        (
+            "STUFF 0, MORE\n#define MORE 1, .trainerClass = CLASS",
+            "STUFF",
+            true,
+        ),
+        ("STUFF (0), [1] = {0}", "STUFF", true),
+        ("STUFF 0, UNKNOWN", "STUFF", true),
+        ("STUFF 0, .trainerClass = CLASS", "ID(STUFF)", true),
+        // Others next to it are how many of these tables are written.
+        ("STUFF(p) { .a = p }, .partySize = 1", "STUFF(1)", false),
+        ("STUFF F(0, 1)", "STUFF", false),
+        ("STUFF {0, 1}", "STUFF", false),
+        ("STUFF 0, .trainerClass = CLASS", "{ STUFF }", false),
+        ("OTHER 0, .trainerClass = CLASS", "STUFF", false),
+    ] {
+        let define = format!("#define {}\n", define.replace("CLASS", class));
+        for header in [None, Some("include/constants/stuff.h")] {
+            let mut folder = emerald();
+            let ai = ".aiFlags = AI_SCRIPT_CHECK_BAD_MOVE";
+            folder.edit(TABLE, ai, &format!(".aiFlags = {value}"));
+            match header {
+                Some(header) => folder.put(header, define.clone()),
+                None => folder.edit(TABLE, "const struct", &format!("{define}const struct")),
+            }
+            let word = format!(".aiFlags = {value}");
+            refused_for(&folder, &diver(), TABLE, blocks.then_some(&word));
+        }
+    }
+    // Writing over the macro would lose the rest of it.
+    let mut own = emerald();
+    own.edit(
+        TABLE,
+        "const struct",
+        "#define TRAINER_CLASS_ODD 1, .extra = 2\nconst struct",
+    );
+    own.edit(TABLE, &format!("= {class}"), "= TRAINER_CLASS_ODD");
+    refused_for(&own, &diver(), TABLE, Some("= TRAINER_CLASS_ODD"));
+    // One trainer's value can hold the whole of the next one.
+    let mut next = emerald();
+    let define = "#define PAIR { 0 }, [TRAINER_WREN] = { 0 }\nconst struct";
+    next.edit(TABLE, "const struct", define);
+    next.put("include/constants/more.h", NUMBERS);
+    next.edit(TABLE, "\n};\n", "\n    [TRAINER_OTHER] = PAIR,\n};\n");
+    refused_for(&next, &diver(), TABLE, Some("[TRAINER_OTHER]"));
 }

@@ -34,6 +34,11 @@ impl Numbers {
         }
     }
 
+    pub fn meets(&self, other: &Self) -> bool {
+        let meets = |(a, b): &(i64, i64)| other.0.iter().any(|(c, d)| a <= d && c <= b);
+        self.0.iter().any(meets)
+    }
+
     fn joined(mut all: Vec<(i64, i64)>) -> Option<Self> {
         all.sort_unstable();
         let mut runs: Vec<(i64, i64)> = Vec::new();
@@ -175,6 +180,20 @@ impl Symbols {
             true => self.number(text),
             false => self.sum(text, 0)?.only(),
         }
+    }
+
+    /// Whether a build could give two written numbers one value. `None` when nobody can tell.
+    pub fn are_same(&self, a: &str, b: &str) -> Option<bool> {
+        let less = |text: &'_ str| text.strip_suffix(" - 1").map(str::to_string);
+        if let (Some(a), Some(b)) = (less(a), less(b)) {
+            return self.are_same(&a, &b);
+        }
+        let written = |text: &str| match self.has(text) {
+            true => self.numbers(text),
+            false => self.sum(text, 0),
+        };
+        let (x, y) = (written(a)?, written(b)?);
+        Some(x.meets(&y))
     }
 
     fn sum(&self, value: &str, depth: usize) -> Option<Numbers> {

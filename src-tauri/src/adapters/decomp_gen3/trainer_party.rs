@@ -15,6 +15,7 @@ pub(super) const PATH: &str = "src/data/trainers.party";
 /// A trainer's own lines: from below its `===` line to the first blank line.
 struct Section {
     id: String,
+    start: usize,
     lines: Vec<Range<usize>>,
     /// Just past the last of those lines.
     end: usize,
@@ -44,6 +45,7 @@ fn sections(text: &str) -> Vec<Section> {
             inside = true;
             all.push(Section {
                 id: id.trim().into(),
+                start: at,
                 lines: Vec::new(),
                 end,
                 unclear: (conditions > 0).then_some((at, "this trainer depends on #if")),
@@ -166,6 +168,23 @@ pub(super) fn update(
     let (mut edits, mut problems) = (Edits::default(), Vec::new());
     let refuse = |at: usize, why: String| unreadable(PATH, line_of(text, at), why);
     let (masked, open) = mask_comments(text);
+    // The file's tool writes these in order, and C keeps the last one with a number.
+    let later = sections(text).into_iter().filter(|s| s.end > section.end);
+    for other in later.filter(|s| s.id != id) {
+        if symbols.are_same(id, &other.id) != Some(false) {
+            let why = format!("{} may be {id} again, under another name", other.id);
+            return Err(vec![refuse(other.start, why)]);
+        }
+    }
+    let below = masked.get(section.end..).unwrap_or_default();
+    let mut at = section.end;
+    for line in below.split_inclusive('\n') {
+        let word = line.trim_start().strip_prefix('#').map(str::trim_start);
+        if word.is_some_and(|word| word.starts_with("include")) {
+            return Err(vec![refuse(at, format!("this file may set {id} again"))]);
+        }
+        at += line.len();
+    }
     let open = open.map(|at| (at, "this comment never ends"));
     if let Some((at, why)) = open.or(section.unclear) {
         return Err(vec![refuse(at, why.into())]);

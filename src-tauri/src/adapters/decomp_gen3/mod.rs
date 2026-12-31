@@ -1,6 +1,7 @@
 //! Reads and edits pokeemerald, pokeemerald-expansion and pokefirered source folders (ADR-0011).
 
 mod budget;
+mod c_macros;
 mod c_scan;
 mod c_table;
 mod c_uses;

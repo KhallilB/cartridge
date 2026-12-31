@@ -423,8 +423,9 @@ impl<'a> Run<'a> {
                 ..
             } => {
                 let verbs = self.adapter.script_verbs(self.files);
-                let wrong =
-                    check_step_links(&self.planned_operations, &step_links(program, &verbs));
+                let links = step_links(program, &verbs);
+                let mut wrong = check_step_links(&self.planned_operations, &links);
+                wrong.extend(self.only_in_this_bundle(&links));
                 if !wrong.is_empty() {
                     return Err(wrong);
                 }
@@ -487,12 +488,7 @@ impl<'a> Run<'a> {
                     .flatten()
                     .any(holds_ref);
                 if let Some(id) = id.as_ref().filter(|_| !by_ref) {
-                    let same = self.touched.get(&(schema_id.clone(), id.0.clone()));
-                    if same.is_some_and(|was| was.made) {
-                        // This id only exists because of the bundle, which has to use the `$ref`.
-                        let before = self.files.before();
-                        self.adapter.read_entity(&before, schema_id, id)?;
-                    }
+                    self.was_there(schema_id, id)?;
                 }
                 let (key, mut fields) = (self.one_spelling(key)?, self.one_spelling(fields)?);
                 let schema_id = schema_id.clone();
@@ -593,6 +589,30 @@ impl<'a> Run<'a> {
         } else {
             Err(problems)
         }
+    }
+
+    /// Refuses an id that only exists because of the bundle, which has to use the `$ref`.
+    fn was_there(&self, schema_id: &str, id: &EntityId) -> WorkspaceResult<()> {
+        let same = self.touched.get(&(schema_id.to_string(), id.0.clone()));
+        if same.is_some_and(|was| was.made) {
+            let before = self.files.before();
+            self.adapter.read_entity(&before, schema_id, id)?;
+        }
+        Ok(())
+    }
+
+    fn only_in_this_bundle(&self, links: &[StepLink<'_>]) -> Vec<AuthoringDiagnostic> {
+        let mut problems = Vec::new();
+        for link in links {
+            let id = link.given.as_str().map(EntityId::from);
+            let there = id.map(|id| self.was_there(link.target_schema, &id));
+            for mut problem in there.and_then(Result::err).unwrap_or_default() {
+                problem.field_path = Some(link.at.clone());
+                problem.suggested_fix = Some("Use the $ref of the resource that adds it.".into());
+                problems.push(problem);
+            }
+        }
+        problems
     }
 
     /// Refuses one field given twice under two names.

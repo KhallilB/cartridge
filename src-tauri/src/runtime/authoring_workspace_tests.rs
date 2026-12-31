@@ -1009,6 +1009,36 @@ async fn a_script_step_only_takes_a_ref_to_the_kind_it_works_on() {
 }
 
 #[tokio::test]
+async fn a_script_step_names_someone_new_by_ref_and_not_by_the_id_they_will_have() {
+    let studio = Studio::with(emerald()).await;
+    let walk = |actor: Value| {
+        let ops = json!([
+            {"op": "move_actor", "actor": actor, "steps": [{"direction": "down", "count": 1}]},
+            {"op": "end"}
+        ]);
+        json!({"ref": "walk", "kind": "script", "schema_id": "map_scripts",
+            "id": "MAP_HOLLOW_FEN:HollowFen_EventScript_Walk",
+            "program": {"entry": "main", "blocks": [{"label": "main", "ops": ops}]}})
+    };
+    let new = || person("a", 2, keeper());
+    let answer = studio
+        .dry_run(json!([new(), walk(json!("MAP_HOLLOW_FEN:2"))]))
+        .await;
+    let problem = &answer["diagnostics"][0];
+    assert_eq!(answer["ok"], false, "{answer:#}");
+    assert_eq!(problem["code"], "ENTITY_REF_MISSING");
+    assert_eq!(problem["resource_ref"], "walk");
+    assert_eq!(problem["field_path"], "/blocks/0/ops/0/actor");
+    let fix = problem["suggested_fix"].as_str().expect("fix");
+    assert!(fix.contains("$ref"), "{fix}");
+
+    for actor in [json!({"$ref": "a"}), json!("MAP_HOLLOW_FEN:1")] {
+        let answer = studio.dry_run(json!([new(), walk(actor)])).await;
+        assert_eq!(answer["ok"], true, "{answer:#}");
+    }
+}
+
+#[tokio::test]
 async fn a_script_change_shows_only_its_own_lines() {
     let studio = Studio::with(emerald()).await;
     let talk = scripts::program(vec![

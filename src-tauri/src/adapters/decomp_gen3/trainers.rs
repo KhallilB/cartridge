@@ -6,7 +6,7 @@ use super::c_table::{find_entry, List, Table};
 use super::c_value;
 use super::edit::Edits;
 use super::problem::{keep, line_of, unreadable};
-use super::source::{scan, scan_to_edit, whole_file, Source};
+use super::source::{scan, whole_file, Source};
 use super::text::decode;
 use super::trainer_party;
 use super::values::*;
@@ -327,8 +327,8 @@ fn update_c(
     id: &EntityId,
     changes: &[(&TrainerField, Checked)],
 ) -> WorkspaceResult<Edits> {
-    let c = scan_to_edit(source, TABLE, text)?;
-    let table = Table::find(&c, "gTrainers")?;
+    let c = scan(TABLE, text)?;
+    let table = Table::find_to_edit(source, &c, "gTrainers")?;
     let entry = table.entry_to_edit(source.symbols()?, id.as_str())?;
     let entry = entry.ok_or_else(|| unknown_entity("trainers", id.as_str()))?;
     let list = table.fields(entry)?;

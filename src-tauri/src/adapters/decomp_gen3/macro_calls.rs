@@ -74,10 +74,7 @@ pub(super) struct Macros {
 
 impl Macros {
     pub fn of(texts: &Texts, budget: Rc<Budget>) -> Self {
-        let mut macros = Self {
-            budget,
-            ..Self::default()
-        };
+        let mut macros = Self::with(budget);
         let mut bare = false;
         for file in &texts.scripts.files {
             let masked = &file.masked;
@@ -123,6 +120,14 @@ impl Macros {
         }
     }
 
+    /// None yet, for what one C list can use.
+    pub fn with(budget: Rc<Budget>) -> Self {
+        Self {
+            budget,
+            ..Self::default()
+        }
+    }
+
     /// Whether the macro is new.
     fn add(&mut self, mut found: Macro) -> bool {
         found.writes_numbers = found.writes_what_it_is_given();
@@ -143,7 +148,7 @@ impl Macros {
         is_new
     }
 
-    fn add_defines(&mut self, path: &str, text: &str) {
+    pub fn add_defines(&mut self, path: &str, text: &str) {
         for line in text.lines().filter(|l| after_define(l).is_some()) {
             let line = mask_but_words(line, &["//"]);
             if let Some(mut found) = c_macro(&line) {
@@ -162,14 +167,17 @@ impl Macros {
         known.insert(value.into())
     }
 
-    fn find_opens(&mut self) {
+    pub fn find_opens(&mut self) {
         let is_open = |m: &Macro| m.kind == Kind::Call || m.joins || split_args(&m.body).len() != 1;
-        let all = self.c.iter().filter(|(_, all)| all.iter().any(is_open));
+        self.opens = self.leading_to(&is_open);
+        self.joins = self.leading_to(&|m| m.joins);
+    }
+
+    /// Each C macro like this, and each that leads to one.
+    pub fn leading_to(&self, is_like: &dyn Fn(&Macro) -> bool) -> BTreeSet<String> {
+        let all = self.c.iter().filter(|(_, all)| all.iter().any(is_like));
         let all = all.map(|(name, _)| name.clone()).collect();
-        self.opens = reaching(&[&self.c], all, &all_words);
-        let all = self.c.iter().filter(|(_, all)| all.iter().any(|m| m.joins));
-        let all = all.map(|(name, _)| name.clone()).collect();
-        self.joins = reaching(&[&self.c], all, &all_words);
+        reaching(&[&self.c], all, &all_words)
     }
 
     fn find_busy(&mut self) {

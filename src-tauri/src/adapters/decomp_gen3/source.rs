@@ -5,18 +5,21 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::budget::Budget;
+use super::c_macros::Reach;
 use super::c_scan::CSource;
 use super::c_uses::Texts;
 use super::json::Json;
-use super::labels::words;
 use super::layout::{unmatched, Layout, LAYOUTS, MAP_GROUPS};
 use super::macro_calls::Macros;
-use crate::sdk::{AuthoringDiagnostic, DiagnosticSeverity, FilePatch, StagedFiles, WorkspaceFiles, WorkspaceResult};
 use super::made_names::MadeNames;
-use super::problem::{Details, keep, line_of, missing_file, problem, unreadable};
+use super::problem::{keep, line_of, missing_file, problem, unreadable, Details};
 use super::script_files::ScriptFiles;
 use super::symbols::Symbols;
 use super::text::Charmap;
+use crate::sdk::{
+    AuthoringDiagnostic, DiagnosticSeverity, FilePatch, StagedFiles, WorkspaceFiles,
+    WorkspaceResult,
+};
 
 pub(super) struct Source<'f> {
     pub files: &'f dyn WorkspaceFiles,
@@ -28,6 +31,8 @@ pub(super) struct Source<'f> {
     texts: OnceCell<Texts>,
     macros: OnceCell<Macros>,
     made_names: OnceCell<MadeNames>,
+    /// What each C list can use, by its file.
+    reaches: RefCell<BTreeMap<String, Rc<Reach>>>,
     /// Shared by everything that writes macros out or works out what names stand for.
     pub budget: Rc<Budget>,
     /// What a check couldn't be sure of, for the person to look at.
@@ -83,6 +88,7 @@ impl<'f> Source<'f> {
             texts: OnceCell::new(),
             macros: OnceCell::new(),
             made_names: OnceCell::new(),
+            reaches: RefCell::default(),
             budget: Rc::default(),
             notes: RefCell::default(),
         })
@@ -165,6 +171,20 @@ impl<'f> Source<'f> {
         once(&self.made_names, || {
             Ok(MadeNames::find(self.texts()?, self.macros()?))
         })
+    }
+
+    /// Every macro the list in this file can use.
+    pub fn reach(&self, path: &str) -> WorkspaceResult<Rc<Reach>> {
+        if let Some(known) = self.reaches.borrow().get(path) {
+            return Ok(Rc::clone(known));
+        }
+        let reach = Rc::new(Reach::of(self, path, self.texts()?));
+        if reach.may_miss_a_list() {
+            self.note(super::c_uses::list_not_found(path));
+        }
+        let mut reaches = self.reaches.borrow_mut();
+        reaches.insert(path.into(), Rc::clone(&reach));
+        Ok(reach)
     }
 
     /// The map scripts that can be read, to show them or to find one.
@@ -299,33 +319,4 @@ fn stopped() -> AuthoringDiagnostic {
 
 pub(super) fn scan<'a>(path: &'a str, text: &'a str) -> WorkspaceResult<CSource<'a>> {
     CSource::scan(path, text).map_err(|(at, why)| vec![unreadable(path, line_of(text, at), why)])
-}
-
-/// Also knows which macros it can use set more than their own value, or can't be found.
-pub(super) fn scan_to_edit<'a>(
-    source: &Source<'_>,
-    path: &'a str,
-    text: &'a str,
-) -> WorkspaceResult<CSource<'a>> {
-    let mut c = scan(path, text)?;
-    let (symbols, texts) = (source.symbols()?, source.texts()?);
-    let mut extras = symbols.macros.clone();
-    extras.add(&c);
-    let name = path.rsplit('/').next().unwrap_or(path);
-    for (other, text) in texts.c.iter().filter(|(other, _)| other != path) {
-        // Any header could be in reach, but only C code that includes this file.
-        if other.ends_with(".h") || (other.ends_with(".c") && text.contains(name)) {
-            extras.add_from(text);
-        }
-    }
-    let mut lost = extras.not_found(&c, symbols);
-    for (other, text) in &texts.c {
-        if other != path && !lost.is_empty() {
-            words(text).for_each(|word| _ = lost.remove(word));
-        }
-    }
-    extras.refuse(lost);
-    extras.follow();
-    c.extras = extras;
-    Ok(c)
 }

@@ -3,8 +3,6 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use super::c_macros::Extras;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TokenKind {
     Name,
@@ -40,8 +38,6 @@ pub(super) struct CSource<'a> {
     pub path: &'a str,
     pub text: &'a str,
     pub tokens: Vec<Token>,
-    /// What macros in this file or a header set past a comma, when that was looked up.
-    pub extras: Extras,
 }
 
 /// Why a file couldn't be split into tokens, and where.
@@ -98,12 +94,7 @@ impl<'a> CSource<'a> {
                 built: Built::Always,
             });
         }
-        let mut source = Self {
-            path,
-            text,
-            tokens,
-            extras: Extras::default(),
-        };
+        let mut source = Self { path, text, tokens };
         source.count_conditions()?;
         source.mark_built();
         Ok(source)

@@ -1,6 +1,7 @@
 //! How each trainer value is written back, in the C table and in the expansion's party file.
 
 use super::*;
+use crate::adapters::decomp_gen3::c_uses::MOST_FILES;
 
 const TABLE: &str = "src/data/trainers.h";
 const PARTIES: &str = "src/data/trainers.party";
@@ -516,6 +517,238 @@ fn a_macro_that_may_set_the_class_again_is_found_wherever_it_is() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// What it is, what is changed in the list, what other files get, and whether it is refused.
+type Row<'a> = (&'a str, (&'a str, &'a str), &'a [(&'a str, &'a str)], bool);
+
+/// One row for each way a trainer's list and its macros can reach each other.
+#[test]
+fn macros_are_found_by_following_includes_and_written_out() {
+    let party = ("NO_ITEM_DEFAULT_MOVES(", "PARTY_OF(");
+    let odd = (".doubleBattle = FALSE", ".doubleBattle = odd");
+    let same = (
+        ".doubleBattle = FALSE",
+        ".doubleBattle = SAME(1, .trainerClass = 3)",
+    );
+    let as_is = (".doubleBattle", ".doubleBattle");
+    let sets = "#define PARTY_OF(p) { .NoItemDefaultMoves = p }, .trainerClass = 3\n";
+    let plain = "#define PARTY_OF(p) { .NoItemDefaultMoves = p }\n";
+    let gets = "#include \"data/all.h\"\n";
+    let all = ("src/data/all.h", "#include \"trainers.h\"\n");
+    let far = format!("{sets}{gets}");
+    let near = |file: &str| format!("#include \"{file}\"\n#include \"data/trainers.h\"\n");
+    let (inc, def, lib) = (
+        near("data/parties.inc"),
+        near("parties.def"),
+        near("parties.h"),
+    );
+    let rows: &[Row<'_>] = &[
+        (
+            "the C file gets the list from a header",
+            party,
+            &[("src/data.c", &far), all],
+            true,
+        ),
+        (
+            "the same, and it sets nothing more",
+            party,
+            &[("src/data.c", &far.replace(sets, plain)), all],
+            false,
+        ),
+        (
+            "in a .inc the C file includes",
+            party,
+            &[("src/data.c", &inc), ("src/data/parties.inc", sets)],
+            true,
+        ),
+        (
+            "in a .inc, and it sets nothing more",
+            party,
+            &[("src/data.c", &inc), ("src/data/parties.inc", plain)],
+            false,
+        ),
+        (
+            "in a .def the C file includes",
+            party,
+            &[("src/data.c", &def), ("src/parties.def", sets)],
+            true,
+        ),
+        (
+            "in a header of a library",
+            party,
+            &[("src/data.c", &lib), ("gflib/parties.h", sets)],
+            true,
+        ),
+        (
+            "in a header of a library, nothing more",
+            party,
+            &[("src/data.c", &lib), ("gflib/parties.h", plain)],
+            false,
+        ),
+        (
+            "nowhere, and a comment names it",
+            party,
+            &[("src/other.c", "// PARTY_OF is gone\n")],
+            true,
+        ),
+        (
+            "nowhere, and another file uses it",
+            party,
+            &[("src/other.c", "int a = PARTY_OF(1);\n")],
+            true,
+        ),
+        (
+            "only in a comment of a header",
+            party,
+            &[("include/a.h", &format!("/*\n{plain}*/\n"))],
+            true,
+        ),
+        (
+            "only where no build looks",
+            party,
+            &[("include/a.h", &format!("#if 0\n{plain}#endif\n"))],
+            true,
+        ),
+        (
+            "in a file whose name is a macro",
+            party,
+            &[("src/data.c", &format!("{sets}#include LIST\n"))],
+            true,
+        ),
+        (
+            "a bracket inside another field",
+            (".items = {ITEM_LAMP_OIL", ".items = {ENDS"),
+            &[(
+                "include/a.h",
+                "#define ENDS 1 }, .trainerClass = 3, .items = { 1\n",
+            )],
+            true,
+        ),
+        (
+            "only in a C file without the list",
+            party,
+            &[("src/other.c", plain)],
+            true,
+        ),
+        (
+            "a plain comma",
+            odd,
+            &[("include/a.h", "#define odd 1, .trainerClass = 3\n")],
+            true,
+        ),
+        (
+            "a comma from another macro",
+            odd,
+            &[(
+                "include/a.h",
+                "#define COMMA ,\n#define odd 1 COMMA .trainerClass = 3\n",
+            )],
+            true,
+        ),
+        (
+            "a comma it is given",
+            same,
+            &[("include/a.h", "#define SAME(...) __VA_ARGS__\n")],
+            true,
+        ),
+        (
+            "one of what it is given",
+            (same.0, ".doubleBattle = SAME(1, 2)"),
+            &[("include/a.h", "#define SAME(a, b) b\n")],
+            false,
+        ),
+        (
+            "another field renamed",
+            as_is,
+            &[("include/a.h", "#define partyFlags trainerClass\n")],
+            false,
+        ),
+        (
+            "a field below renamed",
+            as_is,
+            &[("include/a.h", "#define doubleBattle trainerClass\n")],
+            true,
+        ),
+        (
+            "a field below renamed to something else",
+            as_is,
+            &[("include/a.h", "#define doubleBattle isDouble\n")],
+            false,
+        ),
+        (
+            "a joined field",
+            odd,
+            &[("include/a.h", "#define odd 1, .trainer##Class = 3\n")],
+            true,
+        ),
+        (
+            "defined twice",
+            odd,
+            &[(
+                "include/a.h",
+                "#define odd 1\n#undef odd\n#define odd 1, .trainerClass = 3\n",
+            )],
+            true,
+        ),
+        (
+            "a comma in brackets",
+            odd,
+            &[("include/a.h", "#define odd (1, 2)\n")],
+            false,
+        ),
+        (
+            "itself without end",
+            (odd.0, ".doubleBattle = LOOP(1)"),
+            &[(
+                "include/a.h",
+                "#define LOOP(x) POOL(x)\n#define POOL(x) LOOP(x)\n",
+            )],
+            true,
+        ),
+        (
+            "another that is nowhere",
+            (odd.0, ".doubleBattle = WRAP(1)"),
+            &[("include/a.h", "#define WRAP(x) GONE(x)\n")],
+            true,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, (from, to), files, stops) in rows {
+        let mut folder = emerald();
+        folder.edit(TABLE, from, to);
+        for (path, text) in *files {
+            let old = folder.files.get(*path).cloned().unwrap_or_default();
+            folder.put(path, String::from_utf8(old).expect("text") + text);
+        }
+        let got = refused(&folder, &diver());
+        if got.is_some() != *stops {
+            wrong.push(format!("{what}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_project_with_too_many_files_is_refused_for_that_reason_alone() {
+    let mut folder = emerald();
+    for n in 0..MOST_FILES {
+        let picture = format!("extern const u32 gPicture{n}[];\n");
+        folder.put(&format!("src/data/graphics/more/{n}.h"), picture);
+    }
+    folder.put("src/data.c", "#include \"data/trainers.h\"\n");
+    let staged = folder
+        .stage(&diver())
+        .expect("the headers it needs are read first");
+    assert_eq!(notes(Ok(staged)), [] as [&str; 0]);
+    folder.edit(TABLE, "NO_ITEM_DEFAULT_MOVES(", "PARTY_OF(");
+    let hidden = "#define PARTY_OF(p) { .NoItemDefaultMoves = p }\n";
+    folder.put("src/data/graphics/more/z/last.h", hidden);
+    let problems = folder.stage(&diver()).expect_err("refused");
+    let said: String = problems.iter().map(|p| p.message.as_str()).collect();
+    assert!(said.contains("PARTY_OF"), "{said}");
+    assert!(said.contains("not every file could be searched"), "{said}");
+    assert!(!said.contains("may set more"), "{said}");
+}
+
 #[test]
 fn a_party_file_whose_words_could_mean_something_else_is_not_changed() {
     let macros = "#define Lamplighter Diver\n";
@@ -565,4 +798,18 @@ fn a_party_file_whose_words_could_mean_something_else_is_not_changed() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_list_macro_that_grows_forever_is_given_up_on() {
+    let mut macros = String::from("#define GROW0(x) x, x\n");
+    for n in 1..60 {
+        macros += &format!("#define GROW{n}(x) GROW{0}(GROW{0}(x))\n", n - 1);
+    }
+    let mut folder = emerald();
+    folder.put("include/grow.h", macros);
+    folder.edit(TABLE, ".doubleBattle = FALSE", ".doubleBattle = GROW59(1)");
+    let problems = folder.stage(&diver()).expect_err("refused");
+    let said = &problems[0].message;
+    assert!(said.contains("couldn't be written out in full"), "{said}");
 }

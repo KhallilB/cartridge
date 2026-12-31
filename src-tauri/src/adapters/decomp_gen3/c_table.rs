@@ -1,10 +1,12 @@
 //! Finds one initializer in a C file, and the span of each value in it.
 
 use std::ops::Range;
+use std::rc::Rc;
 
-use super::c_macros::{outside_braces, Extra};
+use super::c_macros::{Extra, Reach};
 use super::c_scan::{CSource, Token, TokenKind};
 use super::problem::{line_of, unreadable};
+use super::source::Source;
 use super::symbols::Symbols;
 use crate::sdk::{AuthoringDiagnostic, WorkspaceResult};
 
@@ -13,6 +15,8 @@ use crate::sdk::{AuthoringDiagnostic, WorkspaceResult};
 pub(super) struct Entry {
     pub key: Option<String>,
     key_at: usize,
+    /// The number of its first token.
+    first: usize,
     pub value: Range<usize>,
     /// Token numbers of the value.
     tokens: Range<usize>,
@@ -28,13 +32,15 @@ pub(super) struct List {
     conditions: usize,
     /// Where something starts that may set any key: a macro, a range of keys, an `#include`.
     unclear: Vec<usize>,
-    /// Each macro in a value that sets something more, and where it is.
+    /// Each value that sets something more, and where it starts, once that was looked up.
     extras: Vec<(usize, Extra)>,
 }
 
 pub(super) struct Table<'s, 'a> {
     pub source: &'s CSource<'a>,
     pub list: List,
+    /// What its macros stand for, when it is read to be changed.
+    uses: Option<(Rc<Reach>, &'s Symbols)>,
 }
 
 impl<'s, 'a> Table<'s, 'a> {
@@ -67,7 +73,29 @@ impl<'s, 'a> Table<'s, 'a> {
         }
         let list = read_list(source, open)
             .ok_or_else(|| refuse(start, format!("{name} can't be followed to its end")))?;
-        Ok(Self { source, list })
+        Ok(Self {
+            source,
+            list,
+            uses: None,
+        })
+    }
+
+    /// Like `find`, and looks up which values set more than one field.
+    pub fn find_to_edit(
+        folder: &'s Source<'_>,
+        source: &'s CSource<'a>,
+        name: &str,
+    ) -> WorkspaceResult<Self> {
+        let table = Self::find(source, name)?;
+        let uses = Some((folder.reach(source.path)?, folder.symbols()?));
+        Ok(Self { uses, ..table })
+    }
+
+    fn extra(&self, entry: &Entry) -> Option<(usize, Extra)> {
+        let (reach, symbols) = self.uses.as_ref()?;
+        let item = self.source.tokens.get(entry.first..entry.tokens.end)?;
+        let extra = reach.extra(symbols, self.source, item)?;
+        Some((entry.value.start, extra))
     }
 
     /// The one entry for `key`. It may have `#if` inside, which `find_entry` checks per field.
@@ -81,17 +109,20 @@ impl<'s, 'a> Table<'s, 'a> {
             return Ok(None);
         };
         let below = |at: usize| at >= found.value.start;
-        let macros = self.list.extras.iter().map(|(at, _)| *at);
         let named = self.list.entries.iter().filter_map(|other| {
             let name = other.key.as_deref().filter(|name| *name != key)?;
             // Another name for the same number is the same entry.
             (symbols.are_same(key, name) != Some(false)).then_some(other.key_at)
         });
         let unclear = self.list.unclear.iter().copied();
-        let first = unclear.chain(macros).chain(named).filter(|at| below(*at));
-        match first.min() {
-            Some(at) => Err(set_again(self.source, at, key)),
-            None => Ok(Some(found)),
+        let first = unclear.chain(named).filter(|at| below(*at)).min();
+        let mut from_here = self.list.entries.iter().filter(|e| below(e.value.start));
+        let extra = from_here.find_map(|e| Some((e.key_at, self.extra(e)?.1)));
+        match (first, extra) {
+            (Some(at), Some((more, _))) if at <= more => Err(set_again(self.source, at, key, None)),
+            (_, Some((at, extra))) => Err(set_again(self.source, at, key, extra.unclear)),
+            (Some(at), None) => Err(set_again(self.source, at, key, None)),
+            (None, None) => Ok(Some(found)),
         }
     }
 
@@ -99,11 +130,15 @@ impl<'s, 'a> Table<'s, 'a> {
     pub fn fields(&self, entry: &Entry) -> WorkspaceResult<List> {
         let start = entry.value.start;
         let first = self.source.tokens.get(entry.tokens.start);
-        first
+        let list = first
             .filter(|t| t.kind == TokenKind::Mark(b'{'))
             .and_then(|_| read_list(self.source, entry.tokens.start))
             .filter(|list| list.close.checked_add(1) == Some(entry.tokens.end))
-            .ok_or_else(|| self.unclear(start, "this isn't a plain { .field = value } list"))
+            .ok_or_else(|| self.unclear(start, "this isn't a plain { .field = value } list"));
+        let mut list = list?;
+        let extras = list.entries.iter().filter_map(|entry| self.extra(entry));
+        list.extras = extras.collect();
+        Ok(list)
     }
 
     pub fn unclear(&self, at: usize, why: &str) -> Vec<AuthoringDiagnostic> {
@@ -150,21 +185,35 @@ fn set_last(source: &CSource<'_>, list: &List, entry: &Entry, key: &str) -> Work
     // Writing over the entry's own macro would lose everything else it sets.
     let macros = macros.filter(|(at, extra)| own(*at) || (below(*at) && extra.may_set(key)));
     let unclear = list.unclear.iter().copied().filter(|at| below(*at));
-    match unclear.chain(macros.map(|(at, _)| *at)).min() {
-        Some(at) if own(at) => {
-            let why = format!("the value of {key} may set more than {key}");
+    let macros = macros.map(|(at, extra)| (*at, extra.unclear.clone()));
+    let first = unclear.map(|at| (at, None)).chain(macros);
+    match first.min_by_key(|(at, _)| *at) {
+        Some((at, why)) if own(at) => {
+            let why = why.unwrap_or_else(|| format!("may set more than {key}"));
+            let why = format!("the value of {key} {why}");
             Err(vec![unreadable(source.path, line_of(source.text, at), why)])
         }
-        Some(at) => Err(set_again(source, at, key)),
+        Some((at, why)) => Err(set_again(source, at, key, why)),
         None => Ok(()),
     }
 }
 
-fn set_again(source: &CSource<'_>, at: usize, key: &str) -> Vec<AuthoringDiagnostic> {
+fn set_again(
+    source: &CSource<'_>,
+    at: usize,
+    key: &str,
+    why: Option<String>,
+) -> Vec<AuthoringDiagnostic> {
     let line = line_of(source.text, at);
     let what = source.text.get(at..).and_then(|rest| rest.lines().next());
     let what = what.unwrap_or_default().trim_end();
-    let why = format!("{what} may set {key} again");
+    let why = match why {
+        Some(why) => format!(
+            "{} {why}. It may set {key} again",
+            what.trim_end_matches(',')
+        ),
+        None => format!("{what} may set {key} again"),
+    };
     vec![unreadable(source.path, line, why)]
 }
 
@@ -221,7 +270,7 @@ fn opening_brace(tokens: &[Token], name: usize) -> Option<usize> {
 fn read_list(source: &CSource<'_>, open: usize) -> Option<List> {
     let tokens = &source.tokens;
     let conditions = tokens.get(open)?.conditions;
-    let (mut entries, mut unclear, mut extras) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut entries, mut unclear) = (Vec::new(), Vec::new());
     let mut at = open.checked_add(1)?;
     loop {
         // `#` lines between entries belong to neither.
@@ -236,7 +285,7 @@ fn read_list(source: &CSource<'_>, open: usize) -> Option<List> {
                 close: at,
                 conditions,
                 unclear,
-                extras,
+                extras: Vec::new(),
             });
         }
         let end = end_of_value(tokens, at)?;
@@ -247,14 +296,10 @@ fn read_list(source: &CSource<'_>, open: usize) -> Option<List> {
         let whole = (!is_clear).then_some(at);
         let unsure = whole.or_else(|| Some(value + second_word(tokens.get(value..end)?)?));
         unclear.extend(unsure.and_then(|n| tokens.get(n)).map(|t| t.span.start));
-        let names = outside_braces(tokens.get(value..end)?);
-        extras.extend(names.filter_map(|t| {
-            let extra = source.extras.get(source.str(t))?;
-            Some((t.span.start, extra.clone()))
-        }));
         entries.push(Entry {
             key,
             key_at: tokens.get(at)?.span.start,
+            first: at,
             value: tokens.get(value)?.span.start..tokens.get(end.checked_sub(1)?)?.span.end,
             tokens: value..end,
             plain: part.iter().all(|t| t.kind != TokenKind::Directive),

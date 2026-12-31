@@ -93,20 +93,34 @@ fn in_commands<'a, 'n>(
     })
 }
 
-/// The same for a statement in C.
+/// The same for each item in C.
 fn in_code<'a, 'n>(
     macros: &Macros,
     path: &str,
     shown: &str,
     some: &'a [Name<'n>],
 ) -> Option<&'a Name<'n>> {
-    shown.split(';').find_map(|statement| {
-        let own = |(name, _): &&Name<'_>| words(statement).any(|word| word == name);
+    items(shown).find_map(|item| {
+        let own = |(name, _): &&Name<'_>| words(item).any(|word| word == name);
         let own = some.iter().find(own)?;
         macros.budget.start();
         let mut writer = Writer::new(macros, path, false);
-        let ways = writer.in_c(statement);
+        let ways = writer.in_c(item);
         let moved = |way: &String| some.iter().any(|(name, _)| moves(way, name, true));
         (writer.unclear || ways.iter().any(moved)).then_some(own)
+    })
+}
+
+/// Each part of C code that nothing outside brackets divides, so what is beside it doesn't count.
+fn items(shown: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0_usize;
+    shown.split(move |letter| {
+        match letter {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ';' => depth = 0,
+            _ => {}
+        }
+        depth == 0 && matches!(letter, ';' | ',' | '{' | '}')
     })
 }

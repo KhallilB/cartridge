@@ -56,6 +56,14 @@ fn every_way_to_use_a_part_of_a_script_counts() {
     let goto = "Extra::\n\tgoto HollowFen_EventScript_Keeper_Done\n\tend\n";
     let finish = "\t.macro finish what:req\n\tgoto \\what\\()_Done\n\t.endm\n";
     let offset: &[&str] = &["SCRIPT_USED_BY_OFFSET"];
+    // Six settings with two values each can be put together in 64 ways.
+    let two = |n: usize| {
+        format!("#if NEW\n#define ODD_{n}(x) (x)\n#else\n#define ODD_{n}(x) 0\n#endif\n")
+    };
+    let settings: String = (0..6).map(two).collect();
+    let odd: String = (0..6).map(|n| format!(".f{n} = ODD_{n}({n}), ")).collect();
+    let beside =
+        format!("struct A all[] = {{ {{ {odd}.script = HollowFen_EventScript_Keeper, }}, }};\n");
     check(
         KEEPER,
         &[
@@ -86,6 +94,7 @@ fn every_way_to_use_a_part_of_a_script_counts() {
             ("a place a C macro works out", &[(HEADER, "#define FAR(x) (&(x)[5])\n"), ("src/a.c", "const u8 *a = FAR(HollowFen_EventScript_Keeper);\n")], offset),
             ("a place from another name", &[(EXTRA, "\t.set Far, HollowFen_EventScript_Keeper\n\t.4byte Far + 5\n")], offset),
             ("a macro that uses it as it is", &[(MACROS, "\t.macro near what\n\t.4byte \\what\n\t.endm\n"), (EXTRA, "\tnear HollowFen_EventScript_Keeper\n")], &[]),
+            ("beside settings that depend on the build", &[(HEADER, &settings), ("src/a.c", &beside)], &[]),
             ("a file that isn't there", &[(EXTRA, INCLUDE)], &["C_SEARCH_INCOMPLETE"]),
         ],
     );

@@ -77,7 +77,8 @@ fn the_tile_rule_is_found_in_any_makefile_the_build_includes() {
     gone.put("Makefile", include);
     assert_eq!(codes(stage(&gone)), ["UNSUPPORTED_SOURCE_LAYOUT"]);
     gone.put("Makefile", "-include more.mk\n");
-    assert_eq!(notes(stage(&gone)), ["SHARED_PALETTE_SLOT"]);
+    let said = ["SHARED_PALETTE_SLOT", "BUILD_RULES_NOT_CHECKED"];
+    assert_eq!(notes(stage(&gone)), said);
 }
 
 #[test]

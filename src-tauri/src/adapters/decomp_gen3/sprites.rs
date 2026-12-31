@@ -86,7 +86,7 @@ pub(super) fn stage(
     let mut patches = files.copy(source, &like, &name)?;
 
     let mut added = constants::add(source, CONSTANTS, COUNT, &name.id)?;
-    c_uses::add_numbered(source, &[PREFIX, TAG], &mut added.symbols);
+    c_uses::add_numbered(source, &[PREFIX, TAG], &mut added.symbols)?;
     let unknown = has_room(source, &added.symbols, &name.id, added.number)?;
     let mut constants_text = added.text;
     let known = added.symbols;
@@ -350,16 +350,9 @@ impl<'a> Files<'a> {
         );
 
         let new = [&name.id, &name.tag, &pixels, &colours, &frames, &info];
-        let taken = c_uses::taken(source, &new.map(String::as_str).into());
-        if let Some((name, path)) = taken.first_key_value() {
-            let message = format!("{path} already uses the name {name}.");
-            let taken = problem(
-                "SPRITE_NAME_TAKEN",
-                Some("/id"),
-                message,
-                "Use another name.",
-            );
-            return Err(vec![taken.with("file", path)]);
+        let new = new.map(String::as_str).into();
+        if let Some((name, path)) = c_uses::first_taken(source, &new)? {
+            return Err(vec![taken(&path, &name)]);
         }
 
         let mut pictures = Edits::default();
@@ -600,13 +593,23 @@ fn copy_rule(
         parts.next().unwrap_or_default(),
     );
     let target = format!("/{folder}/{stem}.4bpp");
-    let (mut found, mut unclear) = (Vec::new(), None);
-    for (path, text) in makefiles(source, &target)? {
+    let (mut found, mut unclear, mut for_all) = (Vec::new(), None, false);
+    let (all, surely_all) = makefiles(source, &target)?;
+    for (path, text) in all {
         let mut at = 0;
         for line in text.split_inclusive('\n') {
             match names_target(line, &target) {
                 Some(true) => found.push((path.clone(), text.clone(), at)),
                 Some(false) => unclear = Some((path.clone(), line_of(&text, at))),
+                None => {}
+            }
+            for_all |= names_target(line, &format!("/{folder}/%.4bpp")) == Some(true);
+            match names_new(line, folder, file) {
+                Some(true) => return Err(vec![taken(&path, &format!("{file}.4bpp"))]),
+                Some(false) => {
+                    let why = format!("names {file}, which may be a rule for the new picture");
+                    source.note(rules_not_checked(&path, line_of(&text, at), &why, file));
+                }
                 None => {}
             }
             at += line.len();
@@ -623,6 +626,9 @@ fn copy_rule(
     let [(path, text, at)] = found.as_slice() else {
         let twice = format!("{target} has more than one rule");
         return if found.is_empty() {
+            if surely_all && !for_all {
+                source.note(no_rule(&target));
+            }
             Ok(None)
         } else {
             refuse(
@@ -656,9 +662,15 @@ fn copy_rule(
     Ok(Some((path.to_string(), text)))
 }
 
-/// Each makefile, with those that it or another one includes by a plain name.
-fn makefiles(source: &Source<'_>, target: &str) -> WorkspaceResult<BTreeMap<String, String>> {
-    let mut found = BTreeMap::new();
+/// Each makefile, with those that it or another one includes by a plain name, and whether
+/// that is all of them.
+fn makefiles(
+    source: &Source<'_>,
+    target: &str,
+) -> WorkspaceResult<(BTreeMap<String, String>, bool)> {
+    let (mut found, mut all) = (BTreeMap::new(), true);
+    let made = target.rsplit('/').next().unwrap_or(target);
+    let why = "includes files Cartridge can't work out, so it didn't check them for a rule that builds the picture";
     let roots = RULES.iter().map(|path| (path.to_string(), None));
     let mut next: Vec<(String, Option<(String, usize)>)> = roots.collect();
     while let Some((path, needed)) = next.pop() {
@@ -677,7 +689,8 @@ fn makefiles(source: &Source<'_>, target: &str) -> WorkspaceResult<BTreeMap<Stri
         for (line, needed, files) in includes(&text) {
             // A bracket can hold spaces, so its words aren't files of their own.
             if files.contains(['$', '*', '?', '[', '%']) {
-                source.note(rules_not_checked(&path, line, target));
+                all = false;
+                source.note(rules_not_checked(&path, line, why, made));
             }
             let at = needed.then(|| (path.clone(), line));
             let plain = outside_brackets(&files);
@@ -688,7 +701,7 @@ fn makefiles(source: &Source<'_>, target: &str) -> WorkspaceResult<BTreeMap<Stri
         }
         found.insert(path, text);
     }
-    Ok(found)
+    Ok((found, all))
 }
 
 /// The line of each include, whether the build needs it, and what it names.
@@ -729,16 +742,57 @@ fn outside_brackets(text: &str) -> String {
     text.chars().filter(keep).collect()
 }
 
-fn rules_not_checked(path: &str, line: usize, target: &str) -> AuthoringDiagnostic {
-    let made = target.rsplit('/').next().unwrap_or(target);
-    let message = format!(
-        "Line {line} of {path} includes files Cartridge can't work out, so it didn't check them for a rule that builds the picture."
-    );
-    let fix = format!("Look in those files for a rule for {made}. If there is one, the new picture needs its own.");
+fn rules_not_checked(path: &str, line: usize, why: &str, made: &str) -> AuthoringDiagnostic {
+    let message = format!("Line {line} of {path} {why}.");
+    let fix = format!("Look there for a rule for {made}. The new picture needs one like the old picture's, and only one.");
     problem("BUILD_RULES_NOT_CHECKED", None, message, fix)
         .with("file", path)
         .with("line", line)
         .severity(DiagnosticSeverity::Warning)
+}
+
+fn no_rule(target: &str) -> AuthoringDiagnostic {
+    let old = target.trim_start_matches('/');
+    let message =
+        format!("No build rule was found for {old}, the picture this one is set up like.");
+    let fix = "Check how the build cuts that picture into tiles, and do the same for the new one.";
+    problem("BUILD_RULES_NOT_CHECKED", None, message, fix)
+        .with("file", old)
+        .severity(DiagnosticSeverity::Warning)
+}
+
+fn taken(path: &str, name: &str) -> AuthoringDiagnostic {
+    let message = format!("{path} already uses the name {name}.");
+    let fix = "Use another name.";
+    problem("SPRITE_NAME_TAKEN", Some("/id"), message, fix).with("file", path)
+}
+
+/// Whether a line of a makefile already says how the new picture's file is made.
+/// `Some(false)` when it names it without saying which folder that is in.
+fn names_new(line: &str, folder: &str, file: &str) -> Option<bool> {
+    if line.starts_with('\t') {
+        return None;
+    }
+    let line = line.split('#').next().unwrap_or_default();
+    let mut found = None;
+    for (at, _) in line.match_indices(file) {
+        let before = line.get(..at).unwrap_or_default();
+        let after = line.get(at + file.len()..).unwrap_or_default();
+        let ends = after.strip_prefix(".4bpp").unwrap_or(after);
+        if ends.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/')) {
+            continue;
+        }
+        if before.ends_with(&format!("/{folder}/")) {
+            return Some(true);
+        }
+        let open =
+            |c: char| c.is_whitespace() || matches!(c, ',' | '(' | '=' | '{' | ':' | ')' | '}');
+        let in_some_folder = before.ends_with(")/") || before.ends_with("}/");
+        if before.is_empty() || before.ends_with(open) || in_some_folder {
+            found = Some(false);
+        }
+    }
+    found
 }
 
 /// Whether a line of a makefile starts the rule for `target`, or names it among other things.

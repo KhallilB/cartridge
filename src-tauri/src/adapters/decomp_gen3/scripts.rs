@@ -238,9 +238,8 @@ fn who_has<'s>(source: &'s Source<'_>, name: &str) -> WorkspaceResult<Option<&'s
     if source.symbols()?.may_have(name) {
         return Ok(Some("include/constants"));
     }
-    let has = |file: &&ScriptFile| words(&file.masked).any(|(_, word)| word == name);
-    let mut files = source.scripts()?.files.iter();
-    Ok(files.find(has).map(|file| file.path.as_str()))
+    let found = c_uses::in_scripts(source.texts()?, &[name].into());
+    Ok(found.map(|(_, path)| path))
 }
 
 /// Says when something uses a place inside a script, which moves when the script changes.

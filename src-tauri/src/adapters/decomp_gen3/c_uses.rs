@@ -10,6 +10,7 @@ use super::layout::ALL_SCRIPTS;
 use super::problem::{problem, Details};
 use super::script_files::ScriptFiles;
 use super::source::Source;
+use super::symbols::{Symbols, CONSTANTS_DIR};
 use crate::sdk::{AuthoringDiagnostic, DiagnosticSeverity, WorkspaceResult};
 
 /// Room for a project twice as large as the largest one timed, in under 10 seconds an edit.
@@ -121,6 +122,50 @@ pub(super) fn taken(
         source.note(note);
     }
     Ok(found)
+}
+
+/// One of these new names that something in the project already has, and where.
+pub(super) fn first_taken(
+    source: &Source<'_>,
+    names: &BTreeSet<&str>,
+) -> WorkspaceResult<Option<(String, String)>> {
+    let in_c = taken(source, names)?.pop_first();
+    let in_scripts = || in_scripts(source.texts().ok()?, names);
+    Ok(in_c.or_else(|| in_scripts().map(|(name, path)| (name.into(), path.into()))))
+}
+
+/// The first script or other assembly file that has one of these names, whatever it is there.
+pub(super) fn in_scripts<'t, 'n>(
+    texts: &'t Texts,
+    names: &BTreeSet<&'n str>,
+) -> Option<(&'n str, &'t str)> {
+    texts.scripts.files.iter().find_map(|file| {
+        let name = words(&file.masked).find_map(|word| names.get(word).copied());
+        name.map(|name| (name, file.path.as_str()))
+    })
+}
+
+/// Also knows the names with these prefixes that C code outside the constants gives a number.
+pub(super) fn add_numbered(
+    source: &Source<'_>,
+    prefixes: &[&str],
+    known: &mut Symbols,
+) -> WorkspaceResult<()> {
+    let in_constants = |path: &str| {
+        let name = path.strip_prefix(CONSTANTS_DIR);
+        name.is_some_and(|name| name.matches('/').count() == 1)
+    };
+    let texts = source.texts()?;
+    for (path, text) in &texts.c {
+        let is_c = !path.ends_with(".json");
+        if is_c && !in_constants(path) && prefixes.iter().any(|p| text.contains(p)) {
+            known.add_from(path, text, prefixes);
+        }
+    }
+    if let Some(prefix) = prefixes.first().filter(|_| texts.incomplete) {
+        source.note(incomplete(prefix));
+    }
+    Ok(())
 }
 
 /// Says when some file can't be searched, or puts a name together out of parts.

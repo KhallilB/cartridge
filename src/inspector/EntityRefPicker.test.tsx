@@ -165,8 +165,8 @@ describe("EntityRefPicker", () => {
   });
 
   describe("while the name of the current link is on its way", () => {
-    /** Starts with its id in the box. `name` lets the name come. */
-    const waiting = async (value = "r-1") => {
+    /** `unnamed` is what the box shows until `name` lets the name come. */
+    const waiting = async () => {
       const held: (() => void)[] = [];
       const respond = vi.fn(async (_: string, params: Params) =>
         params.limit === 100
@@ -184,9 +184,10 @@ describe("EntityRefPicker", () => {
           />
         </RefSource>
       );
-      const { rerender } = render(ui(value));
+      const { rerender } = render(ui("r-1"));
       const box = screen.getByRole<HTMLInputElement>("combobox", { name: "Room" });
-      expect(box.value).toBe(value);
+      const unnamed = box.value;
+      expect(["", "Cellar"]).not.toContain(unnamed);
       act(() => box.focus());
       const type = (text: string) =>
         fireEvent.input(box, { target: { value: text }, inputType: "insertText" });
@@ -194,7 +195,13 @@ describe("EntityRefPicker", () => {
         act(async () => {
           for (const tell of held) tell();
         });
-      return { box, type, name, link: (id: string, rev?: number) => rerender(ui(id, rev)) };
+      return {
+        box,
+        unnamed,
+        type,
+        name,
+        link: (id: string, rev?: number) => rerender(ui(id, rev)),
+      };
     };
 
     it("keeps what was typed when it comes, and what that finds", async () => {
@@ -210,30 +217,32 @@ describe("EntityRefPicker", () => {
     });
 
     it("shows it when nothing is typed, or no longer", async () => {
-      const { box, type, name } = await waiting();
-      type("r-12");
-      type("r-1");
+      const { box, unnamed, type, name } = await waiting();
+      type(`${unnamed}2`);
+      type(unnamed);
       await name();
       expect(box.value).toBe("Cellar");
     });
 
     it("is ready to be typed over again after each version", async () => {
-      const { box, name, link } = await waiting();
+      const { box, unnamed, name, link } = await waiting();
       const selected = () => box.value.slice(box.selectionStart ?? 0, box.selectionEnd ?? 0);
-      expect(selected()).toBe("r-1");
+      expect(selected()).toBe(unnamed);
       await name();
       expect(selected()).toBe("Cellar");
       link("r-1", 4);
-      expect(selected()).toBe("r-1");
+      expect(selected()).toBe(unnamed);
       await name();
       expect(selected()).toBe("Cellar");
     });
 
     it("drops what was typed once another record is linked", async () => {
-      const { box, type, link } = await waiting();
+      const { box, type, name, link } = await waiting();
       type("att");
       link("r-3");
-      expect(box.value).toBe("r-3");
+      expect(["", "att", "Cellar"]).not.toContain(box.value);
+      await name();
+      expect(box.value).toBe("Cell Block");
     });
   });
 

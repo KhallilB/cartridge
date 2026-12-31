@@ -91,6 +91,21 @@ fn a_script_that_runs_into_free_space_keeps_what_it_runs_there() {
 }
 
 #[test]
+fn only_what_matters_to_free_space_has_to_be_read() {
+    let mut game = Game::new();
+    game.put(0x3000, &[UNKNOWN]);
+    assert_eq!(
+        game.kept(0x3000),
+        (vec![], Ok(())),
+        "changed, but not there"
+    );
+    // It goes on past what was written there.
+    game.put(FREE - 1, &[NOP, LOCK]);
+    let kept = (vec![FREE..FREE + 2], Err(Unread::Script));
+    assert_eq!(game.kept(FREE - 1), kept);
+}
+
+#[test]
 fn a_script_that_runs_out_of_free_space_is_read_on() {
     let mut game = ends_at_edge();
     game.put(EDGE - 4, &[LOCK, NOP, NOP, NOP, LOCK, END]);
@@ -188,6 +203,16 @@ fn words_and_map_scripts_are_kept_across_the_edge_too() {
     listed.put(table + 5, &[9]);
     assert!(listed.is_known());
     try_growing_a_party(&listed).expect_err("the list has no end");
+    let on_its_script = listed.opens_with_a_door_at(FREE + 0x40);
+    assert!(!on_its_script, "what was listed so far is still read");
+
+    let mut with_conditions = Game::new();
+    with_conditions.put(0x3000, &[2]);
+    with_conditions.point(0x3001, FREE + 0x40);
+    with_conditions.rom[FREE + 0x40..FREE + 0x1000].fill(1);
+    with_conditions.point(0x2008, 0x3000);
+    assert!(with_conditions.is_known());
+    try_growing_a_party(&with_conditions).expect_err("the second list has no end");
 }
 
 #[test]

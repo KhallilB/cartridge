@@ -2,6 +2,7 @@
 
 use super::moves::*;
 use super::*;
+use crate::adapters::decomp_gen3::c_uses::MOST_FILES;
 
 const POINTER: &str = "[MOVE_FEN_SLAP - 1] = sSlapsDescription,";
 
@@ -169,7 +170,7 @@ fn an_animation_c_code_also_runs_is_pointed_out() {
         assert_eq!(note.code, "SHARED_ANIMATION");
         assert!(note.message.contains("src/lamp_show.c"), "{}", note.message);
 
-        for n in 0..3_100 {
+        for n in 0..=MOST_FILES {
             large.put(&format!("src/made_up_{n}.c"), "");
         }
         let staged = animate(&mut large, id, &dart()).expect("stage");

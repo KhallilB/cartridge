@@ -287,6 +287,7 @@ fn flags_are_written_exactly_as_asked() {
 fn a_plain_change_says_nothing_and_a_missing_value_is_added() {
     let mut folder = expansion_with_moves();
     folder.edit(INFO, "COMPOUND_STRING(\"Slaps.\")", "sSharedSlapText");
+    folder.put("include/slap.h", "extern const u8 sSharedSlapText[];\n");
     let new = [
         ("power", FieldValue::U8(65)),
         ("description", text("Slams.")),

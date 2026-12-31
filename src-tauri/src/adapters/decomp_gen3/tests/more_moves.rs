@@ -129,6 +129,7 @@ fn windows_line_endings_are_kept_in_every_older_table() {
 fn an_expansion_description_kept_elsewhere_is_not_changed_for_others() {
     let mut folder = expansion_with_moves();
     folder.edit(INFO, "COMPOUND_STRING(\"Slaps.\")", "sSharedSlapText");
+    folder.put("include/slap.h", "extern const u8 sSharedSlapText[];\n");
     let new = [("description", text("Slams."))];
     folder
         .stage(&update("moves", "MOVE_FEN_SLAP", new))

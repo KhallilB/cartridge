@@ -3,7 +3,8 @@
 use std::cell::OnceCell;
 
 use super::json::Json;
-use super::layout::{unmatched, Layout, MAP_GROUPS};
+use super::labels::ScriptFiles;
+use super::layout::{unmatched, Layout, LAYOUTS, MAP_GROUPS};
 use super::problem::{keep, missing_file, unreadable};
 use super::symbols::Symbols;
 use crate::sdk::{FilePatch, StagedFiles, WorkspaceFiles, WorkspaceResult};
@@ -13,6 +14,7 @@ pub(super) struct Source<'f> {
     pub layout: Layout,
     maps: OnceCell<Vec<MapFile>>,
     symbols: OnceCell<Symbols>,
+    scripts: OnceCell<ScriptFiles>,
 }
 
 /// One map's `map.json`.
@@ -24,6 +26,8 @@ pub(super) struct MapFile {
     /// The `MAP_` name.
     pub id: String,
     pub layout: Option<String>,
+    /// The folder of the map whose people, doors and triggers this one uses.
+    pub shares: Option<String>,
 }
 
 impl MapFile {
@@ -42,6 +46,7 @@ impl<'f> Source<'f> {
             layout: Layout::detect(files).map_err(unmatched)?,
             maps: OnceCell::new(),
             symbols: OnceCell::new(),
+            scripts: OnceCell::new(),
         })
     }
 
@@ -77,6 +82,10 @@ impl<'f> Source<'f> {
             .diagnostics
             .extend(known.map(Symbols::warnings).unwrap_or_default());
         staged
+    }
+
+    pub fn scripts(&self) -> WorkspaceResult<&ScriptFiles> {
+        once(&self.scripts, || ScriptFiles::load(self))
     }
 
     /// Every map the game includes, in its own order.
@@ -129,14 +138,41 @@ impl<'f> Source<'f> {
             let why = format!("{id:?} isn't a name the game's code can use");
             return Err(vec![unreadable(&path, 1, why)]);
         }
-        let layout = root.text("layout");
+        let (layout, shares) = (root.text("layout"), root.text("shared_events_map"));
         Ok(MapFile {
             folder,
             path,
             text,
             id,
             layout,
+            shares,
         })
+    }
+
+    /// How many squares across and down a map is.
+    pub fn map_size(&self, map: &MapFile) -> WorkspaceResult<(i64, i64)> {
+        let text = self.read(LAYOUTS)?;
+        let json = Json {
+            path: LAYOUTS,
+            text: &text,
+        };
+        for raw in json.array(json.root()?.raw("layouts").unwrap_or("[]"))? {
+            let layout = json.object(raw)?;
+            if map.layout.is_none() || layout.text("id") != map.layout {
+                continue;
+            }
+            let side = |key| {
+                layout
+                    .value(key)
+                    .and_then(|v| v.as_i64())
+                    .filter(|&n| n > 0)
+            };
+            if let (Some(width), Some(height)) = (side("width"), side("height")) {
+                return Ok((width, height));
+            }
+        }
+        let why = format!("the size of {} isn't in this file", map.id);
+        Err(vec![unreadable(LAYOUTS, 1, why)])
     }
 }
 

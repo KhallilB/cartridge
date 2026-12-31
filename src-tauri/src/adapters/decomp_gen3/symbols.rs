@@ -11,23 +11,28 @@ pub(super) const CONSTANTS_DIR: &str = "include/constants";
 
 #[derive(Debug, Default)]
 pub(super) struct Symbols {
-    all: BTreeMap<String, Defined>,
+    pub(super) all: BTreeMap<String, Defined>,
     /// Names that were used and that some builds don't have.
     unsure: RefCell<BTreeSet<String>>,
+    /// Numbers already worked out, since a file can ask for one many times.
+    pub(super) numbers: RefCell<BTreeMap<String, Option<i64>>>,
 }
 
 #[derive(Debug)]
-struct Defined {
+pub(super) struct Defined {
     /// `None` when it has more than one value.
-    value: Option<String>,
+    pub value: Option<String>,
     built: Built,
+    /// It counts up past a name some builds lack, so its number differs between them.
+    pub depends: bool,
 }
 
 impl Defined {
-    fn new(value: String, built: Built) -> Self {
+    fn new(value: String, built: Built, depends: bool) -> Self {
         Self {
             value: Some(value),
             built,
+            depends,
         }
     }
 }
@@ -52,12 +57,12 @@ impl Symbols {
         Ok(symbols)
     }
 
-    fn add(&mut self, source: &CSource<'_>) {
+    pub(super) fn add(&mut self, source: &CSource<'_>) {
         let mut found = Vec::new();
         for (n, token) in source.tokens.iter().enumerate() {
             if token.kind == TokenKind::Directive {
                 if let Some((name, value)) = definition(source, token) {
-                    found.push((n, name, Defined::new(value, token.built)));
+                    found.push((n, name, Defined::new(value, token.built, false)));
                 }
             } else if token.kind == TokenKind::Name && source.str(token) == "enum" {
                 found.extend(enum_members(source, n));
@@ -84,10 +89,15 @@ impl Symbols {
         if known.value != new.value {
             known.value = None;
         }
+        known.depends |= new.depends;
         known.built = known.built.min(new.built);
     }
 
-    /// Whether a name that will be written exists. One some builds lack is remembered.
+    pub fn has(&self, name: &str) -> bool {
+        self.all.contains_key(name)
+    }
+
+    /// Like `has`, for a name that will be written: one some builds lack is remembered.
     pub fn uses(&self, name: &str) -> bool {
         let known = self.all.get(name);
         known.inspect(|k| self.found(name, k.built)).is_some()
@@ -134,10 +144,10 @@ fn enum_members<'a>(source: &CSource<'a>, at: usize) -> Vec<(usize, &'a str, Def
     let opens = |t: &Token| t.kind == TokenKind::Mark(b'{');
     let stops = |t: &Token| opens(t) || t.kind == TokenKind::Mark(b';');
     let open = rest.find(|(_, t)| stops(t) || source.str(t) == "enum");
-    if !open.is_some_and(|(_, t)| opens(t)) {
+    let Some((_, open)) = open.filter(|(_, t)| opens(t)) else {
         return members;
-    }
-    let mut previous = None;
+    };
+    let (mut previous, mut depends) = (None, false);
     while let Some((n, token)) = rest.next() {
         match token.kind {
             TokenKind::Mark(b'}' | b'{' | b';') => break,
@@ -167,7 +177,10 @@ fn enum_members<'a>(source: &CSource<'a>, at: usize) -> Vec<(usize, &'a str, Def
         if token.built == Built::Never {
             continue;
         }
-        members.push((n, name, Defined::new(value, token.built)));
+        depends &= is_set.is_none();
+        members.push((n, name, Defined::new(value, token.built, depends)));
+        // Only a condition inside the list can shift what follows.
+        depends |= token.built == Built::Maybe && token.conditions > open.conditions;
         previous = Some(name);
     }
     members

@@ -29,3 +29,22 @@ impl Edits {
         Some(out)
     }
 }
+
+pub(super) fn newline(text: &str) -> &'static str {
+    match text.find('\n') {
+        Some(at) if text.as_bytes().get(at.wrapping_sub(1)) == Some(&b'\r') => "\r\n",
+        _ => "\n",
+    }
+}
+
+pub(super) fn line_start(text: &str, at: usize) -> usize {
+    let before = text.get(..at).unwrap_or(text);
+    before.rfind('\n').map_or(0, |n| n.saturating_add(1))
+}
+
+/// The spaces and tabs that start the line `at` is on.
+pub(super) fn indent_at(text: &str, at: usize) -> &str {
+    let line = text.get(line_start(text, at)..).unwrap_or_default();
+    let len = line.len() - line.trim_start_matches([' ', '\t']).len();
+    line.get(..len).unwrap_or_default()
+}

@@ -8,6 +8,8 @@ use super::DecompGen3Adapter;
 use crate::sdk::*;
 
 mod folder;
+mod in_use;
+mod people;
 
 /// A folder held in memory, which also notes what was read.
 #[derive(Default, Clone)]
@@ -260,6 +262,17 @@ pub(crate) fn fields<const N: usize>(all: [(&str, FieldValue); N]) -> BTreeMap<S
     all.into_iter().map(|(k, v)| (k.into(), v)).collect()
 }
 
+pub(crate) fn create<const N: usize>(
+    schema: &str,
+    all: [(&str, FieldValue); N],
+) -> AuthoringMutation {
+    AuthoringMutation::Create {
+        schema_id: schema.into(),
+        id: None,
+        fields: fields(all),
+    }
+}
+
 pub(crate) fn update<const N: usize>(
     schema: &str,
     id: &str,
@@ -269,6 +282,13 @@ pub(crate) fn update<const N: usize>(
         schema_id: schema.into(),
         id: id.into(),
         changes: fields(all),
+    }
+}
+
+pub(crate) fn delete(schema: &str, id: &str) -> AuthoringMutation {
+    AuthoringMutation::Delete {
+        schema_id: schema.into(),
+        id: id.into(),
     }
 }
 

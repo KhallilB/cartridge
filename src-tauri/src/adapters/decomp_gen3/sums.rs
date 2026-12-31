@@ -1,6 +1,6 @@
 //! Works out a number as C writes it, such as `(1 << 3 | FLAG)`.
 
-use super::c_scan::{CSource, TokenKind};
+use super::c_scan::{CSource, Token, TokenKind};
 use super::numbers::{parse_number, Numbers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,13 +58,47 @@ struct Sum {
     ops: Vec<Op>,
 }
 
+/// What a text stands for, and how tightly its loosest mark outside brackets holds.
+#[derive(Debug, Clone)]
+pub(super) struct Written {
+    pub numbers: Numbers,
+    holds: u8,
+}
+
+impl Written {
+    /// One value, which nothing next to it can pull apart.
+    pub fn whole(numbers: Numbers) -> Self {
+        let holds = u8::MAX;
+        Self { numbers, holds }
+    }
+
+    pub fn or(self, other: Self) -> Option<Self> {
+        Some(Self {
+            numbers: self.numbers.or(other.numbers)?,
+            holds: self.holds.min(other.holds),
+        })
+    }
+
+    /// Whether these marks around a name leave its text together, as if it had brackets.
+    fn stays_whole(&self, before: Option<&Op>, after: Option<(&str, u8)>) -> bool {
+        let in_order = |mark: &str| matches!(mark, "+" | "&" | "^" | "|" | "&&" | "||");
+        let left = before.is_none_or(|op| match op {
+            Op::Two(mark) if in_order(mark) => op.holds() <= self.holds,
+            Op::Open | Op::If | Op::Else | Op::Two(_) => op.holds() < self.holds,
+            Op::Negate | Op::Invert | Op::Not | Op::Cast(..) => op.holds() <= self.holds,
+        });
+        left && after.is_none_or(|(_, holds)| holds <= self.holds)
+    }
+}
+
 /// Every number this can stand for. `known` gives what a name stands for.
 pub(super) fn work_out(
     text: &str,
-    known: &mut dyn FnMut(&str) -> Option<Numbers>,
-) -> Option<Numbers> {
+    known: &mut dyn FnMut(&str) -> Option<Written>,
+) -> Option<Written> {
     let source = CSource::scan("", text).ok()?;
     let (mut sum, mut want_value) = (Sum::default(), true);
+    let (mut depth, mut loosest) = (0_usize, u8::MAX);
     let mut left = source.tokens.as_slice();
     while let Some((token, rest)) = left.split_first() {
         left = rest;
@@ -75,7 +109,13 @@ pub(super) fn work_out(
                 want_value = false;
             }
             TokenKind::Name if want_value => {
-                sum.values.push(known(word));
+                let written = known(word);
+                let next = rest.split_first();
+                let next = next.and_then(|(token, rest)| mark_of(&source, token, rest));
+                let written = written.filter(|w| w.stays_whole(sum.ops.last(), next));
+                let holds = written.as_ref().map_or(u8::MAX, |w| w.holds);
+                loosest = loosest.min(if depth == 0 { holds } else { u8::MAX });
+                sum.values.push(written.map(|w| w.numbers));
                 want_value = false;
             }
             TokenKind::Mark(b'(') if want_value => {
@@ -89,9 +129,13 @@ pub(super) fn work_out(
                     .is_some_and(|t| t.kind == TokenKind::Mark(b')'));
                 let cast = cast_to(&words).filter(|_| closed);
                 left = rest.get(cast.map_or(0, |_| names + 1)..)?;
+                depth += usize::from(cast.is_none());
                 sum.ops.push(cast.unwrap_or(Op::Open));
             }
-            TokenKind::Mark(b')') if !want_value => sum.close()?,
+            TokenKind::Mark(b')') if !want_value => {
+                sum.close()?;
+                depth -= 1;
+            }
             TokenKind::Mark(b'-') if want_value => sum.ops.push(Op::Negate),
             TokenKind::Mark(b'~') if want_value => sum.ops.push(Op::Invert),
             TokenKind::Mark(b'!') if want_value => sum.ops.push(Op::Not),
@@ -108,26 +152,39 @@ pub(super) fn work_out(
                 want_value = true;
             }
             TokenKind::Mark(_) if !want_value => {
-                let next = rest.first().map_or("", |t| source.str(t));
-                let is = |mark: &str| {
-                    mark.strip_prefix(word)
-                        .is_some_and(|m| m.is_empty() || m == next)
-                };
-                let (mark, holds) = TWO.iter().find(|(mark, _)| is(mark))?;
+                let (mark, holds) = mark_of(&source, token, rest)?;
                 left = rest.get(mark.len() - 1..)?;
-                sum.settle(*holds)?;
+                sum.settle(holds)?;
                 sum.ops.push(Op::Two(mark));
                 want_value = true;
             }
             _ => return None,
         }
+        let mark = sum.ops.last().filter(|_| depth == 0 && want_value);
+        loosest = loosest.min(mark.map_or(u8::MAX, |op| op.holds().max(1)));
     }
     if want_value {
         return None;
     }
     sum.settle(1)?;
     let whole = sum.ops.is_empty() && sum.values.len() == 1;
-    sum.values.pop().flatten().filter(|_| whole)
+    let numbers = sum.values.pop().flatten().filter(|_| whole)?;
+    let holds = loosest;
+    Some(Written { numbers, holds })
+}
+
+/// The mark between two values that starts here, and how tightly it holds.
+fn mark_of(source: &CSource<'_>, token: &Token, rest: &[Token]) -> Option<(&'static str, u8)> {
+    let first = source.str(token);
+    if first == "?" {
+        return Some(("?", 2));
+    }
+    let next = rest.first().map_or("", |t| source.str(t));
+    let is = |mark: &str| {
+        let more = mark.strip_prefix(first);
+        more.is_some_and(|more| more.is_empty() || more == next)
+    };
+    TWO.iter().find(|(mark, _)| is(mark)).copied()
 }
 
 impl Sum {

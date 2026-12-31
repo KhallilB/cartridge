@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::c_scan::{is_word, CSource, TokenKind};
-use super::sums::work_out;
+use super::sums::{work_out, Written};
 use super::symbols::{Member, MemberNumber, Symbols, Value};
 
 const MAX_DEPTH: usize = 16;
@@ -18,7 +18,7 @@ pub(super) struct Numbers(Vec<(i64, i64)>);
 #[derive(Debug, Default)]
 pub(super) struct Counted {
     /// With how deep the search was, as one that fails there may not from further out.
-    names: BTreeMap<String, (Option<Numbers>, usize)>,
+    names: BTreeMap<String, (Option<Written>, usize)>,
     enums: BTreeMap<usize, Vec<Option<Numbers>>>,
 }
 
@@ -103,10 +103,10 @@ impl Symbols {
 
     /// Every number a name can have, or `None` when one can't be worked out.
     pub fn numbers(&self, name: &str) -> Option<Numbers> {
-        self.count(name, 0)
+        self.count(name, 0).map(|written| written.numbers)
     }
 
-    fn count(&self, name: &str, depth: usize) -> Option<Numbers> {
+    fn count(&self, name: &str, depth: usize) -> Option<Written> {
         // Long lists of `(BEFORE + 1)` are followed here, not by recursion.
         let (mut chain, mut at) = (Vec::new(), name);
         let mut found = loop {
@@ -127,13 +127,14 @@ impl Symbols {
             }
         };
         for name in chain.into_iter().rev() {
-            found = found.and_then(|n| n.next());
+            let next = found.and_then(|before| before.numbers.next());
+            found = next.map(Written::whole);
             self.keep(name, depth, &found);
         }
         found
     }
 
-    fn keep(&self, name: &str, depth: usize, found: &Option<Numbers>) {
+    fn keep(&self, name: &str, depth: usize, found: &Option<Written>) {
         let mut counted = self.counted.borrow_mut();
         counted.names.insert(name.into(), (found.clone(), depth));
     }
@@ -148,12 +149,12 @@ impl Symbols {
         (before.bytes().all(is_word) && self.has(before)).then_some(before)
     }
 
-    fn values(&self, name: &str, depth: usize) -> Option<Numbers> {
-        let mut all: Option<Numbers> = None;
+    fn values(&self, name: &str, depth: usize) -> Option<Written> {
+        let mut all: Option<Written> = None;
         for value in &self.all.get(name)?.values {
             let these = match value {
                 Value::Written(text) => self.sum(text, depth),
-                Value::Member(list, at) => self.member(*list, *at, depth),
+                Value::Member(list, at) => self.member(*list, *at, depth).map(Written::whole),
             }?;
             all = match all {
                 Some(all) => Some(all.or(these)?),
@@ -178,7 +179,7 @@ impl Symbols {
         for member in self.enums.get(list).into_iter().flatten() {
             let this = match &member.number {
                 MemberNumber::Next => next.clone(),
-                MemberNumber::Set(value) => self.sum(value, depth),
+                MemberNumber::Set(value) => self.sum(value, depth).map(|w| w.numbers),
                 MemberNumber::Unknown => None,
             };
             let after = this.as_ref().and_then(Numbers::next);
@@ -201,7 +202,7 @@ impl Symbols {
     pub fn numbers_in(&self, text: &str) -> Option<Numbers> {
         match self.has(text) {
             true => self.numbers(text),
-            false => self.sum(text, 0),
+            false => self.sum(text, 0).map(|written| written.numbers),
         }
     }
 
@@ -215,7 +216,7 @@ impl Symbols {
         Some(x.meets(&y) && !self.is_above(a, b) && !self.is_above(b, a))
     }
 
-    fn sum(&self, value: &str, depth: usize) -> Option<Numbers> {
+    fn sum(&self, value: &str, depth: usize) -> Option<Written> {
         if depth > MAX_DEPTH {
             return None;
         }

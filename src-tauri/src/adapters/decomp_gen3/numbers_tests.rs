@@ -37,7 +37,7 @@ fn numbers_follow_sums_and_enums_and_stay_unknown_otherwise() {
 
 #[test]
 fn a_number_is_worked_out_as_c_does() {
-    let all = symbols("#define A 5\n#if X\n#define TWO 2\n#else\n#define TWO 3\n#endif\n");
+    let all = symbols("#define A 5\n#define MIX 4 ^ 2\n#define MIXED MIX\n#define UP A + 1\nenum { WHOLE = MIX };\n#if X\n#define TWO 2\n#else\n#define TWO 3\n#endif\n");
     for (text, number) in [
         ("(2 | 1)", Some(3)),
         ("(1 << 1 | 1)", Some(3)),
@@ -59,6 +59,15 @@ fn a_number_is_worked_out_as_c_does() {
         ("!A", Some(0)),
         ("TWO - TWO", None),
         ("1 / 0", None),
+        ("MIXED", Some(6)),
+        ("-MIXED", None),
+        ("MIX - 3", None),
+        ("4 >= MIX", None),
+        ("1 + UP | MIX", Some(7)),
+        ("UP - 3", Some(3)),
+        ("9 - UP", None),
+        ("UP * 2", None),
+        ("WHOLE - 3", Some(3)),
         ("3u > -1", None),
         ("65536 * 65536 + 3", None),
         ("1 << 99", None),

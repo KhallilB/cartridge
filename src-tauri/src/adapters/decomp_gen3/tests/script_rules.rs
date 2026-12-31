@@ -394,3 +394,19 @@ fn a_script_that_runs_on_is_named_only_where_it_matters() {
     folder.put(PORY, text);
     assert_eq!(notes(stage(&mut folder, KEEPER, &end)), [""; 0]);
 }
+
+#[test]
+fn an_id_in_a_step_has_one_spelling() {
+    let folder = emerald();
+    assert_eq!(
+        refused(&folder, NEW, &only(walk("MAP_HOLLOW_FEN:1", &[1]))),
+        None
+    );
+    for odd in ["01", "+1"] {
+        let script = only(walk(&format!("MAP_HOLLOW_FEN:{odd}"), &[1]));
+        let problems = stage(&mut folder.clone(), NEW, &script).expect_err(odd);
+        assert_eq!(problems[0].code, "ACTOR_NOT_FOUND");
+        let fix = problems[0].suggested_fix.as_deref();
+        assert_eq!(fix, Some("Write it as MAP_HOLLOW_FEN:1."));
+    }
+}

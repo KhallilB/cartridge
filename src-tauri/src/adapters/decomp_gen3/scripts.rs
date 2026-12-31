@@ -600,7 +600,17 @@ impl Compile<'_, '_> {
             .and_then(|a| a.strip_prefix(':'));
         let number = match own {
             // A record's id counts from 0, and scripts count from 1.
-            Some(index) => index.parse::<usize>().ok().and_then(|n| n.checked_add(1)),
+            Some(index) => {
+                let place = index.parse::<usize>().ok();
+                // Ids are compared as text, so another spelling would slip past those checks.
+                if let Some(place) = place.filter(|n| n.to_string() != index) {
+                    let id = &self.map.id;
+                    let message = format!("{actor:?} isn't how an id is written.");
+                    let fix = format!("Write it as {id}:{place}.");
+                    return Err(vec![problem("ACTOR_NOT_FOUND", Some(path), message, fix)]);
+                }
+                place.and_then(|n| n.checked_add(1))
+            }
             None => match names.iter().position(|n| n.as_deref() == Some(actor)) {
                 Some(index) => Some(index + 1),
                 None => actor.strip_prefix("actors:").unwrap_or(actor).parse().ok(),

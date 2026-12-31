@@ -1031,6 +1031,8 @@ async fn a_script_step_names_someone_new_by_ref_and_not_by_the_id_they_will_have
     assert_eq!(problem["field_path"], "/blocks/0/ops/0/actor");
     let fix = problem["suggested_fix"].as_str().expect("fix");
     assert!(fix.contains("$ref"), "{fix}");
+    let odd = json!([new(), walk(json!("MAP_HOLLOW_FEN:02"))]);
+    assert_eq!(studio.refusals(odd).await, ["ACTOR_NOT_FOUND"]);
 
     for actor in [json!({"$ref": "a"}), json!("MAP_HOLLOW_FEN:1")] {
         let answer = studio.dry_run(json!([new(), walk(actor)])).await;

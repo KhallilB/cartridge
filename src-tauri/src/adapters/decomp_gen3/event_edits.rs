@@ -85,11 +85,19 @@ fn create(source: &Source<'_>, list: &EventList, fields: &Changes) -> WorkspaceR
             "Cartridge can't make this kind of record in {}.",
             list.schema
         );
+        let fix = if list.has_kinds() {
+            format!("Use {}.", kinds.join(" or "))
+        } else {
+            format!(
+                "Leave out kind; {} has only one kind of record.",
+                list.schema
+            )
+        };
         vec![problem(
             "UNSUPPORTED_KIND",
             Some("/fields/kind"),
             message,
-            format!("Use {}.", kinds.join(" or ")),
+            fix,
         )]
     })?;
 

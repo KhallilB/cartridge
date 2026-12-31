@@ -144,16 +144,18 @@ fn a_kind_that_cannot_be_made_is_refused_with_the_ones_that_can() {
         create(schema, [on, ("kind", text(kind))])
     };
     for (schema, name, fix) in [
-        ("map_events", "clone", Some("Use object.")),
-        ("map_signs", "hidden_item", Some("Use sign.")),
-        ("map_triggers", "sign", Some("Use trigger or weather.")),
-        ("map_warps", "door", None),
+        ("map_events", "clone", "Use object."),
+        ("map_signs", "hidden_item", "Use sign."),
+        ("map_triggers", "sign", "Use trigger or weather."),
+        (
+            "map_warps",
+            "door",
+            "Leave out kind; map_warps has only one kind of record.",
+        ),
     ] {
         let problems = folder.stage(&kind(schema, name)).expect_err("refused");
         assert_eq!(problems[0].code, "UNSUPPORTED_KIND", "{schema}");
-        if fix.is_some() {
-            assert_eq!(problems[0].suggested_fix.as_deref(), fix);
-        }
+        assert_eq!(problems[0].suggested_fix.as_deref(), Some(fix), "{schema}");
     }
 }
 

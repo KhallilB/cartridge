@@ -5,6 +5,8 @@ mod event_actor_test;
 mod event_app_test;
 #[cfg(test)]
 mod event_bundle_test;
+#[cfg(test)]
+mod event_edges_test;
 pub(crate) mod event_edit;
 pub(crate) mod event_lists;
 #[cfg(test)]

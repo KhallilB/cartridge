@@ -479,6 +479,27 @@ fn a_record_beside_an_unread_script_says_why_its_group_cant_be_copied() {
 }
 
 #[test]
+fn nobody_new_fits_beside_an_unread_script_and_it_says_how_to_go_on() {
+    let game = person_runs(&[0xE0, 0x02]);
+    let add = AuthoringMutation::Create {
+        schema_id: "map_events".into(),
+        id: None,
+        fields: BTreeMap::from([
+            ("map_id".into(), FieldValue::EntityRef("0:0".into())),
+            ("x".into(), FieldValue::U16(1)),
+            ("y".into(), FieldValue::U16(1)),
+        ]),
+    };
+    let staged = game
+        .adapter
+        .stage_authoring_mutation(&game.rom, &add, Some(game.original()))
+        .expect("diagnostics");
+    assert!(staged.patches.is_empty());
+    let codes: Vec<_> = staged.diagnostics.iter().map(|d| &*d.code).collect();
+    assert_eq!(codes, ["LIVE_SCRIPT_UNREADABLE"]);
+}
+
+#[test]
 fn a_command_is_read_once_however_many_scripts_share_it() {
     const LEN: usize = 0x3000;
     let mut game = Game::new();

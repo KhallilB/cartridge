@@ -55,13 +55,18 @@ it.each([
   ],
   [
     { record: false, suggestions: [], leaving: false, moved: "MARA" },
-    DISCARD,
+    SAVE,
     "This can put someone or something else in MARA's place on the map, so your unsaved changes to MARA may be lost.",
   ],
   [
     { record: false, suggestions: ["OREN"], leaving: false, moved: "MARA" },
-    DISCARD,
+    SAVE,
     "This can put someone or something else in MARA's place on the map, so your unsaved changes to MARA may be lost. It also makes your edits on the suggestion for OREN out of date.",
+  ],
+  [
+    { record: true, suggestions: [], leaving: false, moved: "MARA" },
+    DISCARD,
+    "Your changes to this record haven't been saved, and this loses them. This can put someone or something else in MARA's place on the map, so your unsaved changes to MARA may be lost.",
   ],
   [
     { record: true, suggestions: ["MARA"], leaving: false, gone: ["Level", "Sight", "Badge"] },

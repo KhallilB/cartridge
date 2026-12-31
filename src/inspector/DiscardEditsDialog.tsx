@@ -63,11 +63,12 @@ export function DiscardEditsDialog({
   openedBy,
 }: DiscardEditsDialogProps) {
   const discarded = useRef(false);
-  const discards = lost.record || lost.leaving || Boolean(lost.gone?.length || lost.moved);
-  const focusAfter = discards ? discardFocusRef : saveFocusRef;
+  /** Not for `moved`, as your changes are kept if nobody took their place. */
+  const loses = lost.record || lost.leaving || Boolean(lost.gone?.length);
+  const canLose = loses || Boolean(lost.moved);
+  const focusAfter = canLose ? discardFocusRef : saveFocusRef;
   /** The button that asked to save can go away meanwhile, so the focus can't go back to it. */
-  const isGone = () =>
-    !discards && openedBy?.target instanceof Node && !openedBy.target.isConnected;
+  const isGone = () => !canLose && openedBy?.target instanceof Node && !openedBy.target.isConnected;
   const close = (discard: boolean) => {
     discarded.current = discard;
     if (discard) onDiscard();
@@ -84,7 +85,7 @@ export function DiscardEditsDialog({
       }}
     >
       <Dialog.Content
-        title={discards ? "Discard unsaved edits?" : "Save a new version?"}
+        title={loses ? "Discard unsaved edits?" : "Save a new version?"}
         description={inWords(lost)}
         data-theme="dark"
         className="crt-voice-reads"
@@ -94,10 +95,10 @@ export function DiscardEditsDialog({
           <Dialog.Close render={<Button variant="secondary" />}>Keep editing</Dialog.Close>
           <Button
             variant="secondary"
-            className={discards ? "crt-reject-btn" : undefined}
+            className={loses ? "crt-reject-btn" : undefined}
             onClick={() => close(true)}
           >
-            {discards ? "Discard edits" : "Save anyway"}
+            {loses ? "Discard edits" : "Save anyway"}
           </Button>
         </Dialog.Actions>
       </Dialog.Content>

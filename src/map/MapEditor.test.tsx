@@ -1338,7 +1338,7 @@ describe("A new version", () => {
     await noQuestion();
     expect(calls.some(([name]) => name === "checkpoint_rewind")).toBe(false);
     fireEvent.click(button("Restore The start"));
-    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save anyway" }));
     await waitFor(() => expect(headRev()).toBe(2));
     const said = (await screen.findByText(MOVED)).closest("[role=status]")?.textContent;
     expect(said).toContain("Your 1 change to MOSS WARDEN (Sight)");
@@ -1372,7 +1372,7 @@ describe("A new version", () => {
     if (isLinked) {
       expect((await screen.findByRole("dialog")).textContent).toMatch(ASKS);
       expect(headRev()).toBe(0);
-      fireEvent.click(button("Discard edits"));
+      fireEvent.click(button("Save anyway"));
     }
     await waitFor(() => expect(headRev()).toBe(1));
     expect(questions().filter((it) => !it.hasAttribute("data-closed"))).toEqual([]);

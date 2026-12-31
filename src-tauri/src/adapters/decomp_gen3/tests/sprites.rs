@@ -6,7 +6,7 @@ const PICS: &str = "graphics/object_events/pics/people";
 const PALS: &str = "graphics/object_events/palettes";
 
 /// A 4-bit PNG whose every pixel is the same number, in made-up colours.
-fn sheet(width: u32, height: u32, index: u8) -> Vec<u8> {
+pub(super) fn sheet(width: u32, height: u32, index: u8) -> Vec<u8> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width, height);
     encoder.set_color(png::ColorType::Indexed);

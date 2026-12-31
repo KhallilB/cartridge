@@ -100,3 +100,53 @@ fn a_value_with_more_around_its_list_or_a_condition_inside_is_refused() {
     assert!(find_entry(&source, &fields, "x").is_err());
     assert!(find_entry(&source, &fields, "y").expect("plain").is_some());
 }
+
+#[test]
+fn an_item_goes_before_a_note_that_ends_the_list_but_not_after_a_condition() {
+    let noted = "int gList[] = {\n\t[A] = 1,\n/* the end */ };";
+    let want = "int gList[] = {\n\t[A] = 1, [B] = 2\n/* the end */ };";
+    assert_eq!(appended(noted, "[B] = 2").as_deref(), Ok(want));
+    let empty = "int gList[] = {\n\t1,\n#if X\n#endif\n};";
+    let why = appended(empty, "2").expect_err("refused");
+    assert!(why.contains("ends inside #if"), "{why}");
+}
+
+#[test]
+fn a_statement_is_the_whole_one_that_declares_or_defines_the_name() {
+    for (text, defines, want) in [
+        ("#include \"b.h\"\nint gA = 1;", true, "int gA = 1;"),
+        (
+            "int gB;\nint gA =\n#define Z 1\n Z;",
+            true,
+            "int gA =\n#define Z 1\n Z;",
+        ),
+        (
+            "struct {\n#if X\n int a;\n#endif\n int b; } gA = { 1 };",
+            true,
+            "struct {\n#if X\n int a;\n#endif\n int b; } gA = { 1 };",
+        ),
+        (
+            "struct { int gA; } b = { 1 };\nint gA = 1;",
+            true,
+            "int gA = 1;",
+        ),
+        ("int gB = gA;\nint gA = 1;", true, "int gA = 1;"),
+        (
+            "extern int gA[];\nint gA[] = { 1 };",
+            true,
+            "int gA[] = { 1 };",
+        ),
+        (
+            "extern int gA[];\nint gA[] = { 1 };",
+            false,
+            "extern int gA[];",
+        ),
+    ] {
+        let source = CSource::scan("x.h", text).expect("scan");
+        let span = statement(&source, "gA", defines).expect(text);
+        assert_eq!(&text[span], want);
+    }
+    let text = "void F(void) { int x = 1; }\nextern int gA[];";
+    let source = CSource::scan("x.h", text).expect("scan");
+    assert!(statement(&source, "gA", false).is_ok());
+}

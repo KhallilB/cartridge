@@ -15,11 +15,14 @@ mod hidden_uses;
 mod in_use;
 mod included_uses;
 mod list_values;
+mod old_scripts;
 mod own_macros;
 mod people;
+pub(crate) mod scripts;
 mod trainer_lines;
 mod trainers;
 mod work;
+mod written_names;
 
 /// A folder held in memory, which also notes what was read.
 #[derive(Default, Clone)]

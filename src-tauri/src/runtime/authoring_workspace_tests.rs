@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
-use crate::adapters::decomp_gen3::tests::{emerald, Folder as Memory, HOLLOW};
+use crate::adapters::decomp_gen3::tests::{emerald, scripts, Folder as Memory, HOLLOW};
 use crate::adapters::decomp_gen3::DecompGen3Adapter;
 use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::homebrew_fixture::build_homebrew_rom;
@@ -12,6 +12,8 @@ use crate::persistence::store::ProjectStore;
 use crate::runtime::events::EventBus;
 use crate::runtime::registry::CallerKind;
 use crate::runtime::writer::ProjectWriter;
+
+const SCRIPTS: &str = "data/maps/HollowFen/scripts.inc";
 
 struct Studio {
     /// Holds the project store and the folder, which are deleted with it.
@@ -959,4 +961,42 @@ fn a_path_below_a_file_and_too_many_files_are_refused() {
     }
     let problems = files.read("one_more").expect_err("too many");
     assert_eq!(problems[0].code, "SOURCE_READ_FAILED");
+}
+
+#[tokio::test]
+async fn a_folder_lists_which_script_actions_work() {
+    let studio = Studio::with(emerald()).await;
+    let params = json!({"project_id": "p1"});
+    let verbs = studio
+        .commands
+        .dispatch("script_verbs", params, &studio.context)
+        .await
+        .expect("verbs");
+    let text = verbs["verbs"].to_string();
+    assert!(text.contains("FLAG_") && text.contains("SPECIES_") && text.contains("MAP_"));
+    // Numbered ids are how a built game names things.
+    for numbered in ["flags:0x", "trainers:42", "species:1", "<bank>", "actors:1"] {
+        assert!(!text.contains(numbered), "{numbered}");
+    }
+}
+
+#[tokio::test]
+async fn a_script_change_shows_only_its_own_lines() {
+    let studio = Studio::with(emerald()).await;
+    let talk = scripts::program(vec![
+        crate::sdk::ScriptOp::FacePlayer,
+        crate::sdk::ScriptOp::End,
+    ]);
+    let answer = studio
+        .dry_run(json!([{"ref": "a", "kind": "script", "schema_id": "map_scripts", "id": "HollowFen_EventScript_Keeper", "program": talk}]))
+        .await;
+    assert_eq!(answer["ok"], true, "{answer:#}");
+    assert_eq!(answer["file_changes"][0]["path"], SCRIPTS);
+    let diff = answer["file_changes"][0]["diff"].as_str().expect("diff");
+    let changed = diff
+        .lines()
+        .skip(2)
+        .filter(|l| l.starts_with(['+', '-']))
+        .count();
+    assert!((1..12).contains(&changed), "{diff}");
 }

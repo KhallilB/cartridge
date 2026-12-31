@@ -18,15 +18,19 @@ mod labels;
 mod layout;
 mod macro_calls;
 mod macro_text;
+mod macros;
 mod made_names;
 mod make_flags;
 mod map_scripts;
 mod maps;
 mod numbers;
+mod old_blocks;
 mod problem;
 mod run_ons;
 mod script_files;
 mod script_order;
+mod script_write;
+mod scripts;
 mod source;
 mod symbols;
 mod talked_to;
@@ -73,7 +77,10 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
             reason: reason.clone(),
         };
         let mut all = vec![descriptor(EntityRead, &readable)];
-        all.extend([EntityEdit, EntityCreate, EntityDelete].map(|kind| descriptor(kind, &edits)));
+        all.extend(
+            [EntityEdit, EntityCreate, EntityDelete, ScriptEdit]
+                .map(|kind| descriptor(kind, &edits)),
+        );
         all
     }
 
@@ -83,6 +90,7 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
         let mut all = vec![maps::schema(can_edit)];
         all.extend(events::LISTS.iter().map(|list| list.schema(can_edit)));
         all.push(trainers::schema(&source, can_edit));
+        all.push(scripts::schema(can_edit));
         Ok(all)
     }
 
@@ -143,6 +151,30 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
         let schema_id = self.canonical_schema_id(mutation.schema_id());
         stage_records(&source, schema_id, mutation).map(|staged| source.noting(staged))
     }
+
+    fn script_verbs(&self, files: &dyn WorkspaceFiles) -> Vec<ScriptVerbDescriptor> {
+        match Layout::detect(files) {
+            Ok(layout) => {
+                let source = Source::open(files).ok();
+                scripts::verbs(source.filter(|_| layout.missing.is_empty()).as_ref())
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn stage_script(
+        &self,
+        files: &dyn WorkspaceFiles,
+        schema_id: &str,
+        id: Option<&EntityId>,
+        program: &ScriptProgram,
+    ) -> WorkspaceResult<StagedFiles> {
+        let source = Source::open_to_edit(files)?;
+        match schema_id {
+            "map_scripts" => scripts::stage(&source, id, program).map(|s| source.noting(s)),
+            _ => Err(unknown_schema(schema_id)),
+        }
+    }
 }
 
 fn stage_records(
@@ -160,10 +192,12 @@ fn stage_records(
         ("trainers", AuthoringMutation::Update { id, changes, .. }) => {
             trainers::update(source, id, changes)
         }
-        ("maps" | "trainers", _) => Err(vec![AuthoringDiagnostic::unsupported_capability(
-            mutation.required_capability(),
-            schema_id,
-        )]),
+        ("maps" | "trainers" | "map_scripts", _) => {
+            Err(vec![AuthoringDiagnostic::unsupported_capability(
+                mutation.required_capability(),
+                schema_id,
+            )])
+        }
         _ => Err(unknown_schema(schema_id)),
     }
 }
@@ -172,6 +206,7 @@ fn list_records(source: &Source<'_>, schema_id: &str) -> WorkspaceResult<Vec<Ent
     match schema_id {
         "maps" => maps::list(source),
         "trainers" => trainers::list(source),
+        "map_scripts" => scripts::list(source),
         other => match events::list_for(other) {
             Some(list) => list.list(source),
             None => Err(unknown_schema(schema_id)),
@@ -187,6 +222,7 @@ fn read_record(
     match schema_id {
         "maps" => maps::read(source, id),
         "trainers" => trainers::read(source, id),
+        "map_scripts" => scripts::read(source, id),
         other => match events::list_for(other) {
             Some(list) => list.read(source, id),
             None => Err(unknown_schema(schema_id)),

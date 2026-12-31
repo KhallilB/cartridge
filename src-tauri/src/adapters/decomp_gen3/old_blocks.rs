@@ -1,0 +1,193 @@
+//! What a script already in a file holds, and which of its parts nothing else uses.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::commands::statements;
+use super::labels::{first_word, mask, mask_asm, Block, ScriptFile};
+use super::macros::Macros;
+use crate::adapters::gen3_script::GEN3_OPCODE_SPECS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Commands,
+    Text,
+    Movement,
+}
+
+/// The words this folder's scripts are made of.
+pub(super) struct Words<'a> {
+    pub commands: &'a Macros,
+    pub movements: &'a BTreeSet<String>,
+}
+
+/// Labels of the script `id` in its own file, without any that something else uses.
+pub(super) fn own_parts(
+    files: &[ScriptFile],
+    home: &ScriptFile,
+    id: &str,
+    used_elsewhere: impl Fn(&str) -> bool,
+) -> BTreeSet<String> {
+    let labels = home.blocks.iter().map(|b| b.label.as_str());
+    let mut own: BTreeSet<&str> = labels.filter(|l| is_part(l, id)).collect();
+    let mut users: BTreeMap<&str, BTreeSet<Option<&str>>> = BTreeMap::new();
+    for file in files {
+        let at_home = file.path == home.path;
+        for (at, word) in words(&masked(file)) {
+            let Some(label) = own.get(word) else { continue };
+            let block = file.blocks.iter().find(|b| b.span.contains(&at));
+            let user = block.filter(|_| at_home).map(|b| b.label.as_str());
+            users.entry(label).or_default().insert(user);
+        }
+    }
+    for (above, below) in run_ons(home) {
+        users.entry(below).or_default().insert(Some(above));
+    }
+    loop {
+        let shared = own.iter().copied().find(|label| {
+            let mut by = users.get(label).into_iter().flatten();
+            *label != id
+                && (used_elsewhere(label) || by.any(|u| u.is_none_or(|u| !own.contains(u))))
+        });
+        match shared {
+            Some(label) => own.remove(label),
+            None => return own.into_iter().map(String::from).collect(),
+        };
+    }
+}
+
+fn is_part(label: &str, id: &str) -> bool {
+    label
+        .strip_prefix(id)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+}
+
+fn masked(file: &ScriptFile) -> String {
+    if file.path.ends_with(".pory") {
+        mask(&file.text, &["//", "#"])
+    } else {
+        mask_asm(&file.text)
+    }
+}
+
+/// Each word and where it starts.
+pub(super) fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let gap = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+    let mut at = 0;
+    text.split_inclusive(gap).map(move |piece| {
+        let start = at;
+        at += piece.len();
+        (start, piece.trim_end_matches(gap))
+    })
+}
+
+pub(super) fn body<'a>(masked: &'a str, block: &Block) -> &'a str {
+    let text = masked.get(block.span.clone()).unwrap_or_default();
+    let rest = text.split_once(':').map_or("", |(_, rest)| rest);
+    rest.strip_prefix(':').unwrap_or(rest)
+}
+
+/// Each block that goes on into the one after it, with that one. Poryscript ends its own.
+pub(super) fn run_ons(file: &ScriptFile) -> Vec<(&str, &str)> {
+    if file.path.ends_with(".pory") {
+        return Vec::new();
+    }
+    let text = masked(file);
+    let pairs = file.blocks.iter().zip(file.blocks.iter().skip(1));
+    pairs
+        .filter(|(above, _)| !ends(body(&text, above)))
+        .map(|(above, below)| (above.label.as_str(), below.label.as_str()))
+        .collect()
+}
+
+/// Lines that put nothing in the game.
+const SILENT: &[&str] = &[
+    ".set", ".equ", ".equiv", ".align", ".balign", ".p2align", ".global", ".globl",
+];
+
+/// Whether the game stops at the end of these lines, or never runs them because they are data.
+fn ends(body: &str) -> bool {
+    let mut words = statements(body)
+        .map(first_word)
+        .filter(|(word, rest)| {
+            let blank = word.is_empty() && rest.trim().is_empty();
+            !blank && !SILENT.contains(word) && !rest.trim_start().starts_with('=')
+        })
+        .map(|(word, _)| word);
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let is_data = first.starts_with('.') && !first.starts_with(".if");
+    let last = words.last().unwrap_or(first);
+    let stops = GEN3_OPCODE_SPECS
+        .iter()
+        .any(|spec| spec.terminates_block && spec.mnemonic == last);
+    is_data || first.starts_with("map_script") || stops || last == "step_end"
+}
+
+/// Why this block can't be replaced, or what it holds.
+pub(super) fn kind_of(file: &ScriptFile, block: &Block, known: &Words<'_>) -> Result<Kind, String> {
+    let masked = masked(file);
+    if file.path.ends_with(".pory") {
+        return pory_kind(masked.get(block.span.clone()).unwrap_or_default());
+    }
+    let source = file.text.get(block.span.clone()).unwrap_or_default();
+    if source.lines().any(|l| l.trim_start().starts_with('#')) {
+        return Err("has a # line inside".into());
+    }
+    let mut kind = None;
+    for statement in body(&masked, block).split(['\n', ';']) {
+        let (word, rest) = first_word(statement);
+        if rest.trim_start().starts_with(':') {
+            return Err(format!("has the label {word} inside"));
+        }
+        if rest.trim_start().starts_with('=') {
+            return Err(format!("gives {word} a value inside"));
+        }
+        let this = match word {
+            "" if rest.trim().is_empty() => continue,
+            ".string" => Kind::Text,
+            _ if known.movements.contains(word) => Kind::Movement,
+            _ if word.is_empty() || word.starts_with('.') || word.starts_with("map_script") => {
+                return Err(format!("has {} inside", statement.trim()));
+            }
+            // A command from another of the folder's files is fine, but not to begin with.
+            _ if kind.is_some() || known.commands.find(word).is_some() => Kind::Commands,
+            _ => {
+                return Err(format!(
+                    "starts with {word}, which isn't a script command here"
+                ))
+            }
+        };
+        if kind.is_some_and(|kind| kind != this) {
+            return Err(format!("has {word} among other things"));
+        }
+        kind = Some(this);
+    }
+    kind.ok_or_else(|| "has nothing under it, so it runs on into the next one".into())
+}
+
+fn pory_kind(text: &str) -> Result<Kind, String> {
+    if !text.ends_with('}') {
+        return Err("is inside a raw section".into());
+    }
+    let kind = match first_word(text).0 {
+        "script" => Kind::Commands,
+        "text" => Kind::Text,
+        "movement" => Kind::Movement,
+        other => return Err(format!("is a {other}, not a script")),
+    };
+    let inside = text.split_once('{').map_or("", |(_, inside)| inside);
+    if words(inside).any(|(_, word)| word == "poryswitch") {
+        return Err("depends on a build switch".into());
+    }
+    let mut parts = inside.split(':').peekable();
+    while let Some(before) = parts.next() {
+        let word = before.rsplit(['\n', '{', '}', ';']).next();
+        let word = word.unwrap_or_default().trim();
+        let of_a_switch = word == "default" || word.starts_with("case ");
+        if parts.peek().is_some() && !of_a_switch {
+            return Err(format!("has the label {word} inside"));
+        }
+    }
+    Ok(kind)
+}

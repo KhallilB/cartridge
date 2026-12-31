@@ -65,16 +65,17 @@ A project connected to a pokeemerald, pokeemerald-expansion or pokefirered sourc
 - `authoring_reconcile` works only with `mode: "dry_run"`. It writes nothing and returns `file_changes`: each file's path and a diff the person can apply with `git apply`. `mode: "propose"` is refused, because Cartridge can't save to a source folder yet. Say so, and don't call the change saved.
 - A diff can be too long to show in full. Then `truncated` is true and a `DIFF_TRUNCATED` warning names the file. Applying it would make only part of the change, so say it is cut and use a smaller change.
 - Use the folder's own names, such as `OBJ_EVENT_GFX_...` and `FLAG_...`, not numbers. A wrong name comes back as `UNKNOWN_DECOMP_SYMBOL` with the closest match.
-- `authoring_capabilities` lists each kind of record's `fields`. No call lists or reads the folder's records.
+- `authoring_capabilities` lists each kind of record's `fields`, and `script_verbs` marks what this folder can't do with `available: false`. No call lists or reads the folder's records.
 - A record's id is its map's name and its place in the list, such as `MAP_...:0`. `local_id` is a name in scripts here, not a number, and it can be changed while no script uses it.
 - A `match_key` that fits several records is refused with `AMBIGUOUS_MATCH`. Add a field that only one of them has.
 - Often only the last person on a map can be removed (`LOCAL_IDS_WOULD_CHANGE`). Hide anyone else with `flag_id`.
+- Write map script steps by name, as `{"op": "message", ...}`.
+- It covers maps, people (`map_events`), doors, triggers, signs, trainers and map scripts. Trainers can be changed but not added, and their parties can only be read.
 - Before a door or person is removed, every script and assembly file the game is built from is checked for uses. If a map script is missing or can't be read, the removal is refused.
 - `SCRIPT_USE_NOT_CHECKED` names commands that may use the door or person in a way Cartridge can't follow, such as a macro it couldn't write out in full. Ask the person to look at them before approving.
 - `MACROS_NOT_FOLLOWED` means the project's macros took too much work, so the check stopped before the end. Any use may have been missed. Tell the person to search for uses and to build before going on.
 - C code can use doors and people by number, and so can script lines of plain numbers. Every removal comes with `C_CODE_NOT_CHECKED`, and sometimes `SCRIPT_PERSON_UNKNOWN`, for a script that picks someone through a variable. Tell the person approving what wasn't checked, and name the files in the warning.
 - `NAME_MAY_BE_JOINED` names a file that puts names together out of parts, so it could use an old name or already have a new one. `C_SEARCH_INCOMPLETE` means not every file could be searched. Tell the person to search for the name it gives.
-- It covers maps, people (`map_events`), doors, triggers, signs and trainers. Trainers can be changed but not added, and their parties can only be read.
 - A trainer's value is refused when a macro in the list may set it again, or when Cartridge can't find what a name in it stands for. The message gives the line and the reason. A name a makefile sets with `-D` counts as found, even when its value isn't known. Have the person check that line by hand.
 - `entity_search` and `entity_get` still read the built game, not the folder.
 - Pass on any warning, such as `NAME_DEPENDS_ON_BUILD`. It says what else would change or what to check.

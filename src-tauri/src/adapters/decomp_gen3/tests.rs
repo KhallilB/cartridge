@@ -20,6 +20,7 @@ mod included_uses;
 mod kept_values;
 mod list_values;
 mod more_moves;
+mod move_rules;
 pub(crate) mod moves;
 mod old_scripts;
 mod own_macros;

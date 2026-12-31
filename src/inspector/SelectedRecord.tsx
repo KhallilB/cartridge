@@ -33,14 +33,14 @@ type LoadState =
   | { readonly status: "error"; readonly entityKey: string; readonly message: string }
   | Loaded;
 
-/** Whether the record list still has it. True when that can't be told. */
+/** Whether the record list still has it. True when that can't be told, as when too many match. */
 const isListed = (
   target: Parameters<typeof searchRecords>[0],
   schemaId: string,
   id: string,
 ): Promise<boolean> =>
   searchRecords(target, schemaId, id, 100).then(
-    ({ items }) => items.some((item) => item.id === id),
+    ({ items, truncated }) => truncated || items.some((item) => item.id === id),
     () => true,
   );
 

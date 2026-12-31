@@ -616,6 +616,27 @@ describe("a record that is gone in a new version", () => {
     expect(await screen.findByText("Its data is damaged")).toBeTruthy();
   });
 
+  it("stays open with the reason when too many others match to tell", async () => {
+    const damaged: Answer = (params, real) => {
+      if (params.rev === 1) throw { code: "INVALID_PARAMS", message: "Its data is damaged" };
+      return real();
+    };
+    const cutOff: Answer = async (params, real) => {
+      const raw = (await real()) as object;
+      if (params.rev !== 1 || params.query !== "villagers:1") return raw;
+      const items = Array.from({ length: 100 }, (_, i) => ({
+        id: `villagers:1${i + 100}`,
+        label: `Villager ${i}`,
+      }));
+      return { ...raw, items, total: 130, truncated: true, next_offset: 100 };
+    };
+    const answers = { change_preview: damaged, entity_get: damaged, entity_search: cutOff };
+    await open(answers, undefined, undefined, stored);
+    await openRecord(/^Odda/);
+    await approve();
+    expect(await screen.findByText("Its data is damaged")).toBeTruthy();
+  });
+
   it("goes back to the record it was opened from, with the changes made there", async () => {
     await open();
     await openRecord(/^Odda/);

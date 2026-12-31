@@ -174,3 +174,58 @@ fn a_name_every_build_has_is_not_warned_about() {
         }
     }
 }
+
+#[test]
+fn one_file_of_another_project_is_enough_to_match_none() {
+    for stray in ["src/battle_pyramid.c", "src/contest.c"] {
+        let mut folder = fire_red();
+        folder.put(stray, "");
+        assert_eq!(matched(&folder), None, "{stray}");
+    }
+    for stray in ["src/fame_checker.c", "src/help_system.c"] {
+        let mut folder = emerald();
+        folder.put(stray, "");
+        assert_eq!(matched(&folder), None, "{stray}");
+    }
+}
+
+#[test]
+fn a_map_setting_that_is_not_there_cannot_be_changed() {
+    let mut folder = emerald();
+    let before = folder.text(HOLLOW).to_string();
+    for (name, value) in [
+        ("tide", text("HIGH")),
+        ("folder", text("TidalTower")),
+        // Real settings that this map's file doesn't have.
+        ("map_type", text("MAP_TYPE_MARSH")),
+        ("allow_running", FieldValue::Bool(true)),
+    ] {
+        let edit = update("maps", "MAP_HOLLOW_FEN", [(name, value)]);
+        let problems = folder.stage(&edit).expect_err(name);
+        let last = problems.last().expect("problem");
+        assert_eq!(last.code, "UNKNOWN_FIELD", "{name}");
+        assert_eq!(
+            last.field_path.as_deref(),
+            Some(&*format!("/fields/{name}"))
+        );
+    }
+    assert_eq!(folder.text(HOLLOW), before);
+}
+
+#[test]
+fn a_name_one_header_always_defines_is_sure_whatever_another_says() {
+    let play = update("maps", "MAP_HOLLOW_FEN", [("music", text("MUS_REEDS"))]);
+    let sure = "#define MUS_REEDS 8\n";
+    let maybe = "#ifdef EXTRA\n#define MUS_REEDS 8\n#endif\n";
+    for (first, last, warned) in [
+        (sure, maybe, false),
+        (maybe, sure, false),
+        (maybe, maybe, true),
+    ] {
+        let mut folder = emerald();
+        folder.put("include/constants/a_songs.h", first);
+        folder.put("include/constants/z_songs.h", last);
+        let found = notes(folder.stage(&play));
+        assert_eq!(!found.is_empty(), warned, "{first} then {last}");
+    }
+}

@@ -165,3 +165,7 @@ fn unsupported<T>(capability: CapabilityKind, resource: &str) -> WorkspaceResult
         capability, resource,
     )])
 }
+
+#[cfg(test)]
+#[path = "workspace_tests.rs"]
+mod tests;

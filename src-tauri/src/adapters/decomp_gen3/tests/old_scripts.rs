@@ -271,6 +271,15 @@ fn a_step_this_folder_cannot_take_is_not_offered() {
     assert!(offered(&folder).is_empty());
 }
 
+/// The folder has macros of its own that end a script, or look as if they do.
+fn with_endings() -> Folder {
+    let mut folder = emerald();
+    let path = "asm/macros/event.inc";
+    let more = "\t.macro finish\n\trelease\n\tend @ done\n\t.endm\n\t.macro finish_twice\n\tfinish\n\t.endm\n\t.macro finish_maybe x\n\t.if \\x\n\tlock\n\t.endif\n\tend\n\t.endm\n\t.macro finish_not\n\tend\n\tlock\n\t.endm\n";
+    folder.put(path, folder.text(path).to_string() + more);
+    folder
+}
+
 #[test]
 fn a_part_the_script_above_runs_on_into_is_not_replaced() {
     let mut two = program(vec![ScriptOp::Jump {
@@ -293,14 +302,26 @@ fn a_part_the_script_above_runs_on_into_is_not_replaced() {
         ("Above::\n\t.string \"Hi$\"\n", false),
         ("Above::\n\t.2byte 1\n\t.2byte 0\n", false),
         ("Above::\n\tmap_script 1, Top\n\t.byte 0\n", false),
+        ("Above::\n\tgotostd 1\n", false),
+        ("Above::\n\tgotobeatenscript\n", false),
+        ("Above::\n\tgotopostbattlescript\n", false),
+        ("Above::\n\tlock\n\tfinish\n", false),
+        ("Above::\n\tlock\n\tfinish_twice\n", false),
+        ("Above::\n\tfinish_maybe\n", true),
+        ("Above::\n\tfinish_not\n", true),
+        (
+            "\t.macro finish_here\n\tend\n\t.endm\nAbove::\n\tfinish_here\n",
+            false,
+        ),
     ] {
-        let mut folder = emerald();
+        let mut folder = with_endings();
         let part = format!("Top::\n\tend\n\n{above}{KEEPER}_Done::\n\tend\n\n");
         folder.put(SCRIPTS, format!("{part}{KEEPER}::\n\tgoto {KEEPER}_Done\n"));
         let found = codes(stage(&mut folder, KEEPER, &two));
-        assert_eq!(found == ["SCRIPT_LABEL_IN_USE"], runs_on, "{above}");
+        assert_eq!(found == ["SCRIPT_RUNS_ON"], runs_on, "{above} {found:?}");
+        assert_eq!(found.is_empty(), !runs_on, "{above} {found:?}");
 
-        let mut folder = emerald();
+        let mut folder = with_endings();
         folder.put(
             SCRIPTS,
             format!("Top::\n\tend\n\n{above}{KEEPER}::\n\tend\n"),
@@ -333,5 +354,29 @@ fn a_raw_sound_whose_number_depends_on_the_build_is_refused() {
             codes(stage(&mut folder, KEEPER, &play(unsure))),
             ["UNSUPPORTED_RAW_OP"]
         );
+    }
+}
+
+#[test]
+fn a_raw_sound_after_a_macro_call_in_the_list_is_refused() {
+    let songs = "#define MUS_FEN 350\n#define PAIR(name) name,\nenum {\n    SE_NONE,\n    PAIR(SE_ONE)\n    SE_CHIRP,\n    SE_DRIP,\n    SE_HUM = 9,\n};\n";
+    let play = |number| program(vec![raw(0x2F, &[number, 0]), raw(0x02, &[])]);
+    for (number, name) in [
+        (0, Some("SE_NONE")),
+        (1, None),
+        (2, None),
+        (3, None),
+        (9, Some("SE_HUM")),
+    ] {
+        let mut folder = emerald();
+        folder.put("include/constants/songs.h", songs);
+        let found = codes(stage(&mut folder, KEEPER, &play(number)));
+        match name {
+            Some(name) => assert!(
+                folder.text(SCRIPTS).contains(&format!("playse {name}\n")),
+                "{number}"
+            ),
+            None => assert_eq!(found, ["UNSUPPORTED_RAW_OP"], "{number}"),
+        }
     }
 }

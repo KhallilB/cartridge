@@ -7,7 +7,7 @@ use super::event_edits::names_people;
 use super::labels::{asm_blocks, first_word, mask_asm, pory_blocks, script_path, ScriptFile};
 use super::layout::EVENT_MACROS;
 use super::macros::Macros;
-use super::old_blocks::{own_parts, run_ons, Words};
+use super::old_blocks::{not_owned, own_parts, run_ons, Words};
 use super::problem::{keep, problem, unreadable, Details};
 use super::script_write::{label_in_use, write, Content, NewBlock};
 use super::source::{whole_file, MapFile, Source};
@@ -172,13 +172,15 @@ pub(super) fn stage(
     };
     let old = id.and_then(|_| scripts.find(&label));
     let owned = match old.filter(|(at, _)| at.path == file.path) {
-        Some(_) => own_parts(&scripts.files, &file, &label, elsewhere),
+        Some(_) => own_parts(&scripts.files, &file, &label, &macros, elsewhere),
         None => BTreeSet::new(),
     };
     for block in &blocks {
         if let Some((at, _)) = scripts.find(&block.label) {
-            if at.path != file.path || !owned.contains(&block.label) {
+            if at.path != file.path {
                 problems.push(label_in_use(&block.label, &at.path));
+            } else if !owned.contains(&block.label) {
+                problems.push(not_owned(&file, &block.label, &owned, &macros));
             }
         }
     }
@@ -191,7 +193,9 @@ pub(super) fn stage(
     };
     let text = write(&file, &blocks, &owned, &known)?;
     let changed = text != file.text;
-    let above = run_ons(&file).into_iter().find(|(_, into)| *into == label);
+    let above = run_ons(&file, &macros)
+        .into_iter()
+        .find(|(_, into)| *into == label);
     let above = above.filter(|(above, _)| changed && old.is_some() && !owned.contains(*above));
     let shared = above.map(|(above, _)| {
         let message = format!("{above} runs on into {label}, so it would change too.");

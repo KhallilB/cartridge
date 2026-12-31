@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::edit::{newline, Edits};
 use super::labels::{asm_blocks, first_word, mask, pory_blocks, Block, ScriptFile};
-use super::old_blocks::{kind_of, Kind, Words};
+use super::old_blocks::{kind_of, not_owned, Kind, Words};
 use super::problem::{line_of, problem, unreadable, Details};
 use crate::sdk::WorkspaceResult;
 
@@ -72,7 +72,7 @@ pub(super) fn write(
                 };
                 edits.replace(old.span.clone(), new);
             }
-            _ => problems.push(label_in_use(&block.label, &file.path)),
+            _ => problems.push(not_owned(file, &block.label, owned, known.commands)),
         }
     }
     if !problems.is_empty() {

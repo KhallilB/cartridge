@@ -4,8 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::commands::statements;
 use super::labels::{first_word, mask, mask_asm, Block, ScriptFile};
-use super::macros::Macros;
-use crate::adapters::gen3_script::GEN3_OPCODE_SPECS;
+use super::macros::{puts_something, Macros};
+use super::problem::{problem, Details};
+use super::script_write::label_in_use;
+use crate::sdk::AuthoringDiagnostic;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -25,6 +27,7 @@ pub(super) fn own_parts(
     files: &[ScriptFile],
     home: &ScriptFile,
     id: &str,
+    commands: &Macros,
     used_elsewhere: impl Fn(&str) -> bool,
 ) -> BTreeSet<String> {
     let labels = home.blocks.iter().map(|b| b.label.as_str());
@@ -39,7 +42,7 @@ pub(super) fn own_parts(
             users.entry(label).or_default().insert(user);
         }
     }
-    for (above, below) in run_ons(home) {
+    for (above, below) in run_ons(home, commands) {
         users.entry(below).or_default().insert(Some(above));
     }
     loop {
@@ -87,41 +90,51 @@ pub(super) fn body<'a>(masked: &'a str, block: &Block) -> &'a str {
 }
 
 /// Each block that goes on into the one after it, with that one. Poryscript ends its own.
-pub(super) fn run_ons(file: &ScriptFile) -> Vec<(&str, &str)> {
+pub(super) fn run_ons<'f>(file: &'f ScriptFile, commands: &Macros) -> Vec<(&'f str, &'f str)> {
     if file.path.ends_with(".pory") {
         return Vec::new();
     }
     let text = masked(file);
+    let commands = commands.with(&text);
     let pairs = file.blocks.iter().zip(file.blocks.iter().skip(1));
     pairs
-        .filter(|(above, _)| !ends(body(&text, above)))
+        .filter(|(above, _)| !ends(body(&text, above), &commands))
         .map(|(above, below)| (above.label.as_str(), below.label.as_str()))
         .collect()
 }
 
-/// Lines that put nothing in the game.
-const SILENT: &[&str] = &[
-    ".set", ".equ", ".equiv", ".align", ".balign", ".p2align", ".global", ".globl",
-];
+/// Why a block already in the file can't be replaced, when it isn't the script's own.
+pub(super) fn not_owned(
+    file: &ScriptFile,
+    label: &str,
+    owned: &BTreeSet<String>,
+    commands: &Macros,
+) -> AuthoringDiagnostic {
+    let mut above = run_ons(file, commands)
+        .into_iter()
+        .filter(|(_, into)| *into == label);
+    let Some((above, _)) = above.find(|(above, _)| !owned.contains(*above)) else {
+        return label_in_use(label, &file.path);
+    };
+    let message = format!("{above} runs on into {label}, so replacing it would change both.");
+    let fix = format!("Give {above} an ending of its own first.");
+    problem("SCRIPT_RUNS_ON", Some("/id"), message, fix)
+        .with("label", above)
+        .with("file", &file.path)
+}
 
 /// Whether the game stops at the end of these lines, or never runs them because they are data.
-fn ends(body: &str) -> bool {
+fn ends(body: &str, commands: &Macros) -> bool {
     let mut words = statements(body)
         .map(first_word)
-        .filter(|(word, rest)| {
-            let blank = word.is_empty() && rest.trim().is_empty();
-            !blank && !SILENT.contains(word) && !rest.trim_start().starts_with('=')
-        })
+        .filter(puts_something)
         .map(|(word, _)| word);
     let Some(first) = words.next() else {
         return false;
     };
     let is_data = first.starts_with('.') && !first.starts_with(".if");
     let last = words.last().unwrap_or(first);
-    let stops = GEN3_OPCODE_SPECS
-        .iter()
-        .any(|spec| spec.terminates_block && spec.mnemonic == last);
-    is_data || first.starts_with("map_script") || stops || last == "step_end"
+    is_data || first.starts_with("map_script") || last == "step_end" || commands.ends(last)
 }
 
 /// Why this block can't be replaced, or what it holds.

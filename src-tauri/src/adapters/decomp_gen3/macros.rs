@@ -1,8 +1,10 @@
 //! The script commands this folder defines, read from its assembler macros.
 
+use super::commands::statements;
 use super::labels::{first_word, mask_asm};
 use super::problem::{problem, Details};
 use super::source::Source;
+use crate::adapters::gen3_script::GEN3_OPCODE_SPECS;
 use crate::sdk::{AuthoringDiagnostic, WorkspaceResult};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,9 +13,11 @@ pub(super) struct Macro {
     /// Each argument's name, and whether it can be left out.
     args: Vec<(String, bool)>,
     takes_any: bool,
+    /// A script always stops at the end of it.
+    ends: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Macros {
     path: &'static str,
     all: Vec<Macro>,
@@ -22,8 +26,47 @@ pub(super) struct Macros {
 impl Macros {
     pub fn load(source: &Source<'_>, path: &'static str) -> WorkspaceResult<Self> {
         let masked = mask_asm(&source.read(path)?);
-        let all = masked.lines().filter_map(definition).collect();
-        Ok(Self { path, all })
+        let mut macros = Self {
+            path,
+            all: Vec::new(),
+        };
+        macros.add(&masked);
+        Ok(macros)
+    }
+
+    /// Also knows the macros a script file defines for itself.
+    pub fn with(&self, masked: &str) -> Self {
+        let mut all = self.clone();
+        all.add(masked);
+        all
+    }
+
+    fn add(&mut self, masked: &str) {
+        let mut open: Option<Macro> = None;
+        let mut has_if = false;
+        for line in masked.lines() {
+            if let Some(new) = definition(line) {
+                self.all.extend(open.replace(new));
+                has_if = false;
+            } else if first_word(line).0 == ".endm" {
+                self.all.extend(open.take());
+            } else if let Some(open) = &mut open {
+                for (word, _) in statements(line).map(first_word).filter(puts_something) {
+                    has_if |= word.starts_with(".if");
+                    open.ends = !has_if && self.ends(word);
+                }
+            }
+        }
+        self.all.extend(open);
+    }
+
+    /// Whether a script always stops at this command.
+    pub fn ends(&self, name: &str) -> bool {
+        const ENDINGS: &[&str] = &["gotostd", "gotobeatenscript", "gotopostbattlescript"];
+        let mut specs = GEN3_OPCODE_SPECS.iter();
+        ENDINGS.contains(&name)
+            || specs.any(|spec| spec.terminates_block && spec.mnemonic == name)
+            || self.find(name).is_some_and(|found| found.ends)
     }
 
     pub fn find(&self, name: &str) -> Option<&Macro> {
@@ -64,6 +107,17 @@ impl Macro {
     }
 }
 
+/// Lines that put nothing in the game.
+const SILENT: &[&str] = &[
+    ".set", ".equ", ".equiv", ".align", ".balign", ".p2align", ".global", ".globl",
+];
+
+/// Whether a statement, as its first word and the rest, adds to the script it is in.
+pub(super) fn puts_something((word, rest): &(&str, &str)) -> bool {
+    let blank = word.is_empty() && rest.trim().is_empty();
+    !blank && !SILENT.contains(word) && !rest.trim_start().starts_with('=')
+}
+
 /// `.macro name a:req, b=0, rest:vararg`
 fn definition(line: &str) -> Option<Macro> {
     let (word, rest) = first_word(line);
@@ -79,6 +133,7 @@ fn definition(line: &str) -> Option<Macro> {
         name: name.into(),
         args: Vec::new(),
         takes_any: false,
+        ends: false,
     };
     for word in words {
         if word.ends_with(":vararg") {

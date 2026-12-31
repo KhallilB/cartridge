@@ -7,6 +7,11 @@ use super::labels::{first_word, Block, ScriptFile};
 use super::macro_text::without_macros;
 use super::script_files::{parts, Part, ScriptFiles};
 
+/// Stands before each file that nothing else includes.
+pub(super) const ALONE: &str = "Cartridge_Not_Included";
+/// Stands where the file being changed ends.
+pub(super) const END: &str = "Cartridge_End_Of_File";
+
 pub(super) struct Order<'s> {
     pub all: ScriptFile,
     scripts: &'s ScriptFiles,
@@ -15,22 +20,34 @@ pub(super) struct Order<'s> {
     seen: BTreeSet<&'s str>,
     /// Each Poryscript block, by its file and label.
     pory: BTreeMap<(&'s str, &'s str), &'s str>,
+    /// The file being changed, if there is one.
+    home: &'s str,
+    /// How much of the text the game's own list leads to.
+    listed: usize,
 }
 
 impl<'s> Order<'s> {
     /// `root` is the file the others are included from.
     pub fn read(scripts: &'s ScriptFiles, root: &str) -> Self {
+        Self::to_change(scripts, root, "")
+    }
+
+    /// Like `read`, and marks where the file `home` ends.
+    pub fn to_change(scripts: &'s ScriptFiles, root: &str, home: &'s str) -> Self {
         let mut order = Self {
             all: ScriptFile::new(root, String::new()),
             scripts,
             from: Vec::new(),
             seen: BTreeSet::new(),
             pory: BTreeMap::new(),
+            home,
+            listed: 0,
         };
         order.add(root);
+        order.listed = order.all.text.len();
         // A file nothing includes comes after no other.
         for root in &scripts.roots {
-            order.all.text.push_str("Cartridge_Not_Included::\n\tend\n");
+            order.all.text.push_str(&format!("{ALONE}::\n\tend\n"));
             order.add(root);
         }
         order.all = ScriptFile::new(root, order.all.text);
@@ -69,6 +86,9 @@ impl<'s> Order<'s> {
             }
         }
         self.all.text.push('\n');
+        if file.path == self.home {
+            self.all.text.push_str(&format!("{END}::\n"));
+        }
     }
 
     /// Adds a masked line with each of its labels at the start of one.
@@ -92,6 +112,18 @@ impl<'s> Order<'s> {
         let after = self.from.partition_point(|(start, _)| *start <= at);
         let last = after.checked_sub(1).and_then(|n| self.from.get(n));
         last.map_or("", |(_, path)| path)
+    }
+
+    /// Whether the game's own list says where a file goes.
+    pub fn lists(&self, path: &str) -> bool {
+        let mut listed = self.from.iter().filter(|(at, _)| *at < self.listed);
+        listed.any(|(_, file)| *file == path)
+    }
+
+    /// The file a label is in.
+    pub fn file_of(&self, label: &str) -> &'s str {
+        let block = self.all.blocks.iter().find(|b| b.label == label);
+        block.map_or("", |block| self.file_at(block.span.start))
     }
 
     /// The lines of a block. For Poryscript those are in the file, as only its name is here.

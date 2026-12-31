@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::commands::statements;
-use super::labels::{conditions, first_word, mask, mask_asm, mask_uses, Block, ScriptFile};
-use super::macros::{puts_something, Macros};
+use super::labels::{first_word, mask, mask_asm, Block, ScriptFile};
+use super::macro_calls::Macros;
+use super::macros::Macros as Defined;
 use super::problem::{problem, Details};
+use super::run_ons::{body, run_ons};
+use super::script_order::{Order, ALONE, END};
 use super::script_write::label_in_use;
 use crate::sdk::AuthoringDiagnostic;
 
@@ -18,7 +20,7 @@ pub(super) enum Kind {
 
 /// The words this folder's scripts are made of.
 pub(super) struct Words<'a> {
-    pub commands: &'a Macros,
+    pub commands: &'a Defined,
     pub movements: &'a BTreeSet<String>,
 }
 
@@ -35,7 +37,7 @@ pub(super) fn own_parts(
     let mut users: BTreeMap<&str, BTreeSet<Option<&str>>> = BTreeMap::new();
     for file in files {
         let at_home = file.path == home.path;
-        for (at, word) in words(&mask_uses(&file.text)) {
+        for (at, word) in words(&file.masked) {
             let Some(label) = own.get(word) else { continue };
             let block = file.blocks.iter().find(|b| b.span.contains(&at));
             let user = block.filter(|_| at_home).map(|b| b.label.as_str());
@@ -83,35 +85,59 @@ pub(super) fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-pub(super) fn body<'a>(masked: &'a str, block: &Block) -> &'a str {
-    let text = masked.get(block.span.clone()).unwrap_or_default();
-    let rest = text.split_once(':').map_or("", |(_, rest)| rest);
-    rest.strip_prefix(':').unwrap_or(rest)
-}
-
-/// How many blocks inside `#if` one block is followed past.
-const MOST_SKIPPED: usize = 200;
-
-/// Where scripts that don't end go on to.
+/// Where scripts that don't end go on to, as the file being changed sees it.
 pub(super) struct RunOns<'f> {
-    /// Each such block, with each one it can go on into.
+    /// Each such block, with each one in the file it can go on into.
     pub into: Vec<(&'f str, &'f str)>,
     /// The blocks that can go on past the end of the file.
     pub off_the_end: Vec<&'f str>,
     /// More on each block above that isn't in the file being changed.
-    pub others: BTreeMap<&'f str, Above>,
+    others: BTreeMap<&'f str, Above>,
 }
 
 /// A block of another file.
-pub(super) struct Above {
-    pub name: String,
-    pub file: String,
-    pub sure: bool,
+struct Above {
+    name: String,
+    file: String,
+    sure: bool,
 }
 
-impl RunOns<'_> {
+impl<'f> RunOns<'f> {
+    pub fn of(order: &'f Order<'_>, home: &'f ScriptFile, macros: &Macros) -> Self {
+        let mut all = run_ons(&order.all, &|name| macros.stops(name));
+        let here: BTreeSet<_> = home.blocks.iter().map(|b| b.label.as_str()).collect();
+        let sure = order.lists(&home.path);
+        if !sure {
+            // Any file that runs on could be the one before it.
+            let mut ends = all.iter().filter(|(_, into)| *into == ALONE);
+            let open = ends.find(|(above, _)| !here.contains(above) && *above != END);
+            let first = home.blocks.first().map_or(END, |b| b.label.as_str());
+            all.extend(
+                open.map(|(above, _)| (*above, first))
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let to_end = all.iter().filter(|(_, into)| *into == END);
+        let off_the_end: Vec<_> = to_end.map(|(above, _)| *above).collect();
+        all.retain(|(_, into)| here.contains(into));
+        let above = all.iter().map(|(above, _)| above).chain(&off_the_end);
+        let above = above.filter(|above| !here.contains(*above));
+        let describe = |above: &&'f str| {
+            let file = order.file_of(above);
+            let name = format!("{above} in {file}");
+            let file = file.into();
+            (*above, Above { name, file, sure })
+        };
+        Self {
+            others: above.map(describe).collect(),
+            into: all,
+            off_the_end,
+        }
+    }
+
     /// "Label runs on", as surely as that is known.
-    pub fn say(&self, above: &str) -> String {
+    fn say(&self, above: &str) -> String {
         match self.others.get(above) {
             None => format!("{above} runs on"),
             Some(other) if other.sure => format!("{} runs on", other.name),
@@ -131,49 +157,6 @@ impl RunOns<'_> {
     }
 }
 
-pub(super) fn run_ons<'f>(file: &'f ScriptFile, commands: &Macros) -> RunOns<'f> {
-    let text = mask_uses(&file.text);
-    let commands = commands.with(&text);
-    let pory = file.path.ends_with(".pory");
-    let (mut at, mut depth) = (0, 0);
-    let mut depths = Vec::with_capacity(file.blocks.len());
-    for block in &file.blocks {
-        // Poryscript's own comments start with `#` too.
-        depth += conditions(
-            text.get(at..block.span.start)
-                .filter(|_| !pory)
-                .unwrap_or(""),
-        );
-        at = block.span.start;
-        depths.push(depth);
-    }
-    let blocks: Vec<_> = file.blocks.iter().zip(depths).collect();
-    let mut found = RunOns {
-        into: Vec::new(),
-        off_the_end: Vec::new(),
-        others: BTreeMap::new(),
-    };
-    for (n, (block, depth)) in blocks.iter().enumerate() {
-        // Poryscript ends its own blocks, but not those in a `raw` section.
-        let raw = || first_word(text.get(block.span.clone()).unwrap_or_default());
-        if (pory && !raw().1.starts_with(':')) || ends(body(&text, block), &commands) {
-            continue;
-        }
-        let below = blocks.get(n + 1..).unwrap_or_default();
-        // A build without what an `#if` holds goes on to what comes after it.
-        let last = below.iter().position(|(_, inside)| inside <= depth);
-        let into = below.get(..last.map_or(below.len(), |last| last + 1));
-        let into = into.unwrap_or_default().iter().take(MOST_SKIPPED);
-        found
-            .into
-            .extend(into.map(|(b, _)| (block.label.as_str(), b.label.as_str())));
-        if last.is_none() {
-            found.off_the_end.push(&block.label);
-        }
-    }
-    found
-}
-
 /// Why a block already in the file can't be replaced, when it isn't the script's own.
 pub(super) fn not_owned(
     file: &ScriptFile,
@@ -187,25 +170,6 @@ pub(super) fn not_owned(
     };
     let rest = format!("into {label}, so replacing it would change both.");
     run_ons.problem(&file.path, above, &rest)
-}
-
-/// Whether the game stops at the end of these lines, or never runs them because they are data.
-fn ends(body: &str, commands: &Macros) -> bool {
-    let (mut depth, mut words) = (0, Vec::new());
-    for line in body.lines() {
-        depth += conditions(line);
-        let found = statements(line).map(first_word).filter(puts_something);
-        words.extend(found.map(|(word, _)| (word, depth)));
-    }
-    let (Some((first, _)), Some((last, depth))) = (words.first(), words.last()) else {
-        return false;
-    };
-    let is_data = || {
-        let mut words = words.iter();
-        !first.starts_with(".if") && words.all(|(word, _)| word.starts_with('.'))
-    };
-    let stops = || *last == "step_end" || commands.ends(last);
-    first.starts_with("map_script") || is_data() || (*depth <= 0 && stops())
 }
 
 /// Why this block can't be replaced, or what it holds.

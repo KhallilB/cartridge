@@ -6,13 +6,11 @@ use super::c_scan::{is_name, is_word};
 use super::c_uses;
 use super::commands::Commands;
 use super::event_edits::names_people;
-use super::labels::{
-    asm_blocks, first_word, mask_asm, mask_uses, pory_blocks, script_path, ScriptFile,
-};
-use super::layout::EVENT_MACROS;
+use super::labels::{first_word, mask_asm, script_path, ScriptFile};
+use super::layout::{ALL_SCRIPTS, EVENT_MACROS};
 use super::macros::Macros;
 use super::map_scripts::owner;
-use super::old_blocks::{is_part, not_owned, own_parts, words, Words};
+use super::old_blocks::{is_part, not_owned, own_parts, words, RunOns, Words};
 use super::problem::{keep, problem, unreadable, Details};
 use super::script_order::Order;
 use super::script_write::{label_in_use, name_in_use, write, Content, NewBlock};
@@ -173,14 +171,14 @@ pub(super) fn stage(
     let labels = old_labels.filter(|l| is_part(l, &label) && *l != label);
     let new_labels = blocks.iter().map(|b| b.label.as_str());
     let new_labels = new_labels.filter(|l| scripts.find(l).is_none());
-    let in_c = c_uses::taken(source, &labels.chain(new_labels).collect());
+    let in_c = c_uses::taken(source, &labels.chain(new_labels).collect())?;
     let elsewhere = |label: &str| {
         let quoted = format!("\"{label}\"");
         maps.iter().any(|m| m.text.contains(&quoted)) || in_c.contains_key(label)
     };
     let old = id.and_then(|_| scripts.find(&label));
-    let order = Order::read(source, &file, &macros)?;
-    let run_ons = order.run_ons(&macros);
+    let order = Order::to_change(source.known_scripts()?, ALL_SCRIPTS, &file.path);
+    let run_ons = RunOns::of(&order, &file, source.macros()?);
     let owned = match old.filter(|(at, _)| at.path == file.path) {
         Some(_) => own_parts(&scripts.files, &file, &label, &run_ons, elsewhere),
         None => BTreeSet::new(),
@@ -194,7 +192,7 @@ pub(super) fn stage(
             }
         } else if let Some(path) = in_c.get(&block.label) {
             problems.push(name_in_use(&block.label, path));
-        } else if let Some(path) = who_sets(source, &block.label)? {
+        } else if let Some(path) = who_has(source, &block.label)? {
             problems.push(name_in_use(&block.label, path));
         }
     }
@@ -222,6 +220,8 @@ pub(super) fn stage(
             .transpose()?
             .flatten(),
     );
+    let moved = changed.then(|| by_offset(source, &owned)).transpose()?;
+    let shared = shared.chain(moved.flatten());
     Ok(StagedFiles {
         resolved_id: label.clone(),
         patches: changed
@@ -232,14 +232,30 @@ pub(super) fn stage(
     })
 }
 
-/// The file that already gives a name some value of its own.
-fn who_sets<'s>(source: &'s Source<'_>, name: &str) -> WorkspaceResult<Option<&'s str>> {
+/// The file that already has a name no script starts with, whatever it is there.
+fn who_has<'s>(source: &'s Source<'_>, name: &str) -> WorkspaceResult<Option<&'s str>> {
     if source.symbols()?.may_have(name) {
         return Ok(Some("include/constants"));
     }
-    let sets = |file: &&ScriptFile| Commands::read(&file.path, &mask_uses(&file.text)).sets(name);
+    let has = |file: &&ScriptFile| words(&file.masked).any(|(_, word)| word == name);
     let mut files = source.scripts()?.files.iter();
-    Ok(files.find(sets).map(|file| file.path.as_str()))
+    Ok(files.find(has).map(|file| file.path.as_str()))
+}
+
+/// Says when something uses a place inside a script, which moves when the script changes.
+fn by_offset(
+    source: &Source<'_>,
+    owned: &BTreeSet<String>,
+) -> WorkspaceResult<Option<AuthoringDiagnostic>> {
+    let names = owned.iter().map(String::as_str).collect();
+    let found = c_uses::at_offset(source.texts()?, &names);
+    Ok(found.map(|(label, path)| {
+        let message = format!("{path} uses a place inside {label}, which this change may move.");
+        let fix = format!("Check {label} in {path} before building.");
+        let found = problem("SCRIPT_USED_BY_OFFSET", Some("/id"), message, fix);
+        let found = found.with("label", label).with("file", path);
+        found.severity(DiagnosticSeverity::Warning)
+    }))
 }
 
 /// Says which other maps run this one's scripts.
@@ -366,9 +382,8 @@ pub(super) fn people(
 ) -> WorkspaceResult<Vec<StepRecord>> {
     let (map, _) = target(source, id, program)?;
     let file = script_file(source, map)?;
-    let masked = mask_uses(&file.text);
-    let commands = Commands::read(&file.path, &masked);
-    let symbols = source.symbols()?;
+    let commands = Commands::read(&file.path, &file.masked);
+    let (symbols, macros) = (source.symbols()?, source.macros()?);
     let names = local_ids(map)?;
     let mut all = Vec::new();
     for (b, block) in program.blocks.iter().enumerate() {
@@ -379,7 +394,7 @@ pub(super) fn people(
             let named = names.iter().position(|n| n.as_deref() == Some(actor));
             let place = named.or_else(|| {
                 place_of(map, actor).or_else(|| {
-                    let number = commands.number(symbols, actor)?;
+                    let number = macros.number(&commands, symbols, actor)?;
                     usize::try_from(number).ok()?.checked_sub(1)
                 })
             });
@@ -447,12 +462,7 @@ fn script_file(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<ScriptFile
         let why = "this file is made from a .pory file that isn't here";
         return Err(vec![unreadable(&path, 1, why)]);
     }
-    let blocks = if pory {
-        pory_blocks(&text)
-    } else {
-        asm_blocks(&text)
-    };
-    Ok(ScriptFile { path, text, blocks })
+    Ok(ScriptFile::new(&path, text))
 }
 
 fn uses_poryscript(source: &Source<'_>) -> WorkspaceResult<bool> {
@@ -694,7 +704,7 @@ impl Compile<'_, '_> {
 
     /// The player, a person's number on this map, or a name its scripts can use.
     fn actor(&self, path: &str, actor: &str) -> WorkspaceResult<String> {
-        let symbols = self.source.symbols()?;
+        let (symbols, macros) = (self.source.symbols()?, self.source.macros()?);
         if actor == "player" {
             let known = ["LOCALID_PLAYER", "OBJ_EVENT_ID_PLAYER"]
                 .into_iter()
@@ -717,12 +727,11 @@ impl Compile<'_, '_> {
             let name = name.as_deref().filter(|name| made && is_name(name));
             return Ok(name.map_or_else(|| (place + 1).to_string(), String::from));
         }
-        let masked = mask_uses(&self.file.text);
-        let commands = Commands::read(&self.file.path, &masked);
-        let mut words = words(&masked);
+        let commands = Commands::read(&self.file.path, &self.file.masked);
+        let mut words = words(&self.file.masked);
         let named = symbols.uses(actor) || words.any(|(_, word)| word == actor);
         if is_label(actor) && actor.starts_with("LOCALID_") && named {
-            if commands.number(symbols, actor).is_some() {
+            if macros.number(&commands, symbols, actor).is_some() {
                 return Ok(actor.into());
             }
             // It could be someone this bundle adds or deletes.

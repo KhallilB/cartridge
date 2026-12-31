@@ -156,7 +156,8 @@ fn a_persons_name_is_taken_only_when_its_number_is_known() {
         (".set LOCALID_POST, 2\n", true),
         ("#define LOCALID_POST 2\n", true),
         ("#define POST 2\n.set LOCALID_POST, POST\n", true),
-        (".set LOCALID_POST, 1 + 1\n", false),
+        (".set LOCALID_POST, 1 + 1\n", true),
+        (".set LOCALID_POST, 1 + OTHER\n", false),
         (".set LOCALID_POST, 1\n.set LOCALID_POST, 2\n", false),
     ] {
         let mut folder = emerald();

@@ -9,6 +9,7 @@ use crate::sdk::*;
 
 mod event_macros;
 mod event_rules;
+mod every_script_use;
 mod every_use;
 mod folder;
 mod hidden_uses;

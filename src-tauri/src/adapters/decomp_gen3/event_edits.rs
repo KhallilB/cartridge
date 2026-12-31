@@ -11,7 +11,7 @@ use super::commands::{Command, Commands};
 use super::edit::Edits;
 use super::events::{field_alias, Check, EventField, EventList, Shape, WhenUnset};
 use super::json::Object;
-use super::labels::mask_asm;
+use super::labels::mask_uses;
 use super::layout::Flavor;
 use super::numbers::parse_number;
 use super::problem::{keep, problem, Details};
@@ -595,7 +595,7 @@ impl Place<'_, '_> {
             .maps()?
             .iter()
             .any(|map| map.text.contains(&quoted));
-        if used || self.source.symbols()?.has(id) {
+        if used || self.source.symbols()?.may_have(id) {
             return refuse(format!("{id} is already in use."));
         }
         Ok(id.into())
@@ -619,7 +619,7 @@ fn name_users(source: &Source<'_>, map: &MapFile, name: &str) -> WorkspaceResult
         }
     }
     for file in &source.scripts()?.files {
-        let masked = mask_asm(&file.text);
+        let masked = mask_uses(&file.text);
         let mut words = masked.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
         if words.any(|word| word == name) {
             users.push(file.path.clone());
@@ -735,7 +735,7 @@ fn number_users(
     }
     let mut users = Vec::new();
     for file in &source.scripts()?.files {
-        let masked = mask_asm(&file.text);
+        let masked = mask_uses(&file.text);
         let commands = Commands::read(&file.path, &masked);
         let own = folders.iter().any(|folder| file.path.starts_with(folder));
         let uses = |command: &Command<'_>| {
@@ -746,16 +746,18 @@ fn number_users(
             if !kinds.iter().any(|c| command.name.contains(c)) {
                 return false;
             }
+            let means = |word| commands.meaning(word).unwrap_or(word);
+            let who = means(who);
             // The map tool gives this name a new number when it builds.
-            if made && names.contains(*who) && !commands.sets(who) {
+            if made && names.contains(who) {
                 return false;
             }
             // A name nothing explains could be any of them.
             let these = match commands.number(symbols, who) {
                 Some(n) => usize::try_from(n).is_ok_and(|n| people.contains(&n)),
-                None => !names.contains(*who),
+                None => !names.contains(who),
             };
-            these && (own || rest.iter().any(|a| here.contains(a)))
+            these && (own || rest.iter().any(|a| here.contains(&means(a))))
         };
         if commands.all.iter().any(uses) {
             users.push(file.path.clone());
@@ -789,10 +791,10 @@ fn door_can_go(source: &Source<'_>, map: &MapFile, index: usize) -> WorkspaceRes
     }
     let symbols = source.symbols()?;
     for file in &source.scripts()?.files {
-        let masked = mask_asm(&file.text);
+        let masked = mask_uses(&file.text);
         let commands = Commands::read(&file.path, &masked);
         let leads_here = |command: &Command<'_>| {
-            let door = scripted_door(command, &here);
+            let door = scripted_door(&commands, command, &here);
             door.is_some_and(|door| match commands.number(symbols, door) {
                 // 255 means the two numbers after it are the place.
                 Some(to) => to != 255 && usize::try_from(to).is_ok_and(|to| to >= index),
@@ -807,11 +809,20 @@ fn door_can_go(source: &Source<'_>, map: &MapFile, index: usize) -> WorkspaceRes
 }
 
 /// The door in a command such as `warp MAP_X, 2` or `warp MAP_X, 2, 5, 5`, when it is on `maps`.
-fn scripted_door<'a>(command: &Command<'a>, maps: &[&str]) -> Option<&'a str> {
+fn scripted_door<'a>(
+    commands: &Commands<'a>,
+    command: &Command<'a>,
+    maps: &[&str],
+) -> Option<&'a str> {
+    // A macro's own argument could be any map.
+    let leads_here = |to: &str| {
+        let to = commands.meaning(to);
+        to.is_none_or(|to| to.starts_with('\\') || maps.contains(&to))
+    };
     match command.args.as_slice() {
         // Three are a map and a place.
         [_, _, _] => None,
-        [to, door, ..] if command.name.contains("warp") && maps.contains(to) => Some(door),
+        [to, door, ..] if command.name.contains("warp") && leads_here(to) => Some(door),
         _ => None,
     }
 }

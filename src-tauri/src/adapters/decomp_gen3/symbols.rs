@@ -15,6 +15,8 @@ pub(super) struct Symbols {
     pub(super) all: BTreeMap<String, Defined>,
     /// The members of each `enum`, in order.
     pub(super) enums: Vec<Vec<Member>>,
+    /// The text of each header that can't be followed.
+    unread: Vec<String>,
     /// Names that were used and that some builds don't have.
     unsure: RefCell<BTreeSet<String>>,
     pub(super) counted: RefCell<Counted>,
@@ -65,6 +67,8 @@ impl Symbols {
             // A header that can't be followed adds no names, so a use of one is refused.
             if let Ok(source) = CSource::scan(&text) {
                 symbols.add(&source);
+            } else {
+                symbols.unread.push(text.into_owned());
             }
         }
         Ok(symbols)
@@ -108,6 +112,13 @@ impl Symbols {
 
     pub fn has(&self, name: &str) -> bool {
         self.all.contains_key(name)
+    }
+
+    /// Like `has`, for a name that must be new: one in a header that can't be followed counts.
+    pub fn may_have(&self, name: &str) -> bool {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let named = |text: &String| text.split(|c| !word(c)).any(|w| w == name);
+        self.has(name) || self.unread.iter().any(named)
     }
 
     /// Like `has`, for a name that will be written: one some builds lack is remembered.

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::c_scan::is_word;
+use super::problem::{line_of, unreadable};
 use super::source::Source;
 use crate::sdk::WorkspaceResult;
 
@@ -56,7 +57,9 @@ impl ScriptFiles {
             let Some(text) = source.read_if_any(&path)? else {
                 continue;
             };
-            let blocks = if path.ends_with(".pory") {
+            let pory = path.ends_with(".pory");
+            refuse_unclosed(&path, &text, pory)?;
+            let blocks = if pory {
                 pory_blocks(&text)
             } else {
                 asm_blocks(&text)
@@ -89,13 +92,39 @@ pub(super) fn script_path(source: &Source<'_>, dir: &str, stem: &str) -> String 
     format!("{dir}/{stem}.inc")
 }
 
+/// Refuses a file whose end is hidden by something never closed, as uses there would be missed.
+pub(super) fn refuse_unclosed(path: &str, text: &str, pory: bool) -> WorkspaceResult<()> {
+    let comments: &[&str] = if pory { PORY_COMMENTS } else { ASM_COMMENTS };
+    let comment = mask_and_open(text, comments).1;
+    let block = || read_pory(text).1.filter(|_| pory);
+    let (at, what) = match (comment, block) {
+        (Some(at), _) => (at, "comment"),
+        (None, block) => match block() {
+            Some(at) => (at, "block"),
+            None => return Ok(()),
+        },
+    };
+    let why = format!("this {what} never ends, so the rest of the file can't be read");
+    Err(vec![unreadable(path, line_of(text, at), why)])
+}
+
+const ASM_COMMENTS: &[&str] = &["@", "//", "#"];
+const PORY_COMMENTS: &[&str] = &["//", "#"];
+
 /// The same length as `text`, with comments and quoted text blanked out and lines kept.
 pub(super) fn mask(text: &str, line_comments: &[&str]) -> String {
+    mask_and_open(text, line_comments).0
+}
+
+/// Also gives where a comment that never ends starts.
+fn mask_and_open(text: &str, line_comments: &[&str]) -> (String, Option<usize>) {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let (mut rest, mut open) = (text, None);
     while let Some(first) = rest.chars().next() {
         let hidden = if rest.starts_with("/*") {
-            rest.find("*/").map_or(rest.len(), |n| n + 2)
+            let end = rest.find("*/").map(|n| n + 2);
+            open = end.is_none().then_some(out.len());
+            end.unwrap_or(rest.len())
         } else if line_comments.iter().any(|c| rest.starts_with(c)) {
             rest.find('\n').unwrap_or(rest.len())
         } else if first == '"' {
@@ -115,7 +144,7 @@ pub(super) fn mask(text: &str, line_comments: &[&str]) -> String {
         }));
         rest = after;
     }
-    out
+    (out, open)
 }
 
 fn quoted_len(text: &str) -> usize {
@@ -134,7 +163,24 @@ fn quoted_len(text: &str) -> usize {
 }
 
 pub(super) fn mask_asm(text: &str) -> String {
-    mask(text, &["@", "//", "#"])
+    mask(text, ASM_COMMENTS)
+}
+
+/// Like `mask_asm` but with each `#define`, which can use a name anywhere its own is written.
+pub(super) fn mask_uses(text: &str) -> String {
+    let masked = mask_asm(text);
+    let lines = text.split_inclusive('\n').zip(masked.split_inclusive('\n'));
+    let shown = lines.map(|(line, masked)| match after_define(line) {
+        Some(_) => mask(line, &["@", "//"]),
+        None => masked.to_string(),
+    });
+    shown.collect()
+}
+
+/// What follows `#define`.
+pub(super) fn after_define(line: &str) -> Option<&str> {
+    let (word, rest) = first_word(line.trim_start().strip_prefix('#')?);
+    (word == "define").then_some(rest)
 }
 
 /// The word a line starts with, and what follows it.
@@ -177,7 +223,12 @@ pub(super) fn is_block_word(word: &str) -> bool {
 
 /// Poryscript's `script Label { }` and its other named blocks.
 pub(super) fn pory_blocks(text: &str) -> Vec<Block> {
-    let masked = mask(text, &["//", "#"]);
+    read_pory(text).0
+}
+
+/// Also gives where a block that never ends starts.
+fn read_pory(text: &str) -> (Vec<Block>, Option<usize>) {
+    let masked = mask(text, PORY_COMMENTS);
     let (mut blocks, mut depth, mut open) = (Vec::new(), 0_usize, 0);
     let mut raw_from = None;
     for (at, byte) in masked.bytes().enumerate() {
@@ -208,7 +259,7 @@ pub(super) fn pory_blocks(text: &str) -> Vec<Block> {
             _ => {}
         }
     }
-    blocks
+    (blocks, raw_from.or((depth > 0).then_some(open)))
 }
 
 fn pory_block(masked: &str, open: usize, end: usize) -> Option<Block> {

@@ -9,6 +9,7 @@ use crate::sdk::*;
 
 mod event_rules;
 mod folder;
+mod hidden_uses;
 mod in_use;
 mod people;
 

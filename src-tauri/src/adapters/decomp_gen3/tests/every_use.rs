@@ -145,6 +145,7 @@ fn every_way_to_lead_to_a_door_counts() {
             (".Macro inside a macro", &[(MACROS, "\t.Macro make name\n\t.Macro \\name to\n\twarp \\to, 1\n\t.Endm\n\t.Endm\n\tmake climb\n"), (HERE, "\tclimb MAP_TIDAL_TOWER\n")], used),
             (".ALTMACRO", &[(MACROS, "\t.ALTMACRO\n\t.macro climb to, d\n\twarp to, d\n\t.endm\n"), (HERE, "\tclimb MAP_TIDAL_TOWER, 1\n")], used),
             (".IF in a macro", &[(MACROS, "\t.macro climb to, n\n\t.IF \\n\n\tclimb \\to, \\n-1\n\t.ELSE\n\twarp \\to, 1\n\t.ENDIF\n\t.endm\n"), (HERE, "\tclimb MAP_TIDAL_TOWER, 3\n")], used),
+            ("a list with nothing in it", &[(HERE, "\t.irp n,\n\twarp MAP_TIDAL_TOWER, 1\n\t.endr\n")], used),
             ("a mark that means and", &[(MACROS, "\t.macro climb to, d\n\twarp \\to, \\d & 7\n\t.endm\n"), (HERE, "\tclimb MAP_TIDAL_TOWER, 1\n")], used),
             ("a macro that counts its uses", &[(MACROS, "\t.macro spot who, rest:vararg\n\t.byte (.Lspot_\\@_2 - .Lspot_\\@_1) / 2\n.Lspot_\\@_1:\n\t.2byte \\rest\n.Lspot_\\@_2:\n\t.endm\n"), (EXTRA, "\tspot sLamp, 3, 4\n")], &[]),
             ("a warp after a count", &[(MACROS, "\t.macro climb to, d\n.Lclimb_\\@: warp \\to, \\d\n\t.endm\n"), (HERE, "\tclimb MAP_TIDAL_TOWER, 1\n")], used),
@@ -490,6 +491,11 @@ fn every_way_to_use_a_persons_name_counts() {
                     (MACROS, "\t.macro hide_one who=GIRL\n\tremoveobject LOCALID_\\who\n\t.endm\n"),
                     (EXTRA, "\thide_one\n"),
                 ],
+                &[JOINED],
+            ),
+            (
+                "joined by a macro that is another one's default",
+                &[(MACROS, "\t.macro join a, b\n\t.2byte \\a\\()\\b\n\t.endm\n\t.macro girl\n\tjoin LOCALID_GI, RL\n\t.endm\n\t.macro run what:vararg\n\t\\what\n\t.endm\n\t.macro go what=girl\n\trun \\what\n\t.endm\n"), (EXTRA, "\tgo\n")],
                 &[JOINED],
             ),
             (

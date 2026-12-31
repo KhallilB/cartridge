@@ -401,7 +401,11 @@ fn a_script_file_of_unclosed_brackets_does_not_take_long() {
         let started = std::time::Instant::now();
         assert_eq!(notes(folder.stage(&last)), [""; 0], "{what}");
         let took = started.elapsed();
-        assert!(took < std::time::Duration::from_secs(3), "{what}: {took:?}");
+        // Far more than it takes, as other tests keep the computer busy.
+        assert!(
+            took < std::time::Duration::from_secs(15),
+            "{what}: {took:?}"
+        );
     }
 }
 

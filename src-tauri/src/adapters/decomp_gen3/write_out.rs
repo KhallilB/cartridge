@@ -106,14 +106,19 @@ impl<'m> Writer<'m> {
         let (Some(name), given) = (all.first(), all.get(1..).unwrap_or_default()) else {
             return self.repeat(body);
         };
-        let letters: Vec<_> = match first_word(head).0 {
+        let mut letters: Vec<_> = match first_word(head).0 {
             ".rept" => return self.repeat(body),
             ".irpc" => given.iter().flat_map(|g| unquoted(g).split("")).collect(),
             _ => given.iter().map(|given| unquoted(given)).collect(),
         };
         let body = with_backslashes(body, &|arg| arg == *name);
+        letters.retain(|given| !given.is_empty());
+        if letters.is_empty() {
+            // The assembler still writes the lines once.
+            letters.push("");
+        }
         let mut out = String::new();
-        for given in letters.into_iter().filter(|given| !given.is_empty()) {
+        for given in letters {
             if !self.spend(body.len() + given.len()) {
                 break;
             }

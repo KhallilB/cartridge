@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use super::c_scan::is_word;
 use super::commands::{closes, statements};
 use super::event_words::is_data;
-use super::labels::{after_define, first_word};
+use super::labels::{after_define, first_word, words};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -43,6 +43,12 @@ impl Macro {
     pub fn writes_what_it_is_given(&self) -> bool {
         let mut lines = statements(&self.body).map(first_word);
         lines.any(|(word, rest)| is_data(&word.to_ascii_lowercase()) && rest.contains('\\'))
+    }
+
+    /// Each word it writes, or gives an argument that is left out.
+    pub fn words(&self) -> impl Iterator<Item = &str> {
+        let defaults = self.args.iter().flat_map(|arg| words(&arg.default));
+        words(&self.body).chain(defaults)
     }
 
     /// Whether it puts a name together out of parts.

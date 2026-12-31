@@ -480,7 +480,7 @@ fn reaching(all: &[&BTreeMap<String, Vec<Macro>>], from: BTreeSet<String>) -> BT
     }
     let mut callers = BTreeMap::<&str, Vec<&str>>::new();
     for (name, found) in all.iter().flat_map(|all| all.iter()) {
-        for word in found.iter().flat_map(|m| words(&m.body)) {
+        for word in found.iter().flat_map(Macro::words) {
             let known = |word: &str| all.iter().find_map(|all| Some(all.get_key_value(word)?.0));
             if let Some(word) = known(word).or_else(|| known(&word.to_ascii_lowercase())) {
                 callers.entry(word).or_default().push(name);

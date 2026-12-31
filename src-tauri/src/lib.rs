@@ -93,8 +93,9 @@ pub fn run() {
             let saves = persistence::battery_saves::BatterySaveStore::open(&data_dir)?;
             let emulator_service =
                 Arc::new(emulator::service::EmulatorService::spawn(Arc::new(saves))?);
-            let source_workspaces =
-                Arc::new(runtime::source_workspace::SourceWorkspaceRegistry::new());
+            let source_workspaces = runtime::source_workspace::SourceWorkspaceRegistry::new()
+                .with_adapters(vec![Arc::new(adapters::decomp_gen3::DecompGen3Adapter)]);
+            let source_workspaces = Arc::new(source_workspaces);
             runtime::register_all_commands_with_workspaces(
                 &mut registry,
                 platform,

@@ -107,6 +107,25 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
         )
     }
 
+    fn read_entities(
+        &self,
+        files: &dyn WorkspaceFiles,
+        schema_id: &str,
+    ) -> WorkspaceResult<Vec<EntityRecord>> {
+        let source = Source::open(files)?;
+        let schema_id = self.canonical_schema_id(schema_id);
+        let all = list_records(&source, schema_id)?.into_iter();
+        if schema_id == "trainers" {
+            return trainers::records(&source, all.map(|summary| summary.id.0).collect());
+        }
+        all.map(|summary| read_record(&source, schema_id, &summary.id))
+            .collect()
+    }
+
+    fn canonical_field_name<'a>(&self, field: &'a str) -> &'a str {
+        events::field_alias(field)
+    }
+
     fn canonical_schema_id<'a>(&self, schema_id: &'a str) -> &'a str {
         if schema_id == "map_npcs" {
             "map_events"

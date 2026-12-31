@@ -69,7 +69,8 @@ A project connected to a pokeemerald, pokeemerald-expansion or pokefirered sourc
 - A record's id is its map's name and its place in the list, such as `MAP_...:0`. `local_id` is a name in scripts here, not a number, and it can be changed while no script uses it.
 - A `match_key` that fits several records is refused with `AMBIGUOUS_MATCH`. Add a field that only one of them has.
 - Often only the last person on a map can be removed (`LOCAL_IDS_WOULD_CHANGE`). Hide anyone else with `flag_id`.
-- Scripts that send the player to a door are checked here before it is removed.
+- Before a door or person is removed, every script file the game includes is checked for uses. If one is missing or can't be read, the removal is refused.
+- C code isn't checked, and it can use doors and people by number. Every removal comes with `C_CODE_NOT_CHECKED`, and sometimes `SCRIPT_PERSON_UNKNOWN`, for a script that picks someone through a variable. Tell the person approving what wasn't checked, and name the files in the warning.
 - It covers maps, people (`map_events`), doors, triggers, signs and trainers. Trainers can be changed but not added, and their parties can only be read.
 - `entity_search` and `entity_get` still read the built game, not the folder.
 - Pass on any warning, such as `NAME_DEPENDS_ON_BUILD`. It says what else would change or what to check.

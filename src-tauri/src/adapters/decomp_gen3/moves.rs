@@ -7,17 +7,19 @@ use super::c_scan::{CSource, Token, TokenKind};
 use super::c_table::{append, find_entry, List, Table};
 use super::c_uses;
 use super::c_value;
+use super::commands::Commands;
 use super::constants;
 use super::edit::{indent_at, newline, Edits};
 use super::layout::Flavor;
 use super::moves_old;
-use super::numbers::parse_number;
+use super::numbers::{parse_number, Numbers};
 use super::problem::{keep, line_of, problem, unreadable, Details};
 use super::script_write::text_lines;
-use super::source::{scan, scan_to_edit, whole_file, Source};
+use super::source::{scan, whole_file, Source};
 use super::symbols::{Symbols, CONSTANTS_DIR};
 use super::text::decode;
 use super::values::*;
+use super::write_out::Writer;
 use crate::sdk::*;
 
 pub(super) const NUMBERS: &str = "include/constants/moves.h";
@@ -278,7 +280,7 @@ pub(super) fn records(
 ) -> WorkspaceResult<Vec<EntityRecord>> {
     let (path, name) = table_of(source);
     let text = source.read(path)?;
-    let c = scan_to_edit(source, path, &text)?;
+    let c = scan(path, &text)?;
     let table = Table::find(&c, name)?;
     let ids: Vec<&str> = match only {
         Some(id) => vec![id],
@@ -577,8 +579,8 @@ pub(super) fn update(
 ) -> WorkspaceResult<StagedFiles> {
     let (path, name) = table_of(source);
     let text = source.read(path)?;
-    let c = scan_to_edit(source, path, &text)?;
-    let table = Table::find(&c, name)?;
+    let c = scan(path, &text)?;
+    let table = Table::find_to_edit(source, &c, name)?;
     let entry = table
         .entry_to_edit(source.symbols()?, id.as_str())?
         .ok_or_else(|| unknown_entity("moves", id.as_str()))?;
@@ -744,8 +746,8 @@ pub(super) fn create(
     let id = new_id(source, id)?;
     let (path, name) = table_of(source);
     let text = source.read(path)?;
-    let c = scan_to_edit(source, path, &text)?;
-    let table = Table::find(&c, name)?;
+    let c = scan(path, &text)?;
+    let table = Table::find_to_edit(source, &c, name)?;
     let anims = Anims::load(source)?;
     let known = known_flags(source, &table)?;
     let mut problems = Vec::new();
@@ -777,7 +779,7 @@ pub(super) fn create(
     };
     c_uses::add_numbered(source, &["MOVE_"], &mut added.symbols)?;
     let number = added.number;
-    let mut unknown = same_number(&added)?;
+    let mut unknown = same_number(source, &added)?;
     unknown.extend(table.clash(&added.symbols, &id)?.map(String::from));
     let mut patches = Patches(vec![whole_file(NUMBERS, added.text)]);
     let place = |f: &MoveField| fields_of(source).iter().position(|o| o.name == f.name);
@@ -827,7 +829,7 @@ pub(super) fn create(
     if !problems.is_empty() {
         return Err(problems);
     }
-    let unknown = unknown.first().map(|name| number_unknown(name, number));
+    let unknown = (!unknown.is_empty()).then(|| number_unknown(&some_of(&unknown), number));
     let contest = problem(
         "CONTEST_DATA_NOT_SET",
         None,
@@ -850,9 +852,19 @@ pub(super) fn number_unknown(name: &str, number: i64) -> AuthoringDiagnostic {
         .severity(DiagnosticSeverity::Warning)
 }
 
-/// Refuses a number another move has. Gives the names that may have it, in any header:
+/// The first few names, and how many more there are.
+fn some_of(names: &[String]) -> String {
+    const MOST: usize = 5;
+    let shown = names.get(..MOST).unwrap_or(names).join(", ");
+    match names.len().saturating_sub(MOST) {
+        0 => shown,
+        more => format!("{shown} or one of {more} more"),
+    }
+}
+
+/// Refuses a number another move has. Gives the names that may have it, in any file:
 /// `MOVE_` names elsewhere aren't always moves.
-fn same_number(added: &constants::Added) -> WorkspaceResult<Vec<String>> {
+fn same_number(source: &Source<'_>, added: &constants::Added) -> WorkspaceResult<Vec<String>> {
     let c = scan(NUMBERS, &added.text)?;
     let (moves, all) = (Symbols::of(&c), &added.symbols);
     let mut unsure: Vec<_> = all.unread_with("MOVE_").map(String::from).collect();
@@ -863,11 +875,47 @@ fn same_number(added: &constants::Added) -> WorkspaceResult<Vec<String>> {
                     format!("{name} has the number a new move would get, at least in some builds");
                 return Err(vec![unreadable(NUMBERS, 1, why)]);
             }
-            (Some(true), false) | (None, true) => unsure.push(name.into()),
-            _ => {}
+            (Some(true), false) => unsure.push(name.into()),
+            (Some(false), _) => {}
+            (None, _) => {
+                let is_other =
+                    written_out(source, all, name)?.is_some_and(|n| !n.has(added.number));
+                unsure.extend((!is_other).then(|| name.into()));
+            }
         }
     }
+    let own = Commands::read("", "");
+    let macros = source.macros()?;
+    let not_known = |name: &str| !all.has(name) && name != added.name;
+    for (name, _) in macros.values_with("MOVE_").filter(|(n, _)| not_known(n)) {
+        let numbers = macros.numbers(&own, all, name);
+        let is_other = numbers.is_some_and(|all| !all.contains(&added.number));
+        unsure.extend((!is_other).then(|| name.into()));
+    }
+    // Nobody can tell what number a name made in an `enum` has.
+    let made = source.made_names()?.starting_with("MOVE_");
+    let made = made.filter(|name| not_known(name) && !macros.has(name));
+    unsure.extend(made.map(String::from));
+    unsure.sort();
+    unsure.dedup();
     Ok(unsure)
+}
+
+/// Every number a name can have once the macros in it are written out.
+fn written_out(
+    source: &Source<'_>,
+    symbols: &Symbols,
+    name: &str,
+) -> WorkspaceResult<Option<Numbers>> {
+    let macros = source.macros()?;
+    macros.budget.start();
+    let mut writer = Writer::new(macros, "", false);
+    let mut all = Vec::new();
+    for way in writer.in_c(name) {
+        all.push(symbols.numbers_in(way.trim()));
+    }
+    let known = all.into_iter().filter(|_| !writer.unclear);
+    Ok(known.reduce(|a, b| a?.or(b?)).flatten())
 }
 
 fn new_id(source: &Source<'_>, id: Option<&EntityId>) -> WorkspaceResult<String> {

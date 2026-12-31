@@ -10,7 +10,7 @@ use super::c_value;
 use super::edit::{line_start, newline, Edits};
 use super::moves::{number_unknown, text_call, text_function, Change, Checked, Kind, Patches};
 use super::problem::{keep, line_of, problem, unreadable, Details};
-use super::source::{scan, scan_to_edit, Source};
+use super::source::{scan, Source};
 use super::symbols::Symbols;
 use super::text::decode;
 use super::values::cannot_place;
@@ -198,8 +198,8 @@ pub(super) fn create(
 
 fn rename(source: &Source<'_>, id: &str, name: &str, patches: &mut Patches) -> WorkspaceResult<()> {
     let text = source.read(NAMES)?;
-    let c = scan_to_edit(source, NAMES, &text)?;
-    let names = Table::find(&c, "gMoveNames")?;
+    let c = scan(NAMES, &text)?;
+    let names = Table::find_to_edit(source, &c, "gMoveNames")?;
     let entry = names
         .entry_to_edit(source.symbols()?, id)?
         .ok_or_else(|| names.unclear(0, &format!("{id} has no name here")))?;
@@ -218,7 +218,7 @@ fn add_name(
 ) -> WorkspaceResult<()> {
     let text = source.read(NAMES)?;
     let c = scan(NAMES, &text)?;
-    let names = Table::find(&c, "gMoveNames")?;
+    let names = Table::find_to_edit(source, &c, "gMoveNames")?;
     if let Some(other) = names.clash(symbols, id)? {
         source.note(number_unknown(other, number));
     }
@@ -237,8 +237,8 @@ fn describe(
     patches: &mut Patches,
 ) -> WorkspaceResult<()> {
     let (path, text) = descriptions(source)?;
-    let c = scan_to_edit(source, path, &text)?;
-    let pointers = Table::find(&c, POINTERS)?;
+    let c = scan(path, &text)?;
+    let pointers = Table::find_to_edit(source, &c, POINTERS)?;
     let entry = pointers
         .entry_to_edit(source.symbols()?, &key(&pointers, id))?
         .ok_or_else(|| pointers.unclear(0, &format!("{id} has no description here")))?;
@@ -273,7 +273,7 @@ fn add_description(
 ) -> WorkspaceResult<()> {
     let (path, text) = descriptions(source)?;
     let c = scan(path, &text)?;
-    let pointers = Table::find(&c, POINTERS)?;
+    let pointers = Table::find_to_edit(source, &c, POINTERS)?;
     if let Some(other) = pointers.clash(symbols, &key(&pointers, id))? {
         source.note(number_unknown(other, number));
     }

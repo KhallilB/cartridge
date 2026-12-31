@@ -39,6 +39,7 @@ mod script_write;
 mod scripts;
 mod source;
 mod sprites;
+mod sums;
 mod symbols;
 mod talked_to;
 mod text;

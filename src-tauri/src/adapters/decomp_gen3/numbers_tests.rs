@@ -17,6 +17,7 @@ fn numbers_follow_sums_and_enums_and_stay_unknown_otherwise() {
         ("A", 5),
         ("B", 21),
         ("C", 20),
+        ("D", 8),
         ("K0", 0),
         ("K1", 7),
         ("K2", 8),
@@ -25,13 +26,52 @@ fn numbers_follow_sums_and_enums_and_stay_unknown_otherwise() {
     ] {
         assert_eq!(all.number(name), Some(number), "{name}");
     }
-    for name in ["D", "H", "I"] {
+    for name in ["H", "I"] {
         assert!(all.has(name));
         assert_eq!(all.number(name), None, "{name}");
     }
     for name in ["F", "G", "K9", "Kind"] {
         assert!(!all.has(name), "{name}");
     }
+}
+
+#[test]
+fn a_number_is_worked_out_as_c_does() {
+    let all = symbols("#define A 5\n#if X\n#define TWO 2\n#else\n#define TWO 3\n#endif\n");
+    for (text, number) in [
+        ("(2 | 1)", Some(3)),
+        ("(1 << 1 | 1)", Some(3)),
+        ("((u16)3)", Some(3)),
+        ("(u8)(300)", None),
+        ("(unsigned int)A + 1", Some(6)),
+        ("2 + 3 * 4 - 6 / 2", Some(11)),
+        ("2 * (3 + 4) % 5", Some(4)),
+        ("-(1 - 4)", Some(3)),
+        ("~0 & 0x0F", Some(15)),
+        ("6 ^ 5", Some(3)),
+        ("1 ? 3 : 4", Some(3)),
+        ("0 ? 3 : 1 ? 5 : 6", Some(5)),
+        ("NOBODY ? 3 : 3", Some(3)),
+        ("NOBODY ? 3 : 4", None),
+        ("A == 5 && A != 4 || NOBODY", None),
+        ("A > 4", Some(1)),
+        ("A <= 4", Some(0)),
+        ("!A", Some(0)),
+        ("TWO - TWO", None),
+        ("1 / 0", None),
+        ("1 << 99", None),
+        ("sizeof(A)", None),
+        ("(A) 3", None),
+        ("1 +", None),
+        ("(1", None),
+        ("1)", None),
+        ("1 2", None),
+        ("", None),
+    ] {
+        assert_eq!(all.written(text), number, "{text}");
+    }
+    let deep = format!("{}3{}", "(".repeat(200_000), ")".repeat(200_000));
+    assert_eq!(all.written(&deep), Some(3));
 }
 
 #[test]
@@ -149,7 +189,7 @@ fn a_minus_before_a_negative_number_adds_it() {
         "#define A 5\n#define B A - -3\n#define C (A - - -3)\n#define D -A\n#define E (A) - (-3)\n",
     );
     let numbers = ["B", "C", "D", "E"].map(|name| all.number(name));
-    assert_eq!(numbers, [Some(8), Some(2), Some(-5), None]);
+    assert_eq!(numbers, [Some(8), Some(2), Some(-5), Some(8)]);
 }
 
 #[test]
@@ -171,7 +211,7 @@ fn asking_for_every_number_in_a_long_list_does_not_take_long() {
 #[test]
 fn numbers_with_nothing_or_too_much_between_them_are_unknown() {
     let all = symbols(
-        "#define A 5 6\n#define B 3\n#define C B B\n#define D 1 + + 2\n#define E 4 +\n\
+        "#define A 5 6\n#define B 3\n#define C B B\n#define D 1 + * 2\n#define E 4 +\n\
          #define F (5 + 1)\nenum { G = 4 2, H };\n",
     );
     for name in ["A", "C", "D", "E", "G", "H"] {

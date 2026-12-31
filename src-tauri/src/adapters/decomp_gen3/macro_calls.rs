@@ -294,6 +294,16 @@ impl Macros {
         Some((name, all))
     }
 
+    /// Each name like this that is given a value anywhere, scripts and assembly too.
+    pub fn values_with<'m>(
+        &'m self,
+        prefix: &'m str,
+    ) -> impl Iterator<Item = (&'m str, &'m BTreeSet<String>)> {
+        let from = self.values.range(prefix.to_string()..);
+        from.map(|(name, values)| (name.as_str(), values))
+            .take_while(move |(name, _)| name.starts_with(prefix))
+    }
+
     /// Whether anything gives this name a value or makes a macro of it.
     pub fn has(&self, name: &str) -> bool {
         self.values.contains_key(name) || self.get(name).next().is_some()

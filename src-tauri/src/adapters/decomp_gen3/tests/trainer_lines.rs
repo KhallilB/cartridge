@@ -318,7 +318,7 @@ fn refused_for(folder: &Folder, change: &AuthoringMutation, path: &str, word: Op
     assert_eq!(said, want, "{word:?} {found:?}");
 }
 
-const NUMBERS: &str = "#define TRAINER_WREN_B TRAINER_WREN\n#define TRAINER_OTHER 2\n#define TRAINER_ODD (TRAINER_WREN * 2)\n#ifdef DARK\n#define TRAINER_SHIFTS 1\n#else\n#define TRAINER_SHIFTS 2\n#endif\n";
+const NUMBERS: &str = "#define TRAINER_WREN_B TRAINER_WREN\n#define TRAINER_OTHER 2\n#define TRAINER_ODD sizeof(int)\n#ifdef DARK\n#define TRAINER_SHIFTS 1\n#else\n#define TRAINER_SHIFTS 2\n#endif\n";
 
 #[test]
 fn a_trainer_listed_again_under_another_name_is_not_changed() {

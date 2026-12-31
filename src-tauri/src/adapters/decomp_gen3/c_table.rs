@@ -166,7 +166,8 @@ impl<'s, 'a> Table<'s, 'a> {
                 None => unsure = unsure.or(Some(other.start)),
             }
         }
-        let macros = self.list.extras.iter().map(|(at, _)| *at);
+        let macros = self.list.entries.iter();
+        let macros = macros.filter_map(|entry| self.extra(entry).map(|(at, _)| at));
         let unclear = self.list.unclear.iter().copied().chain(macros);
         let mut unclear = unclear.filter(|at| !is_start(*at));
         let at = unsure.or_else(|| unclear.next());

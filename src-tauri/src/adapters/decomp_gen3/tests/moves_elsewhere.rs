@@ -112,7 +112,7 @@ fn a_new_moves_names_must_be_free_everywhere() {
         assert_eq!(used, ["MOVE_NAME_TAKEN"]);
         let mut odd = folder.clone();
         let numbers = odd.text(NUMBERS).to_string();
-        odd.put(NUMBERS, format!("{numbers}#define MOVE_ODD (1 << 4)\n"));
+        odd.put(NUMBERS, format!("{numbers}#define MOVE_ODD sizeof(int)\n"));
         let found = answer(&odd, &change);
         assert_eq!(found, ["MOVE_NUMBER_UNKNOWN", "CONTEST_DATA_NOT_SET"]);
     }

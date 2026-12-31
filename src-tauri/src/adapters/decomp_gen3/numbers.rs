@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::c_scan::{is_word, CSource, TokenKind};
+use super::sums::work_out;
 use super::symbols::{Member, MemberNumber, Symbols, Value};
 
 const MAX_DEPTH: usize = 16;
@@ -22,12 +23,12 @@ pub(super) struct Counted {
 }
 
 impl Numbers {
-    fn one(number: i64) -> Self {
+    pub fn one(number: i64) -> Self {
         Self(vec![(number, number)])
     }
 
     /// The number, when it is the same in every build.
-    fn only(&self) -> Option<i64> {
+    pub fn only(&self) -> Option<i64> {
         match self.0.as_slice() {
             [(first, last)] if first == last => Some(*first),
             _ => None,
@@ -48,6 +49,14 @@ impl Numbers {
         self.0.iter().copied()
     }
 
+    pub fn within(&self, first: i64, last: i64) -> bool {
+        self.0.iter().all(|(a, b)| first <= *a && *b <= last)
+    }
+
+    pub fn has(&self, number: i64) -> bool {
+        self.meets(&Self::one(number))
+    }
+
     fn joined(mut all: Vec<(i64, i64)>) -> Option<Self> {
         all.sort_unstable();
         let mut runs: Vec<(i64, i64)> = Vec::new();
@@ -60,7 +69,7 @@ impl Numbers {
         (runs.len() <= MAX_RANGES).then_some(Self(runs))
     }
 
-    fn or(mut self, other: Self) -> Option<Self> {
+    pub fn or(mut self, other: Self) -> Option<Self> {
         self.0.extend(other.0);
         Self::joined(self.0)
     }
@@ -79,7 +88,7 @@ impl Numbers {
         self.plus(&Self::one(1))
     }
 
-    fn negated(&self) -> Option<Self> {
+    pub fn negated(&self) -> Option<Self> {
         let turned = self.0.iter().rev();
         let turned = turned.map(|(a, b)| Some((b.checked_neg()?, a.checked_neg()?)));
         turned.collect::<Option<_>>().map(Self)
@@ -92,7 +101,7 @@ impl Symbols {
         self.numbers(name)?.only()
     }
 
-    /// Every number a name can have, or `None` when one isn't a plain sum of known numbers.
+    /// Every number a name can have, or `None` when one can't be worked out.
     pub fn numbers(&self, name: &str) -> Option<Numbers> {
         self.count(name, 0)
     }
@@ -185,9 +194,14 @@ impl Symbols {
 
     /// The number a written name or sum stands for, when it is the same in every build.
     pub fn written(&self, text: &str) -> Option<i64> {
+        self.numbers_in(text)?.only()
+    }
+
+    /// Every number a written name or sum can stand for.
+    pub fn numbers_in(&self, text: &str) -> Option<Numbers> {
         match self.has(text) {
-            true => self.number(text),
-            false => self.sum(text, 0)?.only(),
+            true => self.numbers(text),
+            false => self.sum(text, 0),
         }
     }
 
@@ -197,11 +211,7 @@ impl Symbols {
         if let (Some(a), Some(b)) = (less(a), less(b)) {
             return self.are_same(&a, &b);
         }
-        let written = |text: &str| match self.has(text) {
-            true => self.numbers(text),
-            false => self.sum(text, 0),
-        };
-        let (x, y) = (written(a)?, written(b)?);
+        let (x, y) = (self.numbers_in(a)?, self.numbers_in(b)?);
         Some(x.meets(&y) && !self.is_above(a, b) && !self.is_above(b, a))
     }
 
@@ -209,32 +219,7 @@ impl Symbols {
         if depth > MAX_DEPTH {
             return None;
         }
-        let source = CSource::scan("", value).ok()?;
-        let (mut total, mut minus, mut want_value) = (Numbers::one(0), false, true);
-        // A minus before a bracket would need real grouping.
-        let may_take_away = !value.contains('(') || self.simple(value);
-        for token in &source.tokens {
-            let word = source.str(token);
-            let number = match token.kind {
-                TokenKind::Mark(b'(' | b')') => continue,
-                TokenKind::Mark(b'+') if !want_value => {
-                    (minus, want_value) = (false, true);
-                    continue;
-                }
-                TokenKind::Mark(b'-') if may_take_away => {
-                    // A second one in a row turns the number back.
-                    (minus, want_value) = (!(want_value && minus), true);
-                    continue;
-                }
-                TokenKind::Number if want_value => Numbers::one(parse_number(word)?),
-                TokenKind::Name if want_value => self.count(word, depth + 1)?,
-                _ => return None,
-            };
-            let number = if minus { number.negated()? } else { number };
-            total = total.plus(&number)?;
-            (minus, want_value) = (false, false);
-        }
-        (!want_value).then_some(total)
+        work_out(value, &mut |name| self.count(name, depth + 1))
     }
 
     /// Whether `a` counts up from `b`, so it is higher in every build that has both.
@@ -281,15 +266,6 @@ impl Symbols {
             at = name;
         }
         false
-    }
-
-    /// Only an outer pair of brackets.
-    fn simple(&self, value: &str) -> bool {
-        let inside = value
-            .trim()
-            .strip_prefix('(')
-            .and_then(|v| v.strip_suffix(')'));
-        inside.is_some_and(|v| !v.contains(['(', ')']))
     }
 }
 

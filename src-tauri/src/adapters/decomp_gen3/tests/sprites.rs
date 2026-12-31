@@ -414,7 +414,7 @@ fn a_number_another_picture_may_have_is_not_given_to_a_new_one() {
             "{more}{after}"
         );
     }
-    let unknown = listed("", "#define OBJ_EVENT_GFX_BIG (1 << 1)\n");
+    let unknown = listed("", "#define OBJ_EVENT_GFX_BIG sizeof(int)\n");
     assert_eq!(
         notes(unknown),
         ["SHARED_PALETTE_SLOT", "SPRITE_NUMBER_UNKNOWN"]

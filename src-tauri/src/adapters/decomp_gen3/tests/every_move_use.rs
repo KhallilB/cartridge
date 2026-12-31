@@ -63,6 +63,36 @@ fn every_place_a_value_macro_can_be_defined_counts() {
     }
 }
 
+/// The forms the trainers' list has rows for, in both layouts.
+#[test]
+#[rustfmt::skip]
+fn every_way_a_value_macro_can_set_more_counts() {
+    let refused: &[&str] = &[UNCLEAR];
+    for (folder, path) in [(expansion_with_moves(), INFO), (emerald_with_moves(), STATS)] {
+        let file = path.trim_start_matches("src/");
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let all = format!("#include \"{name}\"\n");
+        let gets = "#define PLAIN TYPE_PLAIN, .power = 60\n#include \"data/all.h\"\n";
+        let inc = format!("#include \"data/parts.inc\"\n#include \"{file}\"\n");
+        let rows: &[(&str, &str, Added<'_>, &[&str])] = &[
+            ("through another header", "PLAIN", &[("src/battle.c", gets), ("src/data/all.h", &all)], refused),
+            ("in a .inc", "PLAIN", &[("src/battle.c", &inc), ("src/data/parts.inc", "#define PLAIN TYPE_PLAIN, .power = 60\n")], refused),
+            ("in a .inc, one value", "PLAIN", &[("src/battle.c", &inc), ("src/data/parts.inc", "#define PLAIN TYPE_PLAIN\n")], &[]),
+            ("nowhere, and used elsewhere", "PLAIN", &[("src/battle.c", "int a[] = {PLAIN};\n")], refused),
+            ("a comma from another macro", "PLAIN", &[("include/a.h", "#define COMMA ,\n#define PLAIN TYPE_PLAIN COMMA .power = 60\n")], refused),
+            ("a comma it is given", "SAME(TYPE_PLAIN, .power = 60)", &[("include/a.h", "#define SAME(...) __VA_ARGS__\n")], refused),
+            ("a joined field", "PLAIN", &[("include/a.h", "#define PLAIN TYPE_PLAIN, .po##wer = 60\n")], refused),
+            ("a renamed field", "TYPE_PLAIN", &[("include/a.h", "#define type power\n")], refused),
+        ];
+        for (what, value, added, want) in rows {
+            let mut folder = with(folder.clone(), added);
+            folder.edit(path, ".type = TYPE_PLAIN", &format!(".type = {value}"));
+            let change = update("moves", "MOVE_FEN_SLAP", [("power", FieldValue::U8(70))]);
+            assert_eq!(said(folder.stage(&change)), *want, "{path}: {what}");
+        }
+    }
+}
+
 #[test]
 #[rustfmt::skip]
 fn every_way_a_moves_number_can_be_used_counts() {
@@ -89,6 +119,25 @@ fn every_way_a_moves_number_can_be_used_counts() {
             ("in a header", &[("include/fen.h", "#define MOVE_LAMP 3\n")], unsure),
             ("deeper in the constants", &[("include/constants/more/a.h", "enum { MOVE_LAMP = 3 };\n")], unsure),
             ("another number", &[("include/fen.h", "#define MOVE_LAMP 7\n")], fine),
+            ("two bits", &[("include/fen.h", "#define MOVE_LAMP (2 | 1)\n")], unsure),
+            ("two bits, one moved up", &[("include/fen.h", "#define MOVE_LAMP (1 << 1 | 1)\n")], unsure),
+            ("other bits", &[("include/fen.h", "#define MOVE_LAMP (1 << 3 | 1)\n")], fine),
+            ("a macro", &[("include/fen.h", "#define NTH(n) (n)\n#define MOVE_LAMP NTH(3)\n")], unsure),
+            ("a macro for another number", &[("include/fen.h", "#define NTH(n) (n)\n#define MOVE_LAMP NTH(4)\n")], fine),
+            ("a macro that is nowhere", &[("include/fen.h", "#define MOVE_LAMP NTH(4)\n")], unsure),
+            ("a cast", &[("include/fen.h", "#define MOVE_LAMP ((u16)3)\n")], unsure),
+            ("a cast nobody knows", &[("include/fen.h", "#define MOVE_LAMP ((MoveNumber)4)\n")], unsure),
+            ("a size", &[("include/fen.h", "#define MOVE_LAMP sizeof(int)\n")], unsure),
+            ("with a letter after it", &[("include/fen.h", "#define MOVE_LAMP 3u\n")], unsure),
+            ("a choice", &[("include/fen.h", "#define MOVE_LAMP (NOBODY ? 3 : 4)\n")], unsure),
+            ("a list that starts anywhere", &[("include/fen.h", "enum { FIRST = NOBODY, MOVE_LAMP };\n")], unsure),
+            ("a name put together", &[("include/fen.h", "#define NEW(n) MOVE_##n = 3\nenum { NEW(LAMP) };\n")], unsure),
+            ("a known name put together", &[("include/fen.h", "#define OF(n) MOVE_##n\nstatic const int sLamp = OF(FEN_SLAP);\n")], fine),
+            ("set in assembly", &[(EXTRA, "\t.set MOVE_LAMP, 3\n")], unsure),
+            ("set in assembly to another number", &[(EXTRA, "\t.set MOVE_LAMP, 4\n")], fine),
+            ("given in assembly", &[("asm/extra.s", "MOVE_LAMP = 2 + 1\n")], unsure),
+            ("set in assembly to a name", &[(EXTRA, "\t.equiv MOVE_LAMP, MOVE_FEN_SLAP + 1\n")], unsure),
+            ("set in assembly by a macro", &[(MACROS, "\t.macro known name, n\n\t.set \\name, \\n\n\t.endm\n"), (EXTRA, "\tknown MOVE_LAMP, 3\n")], unsure),
             ("a header nobody can read", &[("include/fen.h", "#define MOVE_LAMP 3\n/* open\n")], unsure),
         ];
         check(rows, |added| said(with(folder.clone(), added).stage(&change)));

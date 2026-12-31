@@ -23,6 +23,7 @@ mod list_values;
 mod more_moves;
 mod move_rules;
 pub(crate) mod moves;
+mod moves_elsewhere;
 mod old_scripts;
 mod own_macros;
 mod people;

@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 
 use super::battle_anims::{table, Anims, Row};
 use super::c_scan::{CSource, TokenKind};
-use super::c_table::{find_entry, statement, Table};
+use super::c_table::{statement, Table};
+use super::c_uses;
 use super::c_value;
 use super::edit::{line_start, newline, Edits};
 use super::moves::{text_call, text_function, Change, Checked, Kind, Patches};
 use super::problem::{keep, line_of, problem, unreadable, Details};
-use super::source::{scan, Source};
+use super::source::{scan, scan_to_edit, Source};
 use super::text::decode;
 use super::values::cannot_place;
 use crate::sdk::*;
@@ -192,7 +193,7 @@ pub(super) fn create(
 
 fn rename(source: &Source<'_>, id: &str, name: &str, patches: &mut Patches) -> WorkspaceResult<()> {
     let text = source.read(NAMES)?;
-    let c = scan(NAMES, &text)?;
+    let c = scan_to_edit(source, NAMES, &text)?;
     let names = Table::find(&c, "gMoveNames")?;
     let entry = names
         .entry_to_edit(source.symbols()?, id)?
@@ -228,21 +229,23 @@ fn describe(
     patches: &mut Patches,
 ) -> WorkspaceResult<()> {
     let (path, text) = descriptions(source)?;
-    let c = scan(path, &text)?;
+    let c = scan_to_edit(source, path, &text)?;
     let pointers = Table::find(&c, POINTERS)?;
-    let entry = find_entry(&c, &pointers.list, &key(&pointers, id))?
+    let entry = pointers
+        .entry_to_edit(source.symbols()?, &key(&pointers, id))?
         .ok_or_else(|| pointers.unclear(0, &format!("{id} has no description here")))?;
     let name = c_value::name(&c, pointers.value_tokens(entry))
         .ok_or_else(|| pointers.unclear(entry.start, "this description isn't one plain name"))?;
     let mut edits = Edits::default();
     // Its name appears once where it is defined and once for each move that uses it.
     let named = c.tokens.iter().flat_map(|t| c.names_in(t));
-    if named.filter(|n| *n == name).count() == 2 {
+    let only_here = c_uses::taken(source, &[name].into(), path).is_empty();
+    if only_here && named.filter(|n| *n == name).count() == 2 {
         let old = own_text(&c, name)?;
         let call = text_call(old.function, new, old.raw.contains('\n'));
         edits.replace(old.span, call.replace('\n', newline(&text)));
     } else {
-        let own = define(&c, &pointers, id, new, &mut edits)?;
+        let own = define(source, (&c, &pointers), id, new, &mut edits)?;
         edits.replace(entry.value.clone(), own);
     }
     patches.add(path, &text, edits)
@@ -258,15 +261,15 @@ fn add_description(
     let c = scan(path, &text)?;
     let pointers = Table::find(&c, POINTERS)?;
     let mut edits = Edits::default();
-    let own = define(&c, &pointers, id, new, &mut edits)?;
+    let own = define(source, (&c, &pointers), id, new, &mut edits)?;
     pointers.append(&mut edits, &format!("[{}] = {own}", key(&pointers, id)))?;
     patches.add(path, &text, edits)
 }
 
 /// Adds a description after the last one, named and declared like it, and gives its name.
 fn define(
-    c: &CSource<'_>,
-    pointers: &Table<'_, '_>,
+    source: &Source<'_>,
+    (c, pointers): (&CSource<'_>, &Table<'_, '_>),
     id: &str,
     new: &str,
     edits: &mut Edits,
@@ -287,8 +290,8 @@ fn define(
     } else {
         format!("s{title}Description")
     };
-    if c.tokens.iter().any(|t| c.str(t) == name) {
-        return Err(pointers.unclear(0, &format!("{name} is already here")));
+    if let Some(path) = c_uses::taken(source, &[name.as_str()].into(), "").get(&name) {
+        return Err(pointers.unclear(0, &format!("{name} is already in {path}")));
     }
     let nl = newline(c.text);
     let call = text_call(text.function, new, true);

@@ -15,6 +15,7 @@ fn with_battle_names(mut folder: Folder) -> Folder {
         ("include/constants/pokemon.h", "#define TYPE_PLAIN 0\n#define TYPE_MARSH 1\n#define FLAG_TOUCHES (1 << 0)\n#define FLAG_ECHOES (1 << 1)\n#define DAMAGE_CATEGORY_BODY 0\n#define DAMAGE_CATEGORY_MIND 1\n"),
         ("include/constants/battle.h", "#define MOVE_TARGET_SELECTED 0\n#define MOVE_TARGET_BOTH 8\n"),
         ("include/constants/battle_anim.h", "#define ANIM_TAG_REEDS 10001\n#define ANIM_TAG_LAMP 10002\n#define ANIM_ATTACKER 0\n#define ANIM_TARGET 1\n#define SOUND_PAN_TARGET 63\n#define BG_FOG 3\n"),
+        ("asm/macros.inc", "\t.include \"asm/macros/battle_anim_script.inc\"\n"),
         ("asm/macros/battle_anim_script.inc", "\t.macro loadspritegfx tag:req\n\t.endm\n\t.macro createsprite template:req, anim_battler:req, subpriority_offset:req, argv:vararg\n\t.endm\n\t.macro createvisualtask addr:req, priority:req, argv:vararg\n\t.endm\n\t.macro delay frames:req\n\t.endm\n\t.macro waitforvisualfinish\n\t.endm\n\t.macro playsewithpan se:req, pan:req\n\t.endm\n\t.macro call address:req\n\t.endm\n\t.macro goto address:req\n\t.endm\n\t.macro return\n\t.endm\n\t.macro end\n\t.endm\n"),
     ] {
         folder.put(path, text);

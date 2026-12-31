@@ -14,9 +14,11 @@ use super::layout::Flavor;
 use super::macros::Macros;
 use super::moves::{users, Patches, INFO};
 use super::numbers::parse_number;
-use super::old_blocks::{body, own_parts, run_ons, words, Words};
+use super::old_blocks::{body, is_part, own_parts, words, RunOns, Words};
 use super::problem::{keep, line_of, problem, unreadable, Details};
-use super::script_write::{label_in_use, write, Content, NewBlock};
+use super::script_files::ScriptFiles;
+use super::script_order::Order;
+use super::script_write::{label_in_use, name_in_use, write, Content, NewBlock};
 use super::scripts::{bad_label, check_block, is_label, label_of, out_of_range};
 use super::source::{scan, Source};
 use super::symbols::unknown_symbol;
@@ -192,8 +194,8 @@ pub(super) struct Anims {
     pub file: ScriptFile,
     /// The same text without its comments.
     masked: String,
-    /// The same, but with each `#define`.
-    uses: String,
+    /// It, those it includes, and the commands' own.
+    files: ScriptFiles,
 }
 
 impl Anims {
@@ -203,7 +205,7 @@ impl Anims {
         let blocks = asm_blocks(&text);
         Ok(Self {
             masked: mask_asm(&text),
-            uses: mask_uses(&text),
+            files: ScriptFiles::from(source, &[SCRIPTS, MACROS]),
             file: ScriptFile {
                 path: SCRIPTS.into(),
                 text,
@@ -214,7 +216,7 @@ impl Anims {
 
     /// Refuses anything a move can't use as its animation.
     pub fn check(&self, source: &Source<'_>, field: &str, label: &str) -> WorkspaceResult<()> {
-        if self.file.blocks.iter().any(|b| b.label == label) {
+        if self.files.find(label).is_some() {
             self.check_steps(field, label)?;
             let externs = source.read_if_any(EXTERNS)?.unwrap_or_default();
             if source.layout.flavor != Flavor::Expansion {
@@ -233,24 +235,28 @@ impl Anims {
                 fix,
             )]);
         }
-        let labels = self.file.blocks.iter().map(|b| b.label.as_str());
-        let mut found = unknown_symbol(field, label, &["an animation label"], labels);
+        let mut found = unknown_symbol(field, label, &["an animation label"], self.files.labels());
         found.code = "SCRIPT_NOT_FOUND".into();
         found.message = format!("{SCRIPTS} has no label {label:?}.");
-        Err(vec![found])
+        // It could be in a file that can't be read.
+        Err(std::iter::once(found)
+            .chain(self.files.unread.clone())
+            .collect())
     }
 
     /// Refuses a list of data, which the game would run as if it were steps.
     fn check_steps(&self, field: &str, label: &str) -> WorkspaceResult<()> {
-        let below = self.file.blocks.iter().skip_while(|b| b.label != label);
+        let file = self.files.find(label).map_or(&self.file, |(file, _)| file);
+        let masked = mask_asm(&file.text);
+        let below = file.blocks.iter().skip_while(|b| b.label != label);
         // A label with nothing under it runs on into the next one.
-        let mut bodies = below.map(|b| body(&self.masked, b));
+        let mut bodies = below.map(|b| body(&masked, b));
         let runs = bodies.find(|text| !text.trim().is_empty());
         let is_data = |line: &str| first_word(line).0.starts_with('.');
         if runs.is_some_and(|text| !text.lines().any(is_data)) {
             return Ok(());
         }
-        let message = format!("{label} is a list in {SCRIPTS}, not an animation.");
+        let message = format!("{label} is a list in {}, not an animation.", file.path);
         let fix = "Use a label with animation steps under it.";
         Err(vec![problem("NOT_AN_ANIMATION", Some(field), message, fix)])
     }
@@ -259,7 +265,8 @@ impl Anims {
 pub(super) fn list(source: &Source<'_>) -> WorkspaceResult<Vec<EntitySummary>> {
     let anims = Anims::load(source)?;
     let mut labels: Vec<_> = if source.layout.flavor == Flavor::Expansion {
-        let all = anims.file.blocks.iter().map(|b| b.label.clone());
+        let all = anims.files.files.iter().flat_map(|file| &file.blocks);
+        let all = all.map(|b| b.label.clone());
         all.filter(|label| label.starts_with("gBattleAnimMove_"))
             .collect()
     } else {
@@ -280,9 +287,9 @@ pub(super) fn list(source: &Source<'_>) -> WorkspaceResult<Vec<EntitySummary>> {
 }
 
 pub(super) fn read(source: &Source<'_>, id: &EntityId) -> WorkspaceResult<EntityRecord> {
-    let file = Anims::load(source)?.file;
-    let block = file.blocks.iter().find(|b| b.label == id.as_str());
-    let block = block.ok_or_else(|| unknown_entity("battle_anims", id.as_str()))?;
+    let files = Anims::load(source)?.files;
+    let found = files.find(id.as_str());
+    let (file, block) = found.ok_or_else(|| unknown_entity("battle_anims", id.as_str()))?;
     let text = file.text.get(block.span.clone()).unwrap_or_default();
     let fields = [("label", block.label.as_str()), ("source", text)];
     Ok(EntityRecord {
@@ -368,7 +375,15 @@ pub(super) fn stage(
     if old.is_some_and(|old| mask_asm(old).lines().any(is_data)) {
         return Err(vec![bad_label("/id", label)]);
     }
-    if let Some((file, _)) = source.scripts()?.find(label) {
+    // A use in a file that can't be read would be missed.
+    if !anims.files.unread.is_empty() {
+        return Err(anims.files.unread);
+    }
+    let elsewhere = anims
+        .files
+        .find(label)
+        .filter(|(file, _)| file.path != SCRIPTS);
+    if let Some((file, _)) = elsewhere {
         return Err(vec![label_in_use(label, &file.path)]);
     }
     let mut problems = Vec::new();
@@ -377,7 +392,7 @@ pub(super) fn stage(
         source,
         anims: &anims,
         macros: &macros,
-        used: used(&anims.file),
+        used: used(&anims.files.files),
         label,
     };
     let mut blocks = compile.run(program, &mut problems);
@@ -393,21 +408,29 @@ pub(super) fn stage(
     }
     let externs = source.read_if_any(EXTERNS)?.unwrap_or_default();
     let c = scan(EXTERNS, &externs)?;
-    let in_c = |label: &str| c.mentions(label).is_some();
-    let run_ons = run_ons(&anims.file, &macros);
-    let owned = own_parts(
-        std::slice::from_ref(&anims.file),
-        &anims.file,
-        label,
-        &run_ons,
-        in_c,
-    );
+    let scripts = source.scripts()?;
+    let is_old = |label: &str| anims.file.blocks.iter().any(|b| b.label == label);
+    // C can declare an animation before there is one.
+    let is_declared = |name: &str| name == label && c.mentions(label).is_some();
+    let old_labels = anims.file.blocks.iter().map(|b| b.label.as_str());
+    let new_labels = blocks.iter().map(|b| b.label.as_str());
+    let labels = old_labels.filter(|l| is_part(l, label)).chain(new_labels);
+    let labels = labels.filter(|l| (*l != label || !is_old(l)) && !is_declared(l));
+    let in_c = c_uses::taken(source, &labels.collect(), SCRIPTS);
+    let order = Order::read(&anims.files, SCRIPTS, &anims.file, &macros);
+    let run_ons = order.run_ons(&macros);
+    let owned = own_parts(&anims.files.files, &anims.file, label, &run_ons, |label| {
+        in_c.contains_key(label)
+    });
+    let users = |label: &str| {
+        let mut files = anims.files.files.iter();
+        let file = files.find(|f| words(&mask_uses(&f.text)).any(|(_, word)| word == label));
+        let file = file.or_else(|| scripts.find(label).map(|(file, _)| file));
+        file.map(|f| &f.path).or_else(|| in_c.get(label)).cloned()
+    };
     for block in &blocks {
-        let is_new = !anims.file.blocks.iter().any(|b| b.label == block.label);
-        if is_new && words(&anims.uses).any(|(_, word)| word == block.label) {
-            let message = format!("{SCRIPTS} already uses the name {}.", block.label);
-            let fix = "Use another name.";
-            problems.push(problem("SCRIPT_LABEL_IN_USE", Some("/id"), message, fix));
+        if let Some(path) = users(&block.label).filter(|_| !is_old(&block.label)) {
+            problems.push(name_in_use(&block.label, &path));
         }
     }
     if !problems.is_empty() {
@@ -428,7 +451,7 @@ pub(super) fn stage(
     Ok(StagedFiles {
         resolved_id: label.into(),
         patches: patches.0,
-        diagnostics: shared_by(source, &anims, label, &owned, &macros)?,
+        diagnostics: shared_by(source, &anims, label, &owned, &run_ons)?,
     })
 }
 
@@ -438,7 +461,7 @@ fn shared_by(
     anims: &Anims,
     label: &str,
     owned: &BTreeSet<String>,
-    macros: &Macros,
+    run_ons: &RunOns<'_>,
 ) -> WorkspaceResult<Vec<AuthoringDiagnostic>> {
     let blocks = &anims.file.blocks;
     let Some(at) = blocks.iter().position(|b| b.label == label) else {
@@ -449,26 +472,32 @@ fn shared_by(
     let stacked = above.take_while(|b| body(&anims.masked, b).trim().is_empty());
     let mut names: BTreeSet<&str> = stacked.map(|b| b.label.as_str()).collect();
     names.insert(label);
-    let run_ons = run_ons(&anims.file, macros).into;
     let runs_on = |b: &Block| {
-        let mut into = run_ons.iter().filter(|(above, _)| *above == b.label);
+        let mut into = run_ons.into.iter().filter(|(above, _)| *above == b.label);
         !names.contains(b.label.as_str()) && into.any(|(_, into)| names.contains(into))
     };
     let mut moves = 0;
     for name in &names {
         moves += users(source, anims, name)?;
     }
-    let runs_it = |b: &&Block| {
-        let mine = b.label == TABLE || owned.contains(&b.label);
-        let named = || words(body(&anims.masked, b)).any(|(_, word)| names.contains(word));
-        !mine && (runs_on(b) || named())
-    };
-    let mut defined = anims.uses.lines().filter_map(after_define);
-    let defined = defined.any(|text| words(text).any(|(_, word)| names.contains(word)));
-    let others = blocks.iter().filter(runs_it).count() + usize::from(defined);
+    let named = |text: &str| words(text).any(|(_, word)| names.contains(word));
+    let mut others = 0;
+    for file in &anims.files.files {
+        let (masked, uses) = (mask_asm(&file.text), mask_uses(&file.text));
+        let mine = |b: &Block| b.label == TABLE || owned.contains(&b.label);
+        let runs_it = |b: &&Block| !mine(b) && (runs_on(b) || named(body(&masked, b)));
+        others += file.blocks.iter().filter(runs_it).count();
+        // What comes before the first label is macros, which any animation can use.
+        let first = file.blocks.first().map_or(uses.len(), |b| b.span.start);
+        let above = uses.get(..first).unwrap_or_default().lines();
+        let mut above = above.filter(|line| !first_word(line).0.starts_with(".glob"));
+        let mut defined = uses.lines().filter_map(after_define);
+        others += usize::from(above.any(named) || defined.any(named));
+    }
     let mut in_c = c_uses::find(source, &names);
     // These moves are already counted, and a declaration runs nothing.
-    in_c.files.retain(|path| path != INFO && path != EXTERNS);
+    in_c.files
+        .retain(|path| path != INFO && path != EXTERNS && path != SCRIPTS);
     let mut notes = Vec::new();
     if in_c.incomplete {
         notes.push(c_uses::incomplete(label));
@@ -527,9 +556,10 @@ struct Used {
     names: BTreeSet<String>,
 }
 
-fn used(file: &ScriptFile) -> Used {
+fn used(files: &[ScriptFile]) -> Used {
     let mut all = Used::default();
-    for line in mask_asm(&file.text).lines() {
+    let text: String = files.iter().map(|f| mask_asm(&f.text) + "\n").collect();
+    for line in text.lines() {
         let (word, rest) = first_word(line);
         if word.is_empty() || word.starts_with('.') || rest.starts_with(':') {
             continue;
@@ -737,9 +767,9 @@ impl Compile<'_, '_> {
                 }
             }
             Arg::Shared => {
-                let mut labels = self.anims.file.blocks.iter().map(|b| b.label.as_str());
-                if !labels.clone().any(|label| label == text) {
-                    return Err(self.unknown_part(at, &text, &mut labels));
+                let files = &self.anims.files;
+                if files.find(&text).is_none() {
+                    return Err(self.unknown_part(at, &text, files.labels()));
                 }
                 self.anims.check_steps(at, &text)?;
             }

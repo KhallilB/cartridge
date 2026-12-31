@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::battle_anims::{self, Anims};
 use super::c_scan::{CSource, Token, TokenKind};
 use super::c_table::{append, find_entry, List, Table};
+use super::c_uses;
 use super::c_value;
 use super::constants;
 use super::edit::{indent_at, newline, Edits};
@@ -13,7 +14,7 @@ use super::moves_old;
 use super::numbers::parse_number;
 use super::problem::{keep, line_of, problem, unreadable, Details};
 use super::script_write::text_lines;
-use super::source::{scan, whole_file, Source};
+use super::source::{scan, scan_to_edit, whole_file, Source};
 use super::symbols::{Symbols, CONSTANTS_DIR};
 use super::text::decode;
 use super::values::*;
@@ -277,7 +278,7 @@ pub(super) fn records(
 ) -> WorkspaceResult<Vec<EntityRecord>> {
     let (path, name) = table_of(source);
     let text = source.read(path)?;
-    let c = scan(path, &text)?;
+    let c = scan_to_edit(source, path, &text)?;
     let table = Table::find(&c, name)?;
     let ids: Vec<&str> = match only {
         Some(id) => vec![id],
@@ -318,7 +319,10 @@ fn read_fields(
     for field in fields_of(source).iter().filter(|f| !f.key.is_empty()) {
         match find_entry(table.source, list, field.key) {
             Ok(None) => {}
-            Err(_) => decided.push(format!("{} depends on #if", field.name)),
+            Err(_) => {
+                let why = "depends on #if, or may be set again below";
+                decided.push(format!("{} {why}", field.name));
+            }
             Ok(Some(found)) => match read_value(table.source, table.value_tokens(found), field) {
                 Some(value) => drop(fields.insert(field.name.to_string(), value)),
                 None => decided.push(format!("{} = {}", field.name, table.text(found))),
@@ -573,7 +577,7 @@ pub(super) fn update(
 ) -> WorkspaceResult<StagedFiles> {
     let (path, name) = table_of(source);
     let text = source.read(path)?;
-    let c = scan(path, &text)?;
+    let c = scan_to_edit(source, path, &text)?;
     let table = Table::find(&c, name)?;
     let entry = table
         .entry_to_edit(source.symbols()?, id.as_str())?
@@ -740,7 +744,7 @@ pub(super) fn create(
     let id = new_id(source, id)?;
     let (path, name) = table_of(source);
     let text = source.read(path)?;
-    let c = scan(path, &text)?;
+    let c = scan_to_edit(source, path, &text)?;
     let table = Table::find(&c, name)?;
     let anims = Anims::load(source)?;
     let known = known_flags(source, &table)?;
@@ -768,7 +772,8 @@ pub(super) fn create(
     if !problems.is_empty() {
         return Err(problems);
     }
-    if let Some(other) = added.as_ref().and_then(same_number) {
+    let (same, unknown) = added.as_ref().map(same_number).unwrap_or_default();
+    if let Some(other) = same {
         let why = format!("{other} has the number a new move would get, at least in some builds");
         return Err(vec![unreadable(NUMBERS, 1, why)]);
     }
@@ -826,27 +831,43 @@ pub(super) fn create(
     if !problems.is_empty() {
         return Err(problems);
     }
+    let unknown = unknown.map(|name| {
+        let message = format!(
+            "The number of {name} can't be worked out here, so it may be the new move's too."
+        );
+        let fix = format!("Check that {name} isn't {number}.");
+        let unknown = problem("MOVE_NUMBER_UNKNOWN", Some("/id"), message, fix);
+        unknown
+            .with("symbol", name)
+            .severity(DiagnosticSeverity::Warning)
+    });
     let contest = problem(
         "CONTEST_DATA_NOT_SET",
         None,
         "Cartridge doesn't set how this move does in contests.",
         "Add its contest values by hand if the game uses them.",
-    );
+    )
+    .severity(DiagnosticSeverity::Info);
     Ok(StagedFiles {
         resolved_id: id,
         patches: patches.0,
-        diagnostics: vec![contest.severity(DiagnosticSeverity::Info)],
+        diagnostics: unknown.into_iter().chain([contest]).collect(),
     })
 }
 
-/// Another move with the new one's number. Other headers' `MOVE_` names aren't moves.
-fn same_number(added: &constants::Added) -> Option<String> {
-    let c = CSource::scan(NUMBERS, &added.text).ok()?;
+/// Another move with the new one's number, and one whose number can't be worked out.
+/// Other headers' `MOVE_` names aren't moves.
+fn same_number(added: &constants::Added) -> (Option<String>, Option<String>) {
+    let Ok(c) = CSource::scan(NUMBERS, &added.text) else {
+        return (None, None);
+    };
     let moves = Symbols::of(&c);
-    let mut same = moves.starting_with("MOVE_").filter(|name| {
-        *name != added.name && added.symbols.are_same(name, &added.name) == Some(true)
-    });
-    same.next().map(String::from)
+    let first = |answer: Option<bool>| {
+        let mut all = moves.starting_with("MOVE_").filter(|n| *n != added.name);
+        all.find(|name| added.symbols.are_same(name, &added.name) == answer)
+            .map(String::from)
+    };
+    (first(Some(true)), first(None))
 }
 
 fn new_id(source: &Source<'_>, id: Option<&EntityId>) -> WorkspaceResult<String> {
@@ -862,6 +883,11 @@ fn new_id(source: &Source<'_>, id: Option<&EntityId>) -> WorkspaceResult<String>
     if source.symbols()?.may_have(id) {
         let message = format!("{id} is already defined.");
         return Err(vec![problem("MOVE_NAME_TAKEN", Some("/id"), message, fix)]);
+    }
+    if let Some(path) = c_uses::taken(source, &[id].into(), "").get(id) {
+        let message = format!("{path} already uses the name {id}.");
+        let taken = problem("MOVE_NAME_TAKEN", Some("/id"), message, fix);
+        return Err(vec![taken.with("file", path)]);
     }
     Ok(id.into())
 }

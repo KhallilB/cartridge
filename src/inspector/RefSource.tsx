@@ -3,7 +3,7 @@ import type { StudioClient } from "../ipc/client";
 import { type EntitySearchResponse, parseEntitySearchResponse } from "../ipc/contracts";
 import type { FieldDescriptor, FieldValue, RecordRef } from "../ipc/types";
 
-/** The most rows one search may ask for; an exact id comes before others that contain it. */
+/** The most rows one search may ask for. A record past them goes by its id. */
 const ROWS = 100;
 
 export interface RefSourceValue {

@@ -2,6 +2,7 @@
 
 use super::commands::statements;
 use super::labels::{conditions, first_word, mask_uses};
+use super::macro_calls::{definitions, Macro as Definition};
 use super::problem::{problem, Details};
 use super::source::Source;
 use crate::adapters::gen3_script::GEN3_OPCODE_SPECS;
@@ -9,10 +10,7 @@ use crate::sdk::{AuthoringDiagnostic, WorkspaceResult};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Macro {
-    name: String,
-    /// Each argument's name, and whether it can be left out.
-    args: Vec<(String, bool)>,
-    takes_any: bool,
+    found: Definition,
     /// A script always stops at the end of it.
     ends: bool,
 }
@@ -42,23 +40,17 @@ impl Macros {
     }
 
     fn add(&mut self, masked: &str) {
-        let mut open: Option<Macro> = None;
-        let mut has_if = false;
-        for line in masked.lines() {
-            if let Some(new) = definition(line) {
-                self.all.extend(open.replace(new));
-                has_if = false;
-            } else if first_word(line).0 == ".endm" {
-                self.all.extend(open.take());
-            } else if let Some(open) = &mut open {
+        for found in definitions(masked) {
+            let (mut ends, mut has_if) = (false, false);
+            for line in found.body.lines() {
                 has_if |= conditions(line) > 0;
                 for (word, _) in statements(line).map(first_word).filter(puts_something) {
                     has_if |= word.starts_with(".if");
-                    open.ends = !has_if && self.ends(word);
+                    ends = !has_if && self.ends(word);
                 }
             }
+            self.all.push(Macro { found, ends });
         }
-        self.all.extend(open);
     }
 
     /// Whether a script always stops at this command.
@@ -71,7 +63,7 @@ impl Macros {
     }
 
     pub fn find(&self, name: &str) -> Option<&Macro> {
-        self.all.iter().find(|m| m.name == name)
+        self.all.iter().find(|m| m.found.name == name)
     }
 
     /// Refuses a command this folder lacks, or one that takes other arguments here.
@@ -87,8 +79,8 @@ impl Macros {
             let missing = problem("SCRIPT_COMMAND_MISSING", Some(field), message, fix);
             return Err(Box::new(missing.with("command", name)));
         };
-        let needed = found.args.iter().filter(|(_, optional)| !optional).count();
-        if args >= needed && (found.takes_any || args <= found.args.len()) {
+        let most = found.found.args.len();
+        if args >= found.needed_args().count() && (found.found.takes_any || args <= most) {
             return Ok(());
         }
         let message = format!("{name} takes other arguments in this folder than Cartridge knows.");
@@ -101,10 +93,8 @@ impl Macros {
 
 impl Macro {
     pub fn needed_args(&self) -> impl Iterator<Item = &str> {
-        self.args
-            .iter()
-            .filter(|(_, optional)| !optional)
-            .map(|(name, _)| name.as_str())
+        let needed = self.found.args.iter().filter(|arg| !arg.optional);
+        needed.map(|arg| arg.name.as_str())
     }
 }
 
@@ -133,33 +123,4 @@ pub(super) fn puts_something((word, rest): &(&str, &str)) -> bool {
     let rest = rest.trim();
     let blank = word.is_empty() && (rest.is_empty() || rest.starts_with('#'));
     !blank && !SILENT.contains(word) && !rest.starts_with('=')
-}
-
-/// `.macro name a:req, b=0, rest:vararg`
-fn definition(line: &str) -> Option<Macro> {
-    let (word, rest) = first_word(line);
-    if word != ".macro" {
-        return None;
-    }
-    let (name, rest) = first_word(rest);
-    let words = rest
-        .split([',', ' ', '\t'])
-        .map(str::trim)
-        .filter(|w| !w.is_empty());
-    let mut found = Macro {
-        name: name.into(),
-        args: Vec::new(),
-        takes_any: false,
-        ends: false,
-    };
-    for word in words {
-        if word.ends_with(":vararg") {
-            found.takes_any = true;
-        } else {
-            let end = word.find([':', '=']).unwrap_or(word.len());
-            let name = word.get(..end).unwrap_or(word);
-            found.args.push((name.into(), !word.ends_with(":req")));
-        }
-    }
-    Some(found)
 }

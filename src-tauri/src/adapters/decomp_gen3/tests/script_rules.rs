@@ -340,8 +340,7 @@ fn a_part_a_c_macro_stands_for_is_not_replaced() {
             format!("#define FEN_DONE {part}\n"),
             Some("SCRIPT_LABEL_IN_USE"),
         ),
-        (format!("#ifdef {part}\n#endif\n"), None),
-        (format!("#undef {part}\n"), None),
+        (format!("#if 0\nextern const u8 {part}[];\n#endif\n"), None),
     ] {
         let mut folder = emerald();
         let text = format!("{KEEPER}::\n\tgoto {part}\n\n{part}::\n\tend\n");

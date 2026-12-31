@@ -23,14 +23,12 @@ fn two_parts() -> ScriptProgram {
 }
 
 /// The tower's scripts, and a script on the fen whose part comes first in its file.
-fn folder(tower: &str, main: Option<&str>) -> Folder {
+fn folder(tower: &str, main: &str) -> Folder {
     let mut folder = emerald();
     folder.put(TOWER_SCRIPTS, tower);
     let part = format!("{KEEPER}_Done::\n\tend\n");
     folder.put(SCRIPTS, format!("{part}{KEEPER}::\n\tgoto {KEEPER}_Done\n"));
-    if let Some(main) = main {
-        folder.put(MAIN, main);
-    }
+    folder.put(MAIN, main);
     folder
 }
 
@@ -86,7 +84,7 @@ fn a_file_that_runs_on_into_the_next_one_is_noticed() {
         (ENDED, format!("{TOWER_LINE}{inside}{FEN}"), None),
         (OPEN, format!("{TOWER_LINE}\tend\n{FEN}"), None),
     ] {
-        check(&folder(tower, Some(&main)), above, &main);
+        check(&folder(tower, &main), above, &main);
     }
 }
 
@@ -101,32 +99,22 @@ fn files_are_followed_through_the_ones_that_include_them() {
         ("Small::\n\tend\n", None),
         ("Small::\n\tlock\n", Some("Small")),
     ] {
-        let mut folder = folder(OPEN, Some(&main));
+        let mut folder = folder(OPEN, &main);
         folder.put(all, format!("{TOWER_LINE}{line}{FEN}"));
         folder.put(small, between);
         check(&folder, above, between);
     }
     // Including itself leads nowhere new.
-    let mut round = folder(ENDED, Some(&main));
+    let mut round = folder(ENDED, &main);
     round.put(all, format!("{main}{TOWER_LINE}{FEN}"));
     check(&round, None, "round");
 }
 
 #[test]
 fn a_file_that_may_run_on_counts_when_the_order_is_unknown() {
-    check(&folder(OPEN, None), Some("Last in"), "no main file");
-    check(&folder(ENDED, None), None, "no main file, all ended");
-    let main = folder(OPEN, Some(TOWER_LINE));
+    let main = folder(OPEN, TOWER_LINE);
     check(&main, Some("may run on"), "the fen isn't listed");
-    check(&folder(ENDED, Some(TOWER_LINE)), None, "all listed end");
-    // Nobody can say how a file that isn't here ends.
-    let gone = format!("\t.include \"data/scripts/gone.inc\"\n{FEN}");
-    check(&folder(ENDED, Some(&gone)), Some("gone.inc"), "missing");
-    let outside = format!("\t.include \"../gone.inc\"\n{FEN}");
-    check(&folder(ENDED, Some(&outside)), Some("gone.inc"), "outside");
-    let mut open = folder(ENDED, Some(&gone));
-    open.put("data/scripts/gone.inc", "Gone::\n\tend\n");
-    check(&open, None, "there");
+    check(&folder(ENDED, TOWER_LINE), None, "all listed end");
 }
 
 #[test]
@@ -137,7 +125,7 @@ fn a_raw_part_at_the_end_of_a_poryscript_file_runs_on() {
         ("raw `\nLast::\n\tend\n`\n", None),
         ("raw `\nLast::\n\tlock\n`\nscript B {\n    lock\n}\n", None),
     ] {
-        let mut folder = folder(OPEN, Some(&format!("{TOWER_LINE}{FEN}")));
+        let mut folder = folder(OPEN, &format!("{TOWER_LINE}{FEN}"));
         folder.put(pory, text);
         check(&folder, above, text);
     }

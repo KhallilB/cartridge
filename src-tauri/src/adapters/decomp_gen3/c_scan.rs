@@ -133,27 +133,6 @@ impl<'a> CSource<'a> {
         }
     }
 
-    /// How surely the build has a mention of `name`, or `None` when no build does.
-    pub fn mentions(&self, name: &str) -> Option<Built> {
-        let (mut found, mut surest) = (Vec::new(), None);
-        for (n, token) in self.tokens.iter().enumerate() {
-            let line = (token.kind == TokenKind::Directive).then(|| self.directive(token));
-            // Asking whether a name is defined doesn't define it.
-            let asks = line.flatten().is_some_and(|(word, _)| word != "define");
-            if token.built == Built::Never || asks {
-                continue;
-            }
-            if let Some(name) = self.names_in(token).into_iter().find(|n| *n == name) {
-                found.push((n, name));
-                surest = surest.min(Some(token.built)).or(Some(token.built));
-            }
-        }
-        if self.in_every_build(&found).contains(name) {
-            return Some(Built::Always);
-        }
-        surest
-    }
-
     /// Which names every build has, such as one that both sides of an `#if` define.
     /// `found` gives each name with its token's number, in order.
     pub fn in_every_build(&self, found: &[(usize, &'a str)]) -> BTreeSet<&'a str> {

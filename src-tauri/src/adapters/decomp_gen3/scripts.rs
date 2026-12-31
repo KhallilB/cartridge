@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::c_scan::{is_name, is_word, CSource};
+use super::c_scan::{is_name, is_word};
+use super::c_uses;
 use super::commands::Commands;
 use super::event_edits::names_people;
 use super::labels::{
@@ -10,18 +11,17 @@ use super::labels::{
 };
 use super::layout::EVENT_MACROS;
 use super::macros::Macros;
-use super::old_blocks::{not_owned, own_parts, words, Words};
+use super::map_scripts::owner;
+use super::old_blocks::{is_part, not_owned, own_parts, words, Words};
 use super::problem::{keep, problem, unreadable, Details};
 use super::script_order::Order;
-use super::script_write::{label_in_use, write, Content, NewBlock};
+use super::script_write::{label_in_use, name_in_use, write, Content, NewBlock};
 use super::source::{whole_file, MapFile, Source};
 use super::values::{field, link, map_id, names, unknown_entity};
 use crate::adapters::gen3_script::{gen3_script_verbs, lookup_opcode_spec};
 use crate::sdk::*;
 
 const MOVEMENTS: &str = "asm/macros/movement.inc";
-/// Where C code finds the scripts it runs.
-const C_LABELS: &str = "include/event_scripts.h";
 const MOST_STEPS: u32 = 256;
 
 pub(super) fn schema(can_edit: bool) -> EntitySchema {
@@ -102,7 +102,7 @@ fn commands_of(verb: &str) -> Option<&'static [&'static str]> {
 }
 
 pub(super) fn list(source: &Source<'_>) -> WorkspaceResult<Vec<EntitySummary>> {
-    let files = source.scripts()?.files.iter();
+    let files = source.known_scripts()?.files.iter();
     let summaries = files.flat_map(|file| {
         file.blocks.iter().map(|block| EntitySummary {
             id: EntityId(block.label.clone()),
@@ -113,8 +113,13 @@ pub(super) fn list(source: &Source<'_>) -> WorkspaceResult<Vec<EntitySummary>> {
 }
 
 pub(super) fn read(source: &Source<'_>, id: &EntityId) -> WorkspaceResult<EntityRecord> {
-    let found = source.scripts()?.find(id.as_str());
-    let (file, block) = found.ok_or_else(|| unknown_entity("map_scripts", id.as_str()))?;
+    let scripts = source.known_scripts()?;
+    let (file, block) = scripts.find(id.as_str()).ok_or_else(|| {
+        let mut missing = unknown_entity("map_scripts", id.as_str());
+        // It could be in a file that can't be read.
+        missing.extend(scripts.unread.clone());
+        missing
+    })?;
     let text = file.text.get(block.span.clone()).unwrap_or_default();
     let mut fields = BTreeMap::from([
         ("label".to_string(), FieldValue::Text(block.label.clone())),
@@ -164,15 +169,14 @@ pub(super) fn stage(
     }
     let scripts = source.scripts()?;
     let maps = source.maps()?;
-    let header = source.read_if_any(C_LABELS)?.unwrap_or_default();
-    let for_c = CSource::scan(C_LABELS, &header).ok();
+    let old_labels = file.blocks.iter().map(|b| b.label.as_str());
+    let labels = old_labels.filter(|l| is_part(l, &label) && *l != label);
+    let new_labels = blocks.iter().map(|b| b.label.as_str());
+    let new_labels = new_labels.filter(|l| scripts.find(l).is_none());
+    let in_c = c_uses::taken(source, &labels.chain(new_labels).collect());
     let elsewhere = |label: &str| {
         let quoted = format!("\"{label}\"");
-        maps.iter().any(|m| m.text.contains(&quoted))
-            || match &for_c {
-                Some(c) => c.mentions(label).is_some(),
-                None => header.contains(label),
-            }
+        maps.iter().any(|m| m.text.contains(&quoted)) || in_c.contains_key(label)
     };
     let old = id.and_then(|_| scripts.find(&label));
     let order = Order::read(source, &file, &macros)?;
@@ -188,6 +192,10 @@ pub(super) fn stage(
             } else if !owned.contains(&block.label) {
                 problems.push(not_owned(&file, &block.label, &owned, &run_ons));
             }
+        } else if let Some(path) = in_c.get(&block.label) {
+            problems.push(name_in_use(&block.label, path));
+        } else if let Some(path) = who_sets(source, &block.label)? {
+            problems.push(name_in_use(&block.label, path));
         }
     }
     if !problems.is_empty() {
@@ -208,14 +216,51 @@ pub(super) fn stage(
             let found = run_ons.problem(&file.path, above, &rest);
             found.severity(DiagnosticSeverity::Warning)
         });
+    let shared = shared.into_iter().chain(
+        changed
+            .then(|| borrowed(source, map))
+            .transpose()?
+            .flatten(),
+    );
     Ok(StagedFiles {
         resolved_id: label.clone(),
         patches: changed
             .then(|| whole_file(&file.path, text))
             .into_iter()
             .collect(),
-        diagnostics: shared.into_iter().collect(),
+        diagnostics: shared.collect(),
     })
+}
+
+/// The file that already gives a name some value of its own.
+fn who_sets<'s>(source: &'s Source<'_>, name: &str) -> WorkspaceResult<Option<&'s str>> {
+    if source.symbols()?.may_have(name) {
+        return Ok(Some("include/constants"));
+    }
+    let sets = |file: &&ScriptFile| Commands::read(&file.path, &mask_uses(&file.text)).sets(name);
+    let mut files = source.scripts()?.files.iter();
+    Ok(files.find(sets).map(|file| file.path.as_str()))
+}
+
+/// Says which other maps run this one's scripts.
+fn borrowed(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<Option<AuthoringDiagnostic>> {
+    let mut others = Vec::new();
+    for other in source.maps()? {
+        if owner(source, other)?.is_some_and(|m| m.id == map.id) {
+            others.push(other.id.as_str());
+        }
+    }
+    if others.is_empty() {
+        return Ok(None);
+    }
+    let others = others.join(", ");
+    let message = format!(
+        "{others} runs the scripts of {} too, so they change there as well.",
+        map.id
+    );
+    let fix = format!("Check that the script still works on {others}.");
+    let shared = problem("SHARED_SCRIPT", Some("/id"), message, fix).with("used_by", others);
+    Ok(Some(shared.severity(DiagnosticSeverity::Warning)))
 }
 
 /// The map and label from `MAP_X:Label`, an existing label, or the program's `map` note.
@@ -378,7 +423,7 @@ fn place_of(map: &MapFile, actor: &str) -> Option<usize> {
 
 /// The file a person would edit for this map's scripts.
 fn script_file(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<ScriptFile> {
-    if let Some(owner) = map.json().root()?.text("shared_scripts_map") {
+    if let Some(owner) = &map.scripts_from {
         let message = format!(
             "{} uses the scripts of {owner}, so changing them would change {owner} too.",
             map.id

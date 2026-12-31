@@ -137,6 +137,18 @@ pub(super) fn label_in_use(label: &str, path: &str) -> crate::sdk::AuthoringDiag
         .with("file", path)
 }
 
+/// For a name that something other than a script has.
+pub(super) fn name_in_use(name: &str, path: &str) -> crate::sdk::AuthoringDiagnostic {
+    let message = format!("{path} already uses the name {name}.");
+    let taken = problem(
+        "SCRIPT_LABEL_IN_USE",
+        Some("/id"),
+        message,
+        "Use another name.",
+    );
+    taken.with("label", name).with("file", path)
+}
+
 /// Reads the result back: every new block is there once, and every other one is as it was.
 fn is_exact(file: &ScriptFile, new: &[NewBlock], after: &str, pory: bool) -> bool {
     let blocks = if pory {

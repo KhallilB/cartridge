@@ -58,7 +58,7 @@ pub(super) fn own_parts(
     }
 }
 
-fn is_part(label: &str, id: &str) -> bool {
+pub(super) fn is_part(label: &str, id: &str) -> bool {
     label
         .strip_prefix(id)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
@@ -102,13 +102,11 @@ pub(super) struct RunOns<'f> {
     pub others: BTreeMap<&'f str, Above>,
 }
 
-/// A block of another file, or a file nothing can be read from.
+/// A block of another file.
 pub(super) struct Above {
     pub name: String,
     pub file: String,
     pub sure: bool,
-    /// The file itself can't be read, so `name` is its path.
-    pub missing: bool,
 }
 
 impl RunOns<'_> {
@@ -126,10 +124,6 @@ impl RunOns<'_> {
         let message = format!("{} {rest}", self.say(above));
         let other = self.others.get(above);
         let file = other.map_or(home, |o| o.file.as_str());
-        if other.is_some_and(|o| o.missing) {
-            let fix = format!("Restore {file} first.");
-            return problem("SCRIPT_RUNS_ON", Some("/id"), message, fix).with("file", file);
-        }
         let fix = format!("Give {above} an ending of its own.");
         problem("SCRIPT_RUNS_ON", Some("/id"), message, fix)
             .with("label", above)

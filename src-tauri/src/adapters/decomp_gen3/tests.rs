@@ -13,6 +13,7 @@ mod every_use;
 mod folder;
 mod hidden_uses;
 mod in_use;
+mod included_scripts;
 mod included_uses;
 mod list_values;
 mod old_scripts;

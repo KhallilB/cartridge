@@ -70,6 +70,7 @@ A project connected to a pokeemerald, pokeemerald-expansion or pokefirered sourc
 - A `match_key` that fits several records is refused with `AMBIGUOUS_MATCH`. Add a field that only one of them has.
 - Often only the last person on a map can be removed (`LOCAL_IDS_WOULD_CHANGE`). Hide anyone else with `flag_id`.
 - Write map script steps by name, as `{"op": "message", ...}`.
+- A script changes only when every script file the game includes can be read. A part of it that another script or C code uses isn't replaced, and a new label must be free in all of them. A `SHARED_SCRIPT` warning names the other maps that run it.
 - In `move_actor`, `actor` can also be a name such as `LOCALID_...`. A number is a place in the map's list of people, counted from 1. An id from another map is refused with `ACTOR_NOT_FOUND`, not warned about.
 - It covers maps, people (`map_events`), doors, triggers, signs, trainers and map scripts. Trainers can be changed but not added, and their parties can only be read.
 - Before a door or person is removed, every script and assembly file the game is built from is checked for uses. If a map script is missing or can't be read, the removal is refused.

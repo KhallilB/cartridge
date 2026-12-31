@@ -164,6 +164,67 @@ describe("EntityRefPicker", () => {
     expect(screen.queryByRole("option", { name: /Attic/ })).toBeNull();
   });
 
+  describe("while the name of the current link is on its way", () => {
+    /** Starts with its id in the box. `name` lets the name come. */
+    const waiting = async (value = "r-1") => {
+      const held: (() => void)[] = [];
+      const respond = vi.fn(async (_: string, params: Params) =>
+        params.limit === 100
+          ? new Promise((resolve) => held.push(() => resolve(matching(params))))
+          : matching(params),
+      );
+      const client = { mode: "tauri", invokeCommand: respond } as unknown as StudioClient;
+      const ui = (id: string) => (
+        <RefSource client={client} projectId="p1" rev={3} refs={[{ schema_id: "rooms", id }]}>
+          <EntityRefPicker
+            field={ROOM}
+            value={{ kind: "entity_ref", value: id }}
+            readOnly={false}
+            onChange={() => {}}
+          />
+        </RefSource>
+      );
+      const { rerender } = render(ui(value));
+      const box = screen.getByRole<HTMLInputElement>("combobox", { name: "Room" });
+      expect(box.value).toBe(value);
+      act(() => box.focus());
+      const type = (text: string) =>
+        fireEvent.input(box, { target: { value: text }, inputType: "insertText" });
+      const name = () =>
+        act(async () => {
+          for (const tell of held) tell();
+        });
+      return { box, type, name, link: (id: string) => rerender(ui(id)) };
+    };
+
+    it("keeps what was typed when it comes, and what that finds", async () => {
+      const { box, type, name } = await waiting();
+      type("att");
+      await name();
+      expect(box.value).toBe("att");
+      await settle();
+      expect(await screen.findByRole("option", { name: /Attic/ })).toBeTruthy();
+      expect(box.value).toBe("att");
+      act(() => box.blur());
+      expect(box.value).toBe("Cellar");
+    });
+
+    it("shows it when nothing is typed, or no longer", async () => {
+      const { box, type, name } = await waiting();
+      type("r-12");
+      type("r-1");
+      await name();
+      expect(box.value).toBe("Cellar");
+    });
+
+    it("drops what was typed once another record is linked", async () => {
+      const { box, type, link } = await waiting();
+      type("att");
+      link("r-3");
+      expect(box.value).toBe("r-3");
+    });
+  });
+
   it("refuses an answer about another version, and asks nothing once it is gone", async () => {
     const { box, type, unmount, searches } = setup((params) => ({ ...answerTo(params), rev: 99 }));
     act(() => box.focus());

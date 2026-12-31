@@ -88,6 +88,7 @@ export function SearchableList({
   isSearching = false,
   ...rest
 }: SearchableListProps) {
+  /** `over` is the value it was typed over. Its name can still change. */
   const [search, setSearch] = useState<{ readonly over: string; readonly text: string } | null>(
     null,
   );
@@ -108,7 +109,7 @@ export function SearchableList({
 
   const name = comboboxOptions.find((option) => option.value === value)?.label ?? "";
   // Leaving, or a new value, drops the search. Otherwise a cleared box would look like no value.
-  if (search && search.over !== name) setSearch(null);
+  if (search && search.over !== value) setSearch(null);
   const hasPicked = useRef(false);
   useLayoutEffect(() => {
     if (hasPicked.current) selectName(document.activeElement, name);
@@ -129,7 +130,8 @@ export function SearchableList({
       size="sm"
       inputValue={search?.text ?? name}
       onInputValueChange={(text) => {
-        setSearch({ over: name, text });
+        // The name itself is no search, and would stay when the name changes.
+        setSearch(text === name ? null : { over: value, text });
         onSearch?.(text === name ? "" : text);
       }}
       onKeyDownCapture={(event) =>

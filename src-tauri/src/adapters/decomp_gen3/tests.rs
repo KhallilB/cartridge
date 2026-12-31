@@ -18,6 +18,7 @@ mod list_values;
 mod old_scripts;
 mod own_macros;
 mod people;
+mod script_rules;
 pub(crate) mod scripts;
 mod trainer_lines;
 mod trainers;

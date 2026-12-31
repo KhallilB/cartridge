@@ -140,6 +140,12 @@ fn only_a_block_of_commands_is_replaced_by_a_script() {
         ("::\n\twalk_down\n\tstep_end\n", "other than"),
         ("::\n\tlock\n\tend\n\t.2byte 5\n", ".2byte 5"),
         ("::\n\tmake_shop 1\n", "make_shop"),
+        ("::\n\tlock\n\t+ 5\n\tend\n", "+ 5"),
+        (
+            "::\n\tlock\n\tmap_script 1, Fen_OnLoad\n\tend\n",
+            "map_script",
+        ),
+        ("::\n\tlock\n\t.string \"Hi$\"\n", "among other things"),
         ("::\n\nFen_Next::\n\tlock\n\tend\n", "nothing under it"),
         ("::\n\tlock\n\tend\nFen_Bar :\n\tend\n", "Fen_Bar"),
         ("::\n\tlock; Fen_Bar: end\n", "Fen_Bar"),
@@ -155,6 +161,11 @@ fn only_a_block_of_commands_is_replaced_by_a_script() {
     let mut folder = emerald();
     folder.put(SCRIPTS, format!("{KEEPER}:: lock; faceplayer\n\tend\n"));
     stage(&mut folder, KEEPER, &say("Hi.")).expect("more than one command on a line");
+    folder.put(
+        SCRIPTS,
+        format!("{KEEPER}::\n\tlock\n\tmade_elsewhere 1\n\tend\n"),
+    );
+    stage(&mut folder, KEEPER, &say("Hi.")).expect("a command from another file");
 }
 
 #[test]
@@ -275,7 +286,7 @@ fn a_step_this_folder_cannot_take_is_not_offered() {
 fn with_endings() -> Folder {
     let mut folder = emerald();
     let path = "asm/macros/event.inc";
-    let more = "\t.macro finish\n\trelease\n\tend @ done\n\t.endm\n\t.macro finish_twice\n\tfinish\n\t.endm\n\t.macro finish_maybe x\n\t.if \\x\n\tlock\n\t.endif\n\tend\n\t.endm\n\t.macro finish_not\n\tend\n\tlock\n\t.endm\n";
+    let more = "\t.macro finish\n\trelease\n\tend @ done\n\t.endm\n\t.macro finish_twice\n\tfinish\n\t.endm\n\t.macro finish_maybe x\n\t.if \\x\n\tlock\n\t.endif\n\tend\n\t.endm\n\t.macro finish_not\n\tend\n\tlock\n\t.endm\n\t.macro finish_last\n\tend\n\t.endm\n\t.byte 1\n";
     folder.put(path, folder.text(path).to_string() + more);
     folder
 }
@@ -307,6 +318,8 @@ fn a_part_the_script_above_runs_on_into_is_not_replaced() {
         ("Above::\n\tgotopostbattlescript\n", false),
         ("Above::\n\tlock\n\tfinish\n", false),
         ("Above::\n\tlock\n\tfinish_twice\n", false),
+        ("Above::\n\tfinish_last\n", false),
+        ("Above::\n\tend\n\tDOOR = 1\n", false),
         ("Above::\n\tfinish_maybe\n", true),
         ("Above::\n\tfinish_not\n", true),
         (

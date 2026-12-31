@@ -739,6 +739,7 @@ async fn links_on_a_map_come_with_names() {
             "0:1:0",
             json!({"dest_map": link("127:127"), "dest_warp": u8_(127)})
         ),
+        edit("map_events", "0:0:1", json!({"sprite": link("1")})),
     ]);
     let preview = json!({"project_id": "p", "edits": edits});
     let preview = project
@@ -760,6 +761,29 @@ async fn links_on_a_map_come_with_names() {
     }
     assert_eq!(names(2, "before")["dest_map"], "Courtyard (0:0)");
     assert_eq!(names(2, "after")["dest_map"], "A place the game picks");
+
+    // A sprite goes by the name it has in a search.
+    let person = &preview["records"][3];
+    let schemas = project.adapter.schemas().iter();
+    let mut fields = schemas.clone().flat_map(|schema| &schema.fields);
+    let sprite = fields.find(|f| f.name == "sprite").expect("sprite");
+    let FieldType::EntityRef { target_schema } = &sprite.field_type else {
+        panic!("a link");
+    };
+    let rom = project.rom().await;
+    let searched = |when: &str| {
+        let sprite = &person[when]["record"]["fields"]["sprite"]["value"];
+        let sprites = project
+            .adapter
+            .list_entities(&rom, target_schema)
+            .expect("sprites");
+        let found = sprites.into_iter().find(|s| *sprite == *s.id.as_str());
+        found.expect("listed").label
+    };
+    assert_ne!(searched("before"), searched("after"));
+    for when in ["before", "after"] {
+        assert_eq!(names(3, when)["sprite"], searched(when), "{when}");
+    }
 }
 
 #[tokio::test]

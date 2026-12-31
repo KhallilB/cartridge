@@ -533,7 +533,8 @@ impl Gen3Adapter {
 
     fn link_names(&self, rom: &[u8]) -> Option<LinkNames<'_>> {
         let (maps, cfg, _) = self.map_events_ctx().ok()?;
-        LinkNames::open(rom, maps, cfg, self.map_names(rom, maps)).ok()
+        let sprites = self.list_added(rom, AddedKind::Sprite).ok()?;
+        LinkNames::open(rom, maps, cfg, self.map_names(rom, maps), sprites).ok()
     }
 
     fn map_people<'a>(&'a self, rom: &'a [u8]) -> Option<MapPeople<'a>> {

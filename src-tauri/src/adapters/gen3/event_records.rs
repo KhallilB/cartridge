@@ -319,12 +319,13 @@ pub(crate) fn script_ref(rom: &[u8], ptr: u32) -> Option<FieldValue> {
     Some(FieldValue::EntityRef(script_id(offset)))
 }
 
-/// What to call the maps and scripts a record links to. Open it once per call: it reads every map.
+/// What to call the maps, scripts and sprites a record links to. Open it once per call: it reads every map.
 pub(crate) struct LinkNames<'a> {
     maps: &'a MapTableConfig,
     cfg: &'a MapEventsConfig,
     names: MapNames,
     scripts: BTreeMap<EntityId, String>,
+    sprites: BTreeMap<EntityId, String>,
 }
 
 impl<'a> LinkNames<'a> {
@@ -333,13 +334,18 @@ impl<'a> LinkNames<'a> {
         maps: &'a MapTableConfig,
         cfg: &'a MapEventsConfig,
         names: MapNames,
+        sprites: Vec<EntitySummary>,
     ) -> Result<Self, AdapterError> {
-        let scripts = list_scripts(rom, maps, &names)?.into_iter();
+        let by_id = |all: Vec<EntitySummary>| {
+            let all = all.into_iter().map(|found| (found.id, found.label));
+            all.collect()
+        };
         Ok(Self {
+            scripts: by_id(list_scripts(rom, maps, &names)?),
+            sprites: by_id(sprites),
             maps,
             cfg,
             names,
-            scripts: scripts.map(|script| (script.id, script.label)).collect(),
         })
     }
 
@@ -351,6 +357,7 @@ impl<'a> LinkNames<'a> {
             let name = match field.as_str() {
                 "map_id" | "dest_map" => self.map(id),
                 "script" => self.scripts.get(&EntityId::from(id.as_str())).cloned(),
+                "sprite" => self.sprites.get(&EntityId::from(id.as_str())).cloned(),
                 _ => None,
             };
             if let Some(name) = name {

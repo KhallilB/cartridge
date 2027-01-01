@@ -1,6 +1,6 @@
 //! Uses of a place some way into something, which moves when what is before it changes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::commands::Commands;
 use super::labels::{mask, mask_uses, words};
@@ -16,98 +16,86 @@ pub(super) fn at_offset<'n>(
     names: &BTreeSet<&'n str>,
 ) -> WorkspaceResult<Option<(&'n str, String)>> {
     let (texts, macros) = (source.texts()?, source.macros()?);
-    let mut all = Vec::new();
+    let mut all = Names::new();
     for name in names {
-        let others = macros.other_names(name).into_iter();
-        all.extend(others.map(|other| (other, *name)));
+        for other in macros.other_names(name) {
+            all.entry(other).or_insert(name);
+        }
     }
     for file in &texts.scripts.files {
-        let some = in_text(&all, &file.text);
-        if some.is_empty() {
+        if !is_in(&all, &file.text) {
             continue;
         }
         let shown = mask_uses(&file.text);
-        let found = some.iter().find(|(name, _)| moves(&shown, name, false));
-        let found = found.or_else(|| in_commands(macros, &file.path, &shown, &some));
-        if let Some((_, name)) = found {
+        let found = moved(&shown, &all, false);
+        if let Some(name) = found.or_else(|| in_commands(macros, &file.path, &shown, &all)) {
             return Ok(Some((name, file.path.clone())));
         }
     }
     for (path, text) in texts.c.iter().filter(|(path, _)| !path.ends_with(".json")) {
-        let some = in_text(&all, text);
-        if some.is_empty() {
+        if !is_in(&all, text) {
             continue;
         }
         let shown = mask(text, &["//"]);
-        let found = some.iter().find(|(name, _)| moves(&shown, name, true));
-        if let Some((_, name)) = found.or_else(|| in_code(macros, path, &shown, &some)) {
+        let found = moved(&shown, &all, true);
+        if let Some(name) = found.or_else(|| in_code(macros, path, &shown, &all)) {
             return Ok(Some((name, path.clone())));
         }
     }
     Ok(None)
 }
 
-/// A name to look for, and which of the wanted ones it stands for.
-type Name<'n> = (String, &'n str);
+/// Each name to look for, and which of the wanted ones it stands for.
+type Names<'n> = BTreeMap<String, &'n str>;
 
-fn in_text<'n>(all: &[Name<'n>], text: &str) -> Vec<Name<'n>> {
-    let some = all.iter().filter(|(name, _)| text.contains(name.as_str()));
-    some.cloned().collect()
+/// Whether a text may have one of these. Looking for each of many would read it as often.
+fn is_in(all: &Names<'_>, text: &str) -> bool {
+    match all.len() {
+        0..=8 => all.keys().any(|name| text.contains(name.as_str())),
+        _ => words(text).any(|word| all.contains_key(word)),
+    }
 }
 
-fn moves(text: &str, name: &str, in_c: bool) -> bool {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    text.match_indices(name).any(|(at, _)| {
+/// The first of these names with a place some way into it.
+fn moved<'n>(text: &str, all: &Names<'n>, in_c: bool) -> Option<&'n str> {
+    words(text).find_map(|word| {
+        let name = all.get(word)?;
+        let at = word.as_ptr() as usize - text.as_ptr() as usize;
         let before = text.get(..at).unwrap_or_default();
-        let after = text.get(at + name.len()..).unwrap_or_default();
-        let whole = !before.ends_with(is_word) && !after.starts_with(is_word);
+        let after = text.get(at + word.len()..).unwrap_or_default();
         let after = after.trim_start_matches([' ', '\t', ')']);
         let index = after.strip_prefix('[').map(str::trim_start);
         let index = index.is_some_and(|rest| in_c && !rest.starts_with(']'));
         let before = before.trim_end_matches([' ', '\t', '(', '&']);
-        whole && (index || after.starts_with(['+', '-']) || before.ends_with('+'))
+        let is_moved = index || after.starts_with(['+', '-']) || before.ends_with('+');
+        is_moved.then_some(*name)
     })
 }
 
 /// A command that a macro turns into such a use, or that couldn't be written out to its end.
-fn in_commands<'a, 'n>(
-    macros: &Macros,
-    path: &str,
-    shown: &str,
-    some: &'a [Name<'n>],
-) -> Option<&'a Name<'n>> {
-    let mut writer = Writer::new(macros, path, false);
-    let text = writer.unrolled(&without_macros(shown)).into_owned();
-    let all = Commands::read(path, &text).all;
-    all.iter().find_map(|command| {
+fn in_commands<'n>(macros: &Macros, path: &str, shown: &str, all: &Names<'n>) -> Option<&'n str> {
+    let (text, _) = Writer::file(macros, path, &without_macros(shown));
+    Commands::read(path, &text).all.iter().find_map(|command| {
         let mut given = command.args.iter().flat_map(|arg| words(arg));
-        let own = some
-            .iter()
-            .find(|(name, _)| given.any(|word| word == name))?;
+        let own = given.find_map(|word| all.get(word))?;
         let found = macros.any(command, false, &mut |call| {
             let mut args = call.args.iter();
-            args.any(|arg| some.iter().any(|(name, _)| moves(arg, name, false)))
+            args.any(|arg| moved(arg, all, false).is_some())
                 .then_some(true)
         });
-        (found != Found::No).then_some(own)
+        (found != Found::No).then_some(*own)
     })
 }
 
 /// The same for each item in C.
-fn in_code<'a, 'n>(
-    macros: &Macros,
-    path: &str,
-    shown: &str,
-    some: &'a [Name<'n>],
-) -> Option<&'a Name<'n>> {
+fn in_code<'n>(macros: &Macros, path: &str, shown: &str, all: &Names<'n>) -> Option<&'n str> {
     items(shown).find_map(|item| {
-        let own = |(name, _): &&Name<'_>| words(item).any(|word| word == name);
-        let own = some.iter().find(own)?;
+        let own = words(item).find_map(|word| all.get(word))?;
         macros.budget.start();
         let mut writer = Writer::new(macros, path, false);
         let ways = writer.in_c(item);
-        let moved = |way: &String| some.iter().any(|(name, _)| moves(way, name, true));
-        (writer.unclear || ways.iter().any(moved)).then_some(own)
+        let is_moved = |way: &String| moved(way, all, true).is_some();
+        (writer.unclear || ways.iter().any(is_moved)).then_some(*own)
     })
 }
 

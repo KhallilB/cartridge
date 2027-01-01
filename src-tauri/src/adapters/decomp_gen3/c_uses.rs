@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
-use super::c_scan::{Built, CSource, is_word};
+use super::c_scan::{is_word, Built, CSource};
 use super::commands::is_set;
-use super::labels::{first_word, mask, mask_uses, words};
+use super::labels::{first_word, words};
 use super::layout::ALL_SCRIPTS;
 use super::problem::{problem, Details};
 use super::script_files::ScriptFiles;

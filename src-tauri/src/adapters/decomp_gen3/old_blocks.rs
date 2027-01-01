@@ -39,25 +39,34 @@ pub(super) fn own_parts(
         let at_home = file.path == home.path;
         for (at, word) in words(&file.masked) {
             let Some(label) = own.get(word) else { continue };
-            let block = file.blocks.iter().find(|b| b.span.contains(&at));
-            let user = block.filter(|_| at_home).map(|b| b.label.as_str());
+            let after = file.blocks.partition_point(|b| b.span.start <= at);
+            let block = after.checked_sub(1).and_then(|n| file.blocks.get(n));
+            let block = block.filter(|b| at_home && b.span.contains(&at));
+            let user = block.map(|b| b.label.as_str());
             users.entry(label).or_default().insert(user);
         }
     }
     for (above, below) in run_ons.into.iter().copied() {
         users.entry(below).or_default().insert(Some(above));
     }
-    loop {
-        let shared = own.iter().copied().find(|label| {
-            let mut by = users.get(label).into_iter().flatten();
-            *label != id
-                && (used_elsewhere(label) || by.any(|u| u.is_none_or(|u| !own.contains(u))))
-        });
-        match shared {
-            Some(label) => own.remove(label),
-            None => return own.into_iter().map(String::from).collect(),
-        };
+    // What a shared part uses is shared too.
+    let mut parts = BTreeMap::<&str, Vec<&str>>::new();
+    for (label, by) in &users {
+        for user in by.iter().flatten() {
+            parts.entry(user).or_default().push(label);
+        }
     }
+    let is_shared = |label: &&str| {
+        let mut by = users.get(label).into_iter().flatten();
+        used_elsewhere(label) || by.any(|u| u.is_none_or(|u| !own.contains(u)))
+    };
+    let mut shared: Vec<_> = own.iter().copied().filter(is_shared).collect();
+    while let Some(label) = shared.pop() {
+        if label != id && own.remove(label) {
+            shared.extend(parts.remove(label).unwrap_or_default());
+        }
+    }
+    own.into_iter().map(String::from).collect()
 }
 
 pub(super) fn is_part(label: &str, id: &str) -> bool {

@@ -91,6 +91,7 @@ fn every_way_to_use_a_part_of_a_script_counts() {
             ("in a .S file", &[("data/more.S", "\t.4byte HollowFen_EventScript_Keeper_Done\n")], used),
             ("in a .S file in asm", &[("asm/more.S", "\t.4byte HollowFen_EventScript_Keeper_Done\n")], used),
             ("a place a macro works out", &[(MACROS, "\t.macro far what\n\t.4byte \\what + 5\n\t.endm\n"), (EXTRA, "\tfar HollowFen_EventScript_Keeper\n")], offset),
+            ("a place a macro works out, beside another name", &[(MACROS, "\t.macro far what\n\t.4byte \\what + 5\n\t.endm\n"), (EXTRA, "\t.set Far, HollowFen_EventScript_Keeper\n\t.4byte Far\n\tfar HollowFen_EventScript_Keeper\n")], offset),
             ("a place a C macro works out", &[(HEADER, "#define FAR(x) (&(x)[5])\n"), ("src/a.c", "const u8 *a = FAR(HollowFen_EventScript_Keeper);\n")], offset),
             ("a place from another name", &[(EXTRA, "\t.set Far, HollowFen_EventScript_Keeper\n\t.4byte Far + 5\n")], offset),
             ("a macro that uses it as it is", &[(MACROS, "\t.macro near what\n\t.4byte \\what\n\t.endm\n"), (EXTRA, "\tnear HollowFen_EventScript_Keeper\n")], &[]),

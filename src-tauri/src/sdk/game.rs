@@ -493,6 +493,16 @@ pub trait GameAdapter: Send + Sync {
         None
     }
 
+    /// The id a record has once `deleted` is gone, or `None` when it is that record.
+    /// Each is a (schema id, record id). Override it where ids are positions in a list.
+    fn id_after_delete(
+        &self,
+        deleted: (&str, &EntityId),
+        record: (&str, &EntityId),
+    ) -> Option<EntityId> {
+        (deleted != record).then(|| record.1.clone())
+    }
+
     /// Validate a typed authoring mutation; fails closed unless overridden.
     fn validate_mutation(
         &self,

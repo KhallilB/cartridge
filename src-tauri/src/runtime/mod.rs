@@ -1,4 +1,5 @@
 pub mod authoring;
+mod authoring_merge;
 pub mod bridge;
 mod byte_suggestions;
 mod edit_reasons;

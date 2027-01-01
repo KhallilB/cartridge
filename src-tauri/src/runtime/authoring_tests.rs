@@ -1162,3 +1162,6 @@ fn whitespace_padded_resource_ref_is_rejected_with_structured_diagnostic() {
         "expected INVALID_RESOURCE_REF diagnostic, got {diags:?}"
     );
 }
+
+#[path = "authoring_list_tests.rs"]
+mod lists;

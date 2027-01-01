@@ -586,3 +586,12 @@ fn a_search_of_too_many_c_folders_says_so() {
     }
     assert_eq!(notes(folder.stage(&rename)), ["C_SEARCH_INCOMPLETE"; 2]);
 }
+
+#[test]
+fn only_the_door_a_door_leads_to_links_to_doors() {
+    let schemas = DecompGen3Adapter.schemas(&emerald()).expect("schemas");
+    let all = schemas.iter().flat_map(|s| &s.fields);
+    let to_doors = all.filter(|f| f.display.link_schema.as_deref() == Some("map_warps"));
+    let names: Vec<_> = to_doors.map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["dest_warp"]);
+}

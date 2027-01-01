@@ -25,7 +25,7 @@ use crate::runtime::registry::{
 };
 use crate::sdk::{
     AuthoringDiagnostic, BuildProfile, CapabilityDescriptor, CapabilityKind, DiagnosticSeverity,
-    FilePatch, PlatformAdapter, WorkspaceBuildResult,
+    FilePatch, PlatformAdapter, SourceWorkspaceAdapter, WorkspaceBuildResult,
 };
 
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -148,11 +148,28 @@ pub struct SourceWorkspaceRegistry {
     build_locks: Arc<RwLock<BTreeMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>,
     active_builds: ActiveBuildMap,
     next_build_id: Arc<AtomicU64>,
+    adapters: Vec<Arc<dyn SourceWorkspaceAdapter>>,
 }
 
 impl SourceWorkspaceRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Adapters tried, in order, on a registered folder.
+    pub fn with_adapters(mut self, adapters: Vec<Arc<dyn SourceWorkspaceAdapter>>) -> Self {
+        self.adapters = adapters;
+        self
+    }
+
+    pub(super) fn adapters(&self) -> &[Arc<dyn SourceWorkspaceAdapter>] {
+        &self.adapters
+    }
+
+    /// The canonical folder registered for a project.
+    pub(super) fn workspace_root(&self, project_id: &str) -> Option<PathBuf> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.get(project_id).map(|ws| ws.root.clone())
     }
 
     pub fn register_workspace(

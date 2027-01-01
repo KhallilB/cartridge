@@ -16,7 +16,7 @@ pub(super) const PATH: &str = "src/data/trainers.party";
 const OTHER_WAY: &str = "Battle Type";
 
 /// A trainer's own lines: from below its `===` line to the first blank line.
-struct Section {
+pub(super) struct Section {
     id: String,
     start: usize,
     lines: Vec<Range<usize>>,
@@ -92,16 +92,24 @@ pub(super) fn ids(text: &str) -> Vec<String> {
     sections(text).into_iter().map(|s| s.id).collect()
 }
 
-/// The one section for `id`; two would mean the build picks one.
-fn find(text: &str, id: &str) -> WorkspaceResult<Option<Section>> {
-    let mut found = sections(text).into_iter().filter(|s| s.id == id);
-    let first = found.next();
-    match found.next() {
+/// Each trainer's lines, by name.
+pub(super) fn by_id(text: &str) -> BTreeMap<String, Vec<Section>> {
+    let mut all = BTreeMap::<String, Vec<Section>>::new();
+    for section in sections(text) {
+        all.entry(section.id.clone()).or_default().push(section);
+    }
+    all
+}
+
+/// The one section for a trainer; two would mean the build picks one.
+fn only<'s>(text: &str, found: &[&'s Section]) -> WorkspaceResult<Option<&'s Section>> {
+    match found.get(1) {
         Some(second) => {
             let line = line_of(text, second.end).saturating_sub(1);
-            Err(vec![unreadable(PATH, line, format!("{id} is here twice"))])
+            let why = format!("{} is here twice", second.id);
+            Err(vec![unreadable(PATH, line, why)])
         }
-        None => Ok(first),
+        None => Ok(found.first().copied()),
     }
 }
 
@@ -117,10 +125,10 @@ fn value_span(text: &str, line: &Range<usize>, key: &str) -> Option<Range<usize>
 pub(super) fn read(
     source: &Source<'_>,
     text: &str,
-    id: &str,
+    found: &[Section],
     fields: &[TrainerField],
 ) -> WorkspaceResult<Option<BTreeMap<String, FieldValue>>> {
-    let Some(section) = find(text, id)? else {
+    let Some(section) = only(text, &found.iter().collect::<Vec<_>>())? else {
         return Ok(None);
     };
     let symbols = source.symbols()?;
@@ -164,7 +172,9 @@ pub(super) fn update(
     id: &str,
     changes: &[(&TrainerField, Checked)],
 ) -> WorkspaceResult<Option<Edits>> {
-    let Some(section) = find(text, id)? else {
+    let all = sections(text);
+    let found: Vec<_> = all.iter().filter(|s| s.id == id).collect();
+    let Some(section) = only(text, &found)? else {
         return Ok(None);
     };
     let symbols = source.symbols()?;
@@ -172,7 +182,6 @@ pub(super) fn update(
     let refuse = |at: usize, why: String| unreadable(PATH, line_of(text, at), why);
     let (masked, open) = mask_comments(text);
     // The file's tool writes these in order, and C keeps the last one with a number.
-    let all = sections(text);
     let later = all.iter().filter(|s| s.end > section.end);
     for other in later.filter(|s| s.id != id) {
         if symbols.are_same(id, &other.id) != Some(false) {
@@ -260,7 +269,7 @@ pub(super) fn update(
                 problems.push(refuse(section.end, why));
             }
             (None, _)
-                if matches!(field.kind, Kind::Switch) && has_line(text, &section, OTHER_WAY) =>
+                if matches!(field.kind, Kind::Switch) && has_line(text, section, OTHER_WAY) =>
             {
                 let why = format!(
                     "{id} has a {OTHER_WAY} line, which may set {} too",

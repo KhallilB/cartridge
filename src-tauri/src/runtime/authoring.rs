@@ -12,6 +12,7 @@ use crate::runtime::entities::{read_matched_revision, validate_rev, AdapterCatal
 use crate::runtime::registry::{
     add, parse, require_non_empty, to_json, CommandRegistry, RiskLevel, RuntimeError,
 };
+use crate::runtime::source_workspace::SourceWorkspaceRegistry;
 use crate::runtime::staged_edits::refuse_unrecognised;
 use crate::runtime::writer::{
     apply_patches, check_patches, proposal_id, ProposalDraft, ProposalPayload,
@@ -19,9 +20,12 @@ use crate::runtime::writer::{
 use crate::sdk::{
     validate_script_program, AdapterError, AssetSpec, AuthoringDiagnostic, AuthoringMutation,
     BaseProvenance, BytePatch, CapabilityDescriptor, DiagnosticSeverity, EntityId, EntitySchema,
-    FieldType, FieldValue, GameAdapter, PlatformAdapter, SchemaOperation, ScriptProgram,
-    ScriptVerbDescriptor, StagedAuthoring,
+    FieldDescriptor, FieldType, FieldValue, GameAdapter, PlatformAdapter, SchemaOperation,
+    ScriptProgram, ScriptVerbDescriptor, StagedAuthoring,
 };
+
+#[path = "authoring_workspace.rs"]
+mod workspace;
 
 pub const MAX_AUTHORING_RESOURCES: usize = 64;
 
@@ -177,6 +181,9 @@ pub struct SchemaAuthoringCapability {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creation_template: Option<BTreeMap<String, FieldValue>>,
     pub entity_ref_targets: Vec<EntityRefTarget>,
+    /// Only for a source folder, whose schemas no other command returns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldDescriptor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -922,6 +929,20 @@ fn is_ref(given: &Value) -> bool {
     given.get("$ref").is_some()
 }
 
+impl From<EntitySchema> for SchemaAuthoringCapability {
+    fn from(s: EntitySchema) -> Self {
+        let entity_ref_targets = collect_entity_ref_targets(&s);
+        Self {
+            schema_id: s.id,
+            label: s.label,
+            operations: s.operations,
+            creation_template: s.creation_template,
+            entity_ref_targets,
+            fields: Vec::new(),
+        }
+    }
+}
+
 /// Refuses a `$ref` to anything but a record of this kind, as an id only means one within a kind.
 pub(super) fn check_ref_kind(
     planned: &[PlannedOperation],
@@ -996,6 +1017,17 @@ fn check_field_refs(
         }
     }
     Ok(())
+}
+
+fn key_fits_only_this_bundle() -> AuthoringDiagnostic {
+    diag_error(
+        "KEY_FITS_ONLY_THIS_BUNDLE",
+        None,
+        Some("/match_key".into()),
+        "Only something an earlier part of this bundle adds or changes fits this key.",
+        BTreeMap::new(),
+        "Use its $ref as the id of an update. A key means the records as they were before the bundle.",
+    )
 }
 
 struct ReconcileState {
@@ -1276,14 +1308,7 @@ impl ReconcileState {
             return now.map(Some).ok_or_else(gone);
         }
         if find(&self.working_rom)?.is_some() {
-            return Err(Box::new(diag_error(
-                "KEY_FITS_ONLY_THIS_BUNDLE",
-                None,
-                Some("/match_key".into()),
-                "Only something an earlier part of this bundle adds or changes fits this key.",
-                BTreeMap::new(),
-                "Use its $ref as the id of an update. A key means the records as they were before the bundle.",
-            )));
+            return Err(Box::new(key_fits_only_this_bundle()));
         }
         Ok(None)
     }
@@ -1368,6 +1393,17 @@ pub fn register_authoring_commands(
     platform: Arc<dyn PlatformAdapter>,
     catalog: AdapterCatalog,
 ) -> Result<(), RuntimeError> {
+    register_authoring_commands_with_workspaces(reg, platform, catalog, Arc::default())
+}
+
+/// Also answers for projects whose source folder is in `workspaces`.
+pub fn register_authoring_commands_with_workspaces(
+    reg: &mut CommandRegistry,
+    platform: Arc<dyn PlatformAdapter>,
+    catalog: AdapterCatalog,
+    workspaces: Arc<SourceWorkspaceRegistry>,
+) -> Result<(), RuntimeError> {
+    let folders = Arc::clone(&workspaces);
     let (p_caps, c_caps) = (Arc::clone(&platform), catalog.clone());
     add(
         reg,
@@ -1385,10 +1421,14 @@ pub fn register_authoring_commands(
         }),
         move |p, c| {
             let (platform, catalog) = (Arc::clone(&p_caps), c_caps.clone());
+            let folders = Arc::clone(&folders);
             async move {
                 let r: ProjectRevParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
                 validate_rev(r.rev)?;
+                if let Some(folder) = workspace::Folder::of(&folders, &r.project_id) {
+                    return folder.capabilities(&c, r).await;
+                }
                 let probed =
                     probe_revision(&c.writer, &*platform, &catalog, &r.project_id, r.rev).await?;
                 let (profile_id, schemas) = match probed.matched {
@@ -1396,16 +1436,7 @@ pub fn register_authoring_commands(
                         let list = adapter
                             .schemas_for_rom(&probed.rom)
                             .into_iter()
-                            .map(|s| {
-                                let entity_ref_targets = collect_entity_ref_targets(&s);
-                                SchemaAuthoringCapability {
-                                    schema_id: s.id,
-                                    label: s.label,
-                                    operations: s.operations,
-                                    creation_template: s.creation_template,
-                                    entity_ref_targets,
-                                }
-                            })
+                            .map(SchemaAuthoringCapability::from)
                             .collect();
                         (Some(profile_id), list)
                     }
@@ -1423,6 +1454,7 @@ pub fn register_authoring_commands(
         },
     )?;
 
+    let folders = Arc::clone(&workspaces);
     let (p_verbs, c_verbs) = (Arc::clone(&platform), catalog.clone());
     add(
         reg,
@@ -1440,10 +1472,14 @@ pub fn register_authoring_commands(
         }),
         move |p, c| {
             let (platform, catalog) = (Arc::clone(&p_verbs), c_verbs.clone());
+            let folders = Arc::clone(&folders);
             async move {
                 let r: ProjectRevParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
                 validate_rev(r.rev)?;
+                if let Some(folder) = workspace::Folder::of(&folders, &r.project_id) {
+                    return folder.script_verbs(&c, r).await;
+                }
                 let probed =
                     probe_revision(&c.writer, &*platform, &catalog, &r.project_id, r.rev).await?;
                 let (profile_id, verbs) = match probed.matched {
@@ -1463,11 +1499,12 @@ pub fn register_authoring_commands(
     add(
         reg,
         "authoring_reconcile",
-        "Check or suggest a bundle of related assets, scripts, and records in dependency order. Use mode \"dry_run\" to validate with no writes, or \"propose\" to create one suggestion for the person to approve in Cartridge.",
+        "Check or suggest a bundle of related assets, scripts, and records in dependency order. Use mode \"dry_run\" to validate with no writes, or \"propose\" to create one suggestion for the person to approve in Cartridge. A project with a source folder takes only \"dry_run\", and gets a diff for each file.",
         RiskLevel::StageProposal,
         authoring_reconcile_schema(),
         move |p, c| {
             let (platform, catalog) = (Arc::clone(&platform), catalog.clone());
+            let workspaces = Arc::clone(&workspaces);
             async move {
                 let r: AuthoringReconcileParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
@@ -1480,6 +1517,9 @@ pub fn register_authoring_commands(
                     resources: r.resources,
                 };
                 let order = plan_bundle(&bundle)?;
+                if let Some(folder) = workspace::Folder::of(&workspaces, &r.project_id) {
+                    return folder.reconcile(&c, r.project_id, bundle, order).await;
+                }
 
                 let request_id = match bundle.mode {
                     ReconcileMode::DryRun => None,

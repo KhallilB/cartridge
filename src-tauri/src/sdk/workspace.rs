@@ -113,6 +113,22 @@ pub trait SourceWorkspaceAdapter: Send + Sync {
         id: &EntityId,
     ) -> WorkspaceResult<EntityRecord>;
 
+    /// Every record of a schema; override to read what they share only once.
+    fn read_entities(
+        &self,
+        files: &dyn WorkspaceFiles,
+        schema_id: &str,
+    ) -> WorkspaceResult<Vec<EntityRecord>> {
+        let all = self.list_entities(files, schema_id)?.into_iter();
+        all.map(|entity| self.read_entity(files, schema_id, &entity.id))
+            .collect()
+    }
+
+    /// The one spelling of a field name that has aliases.
+    fn canonical_field_name<'a>(&self, field: &'a str) -> &'a str {
+        field
+    }
+
     /// The one spelling of a schema id that has aliases.
     fn canonical_schema_id<'a>(&self, schema_id: &'a str) -> &'a str {
         schema_id

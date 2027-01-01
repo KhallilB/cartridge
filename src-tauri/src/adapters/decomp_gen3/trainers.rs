@@ -188,8 +188,10 @@ pub(super) fn records(source: &Source<'_>, ids: Vec<String>) -> WorkspaceResult<
     };
     if uses_party_file(source) {
         let text = source.read(trainer_party::PATH)?;
+        let parts = trainer_party::by_id(&text);
         for id in ids {
-            if let Some(fields) = trainer_party::read(source, &text, &id, PARTY_FIELDS)? {
+            let found = parts.get(&id).map_or(&[][..], Vec::as_slice);
+            if let Some(fields) = trainer_party::read(source, &text, found, PARTY_FIELDS)? {
                 add(id, fields);
             }
         }

@@ -18,6 +18,8 @@ export function summarize(
   checkpoints: readonly CheckpointRecord[] = [],
 ): ReactNode {
   switch (payload.kind) {
+    case "bundle":
+      return payload.words;
     case "replace_rom":
       return `Replaces the whole game with a changed copy of ${versionInWords(payload.sourceRev)}. ${count(payload.changedBytes, "byte")} changed.`;
     case "revert_to_revision":
@@ -44,6 +46,7 @@ export function summarize(
 export const SUBJECTS: Readonly<Record<ParsedProposalPayload["kind"], string>> = {
   record_edits: "a record",
   byte_patches: "This suggestion doesn't say what it changes.",
+  bundle: "linked records",
   replace_rom: "the whole game",
   revert_to_revision: "an earlier version",
   checkpoint_pin: "a checkpoint",

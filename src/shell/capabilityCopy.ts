@@ -5,6 +5,8 @@ const descriptions: Readonly<Record<string, readonly [string, string]>> = {
   byte_diff: ["comparison", "See what changed between versions"],
   entity_read: ["records", "Browse records"],
   entity_edit: ["editing", "Edit records"],
+  entity_create: ["new records", "Create records"],
+  entity_delete: ["deleting", "Delete records"],
   map_view: ["maps", "View maps"],
   patch_export: ["export", "Export patches"],
   playtest: ["emulator", "Play the game"],

@@ -10,11 +10,11 @@ import {
   evaluateProposal,
   parseProposalPayload,
   recordEditsIn,
+  stagedByPlayer,
 } from "../approvals/model";
 import { askAs } from "../approvals/suggestionPreviews";
 import { severalRecords } from "../approvals/suggestionWords";
 import { useExpiry } from "../approvals/useExpiry";
-import { stagedByPlayer } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import type { PreviewRecord, RecordRef, RecordView } from "../outcome/model";

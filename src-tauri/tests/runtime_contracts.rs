@@ -16,7 +16,7 @@ use cartridge_lib::runtime::events::EventBus;
 use cartridge_lib::runtime::patch::register_patch_commands;
 use cartridge_lib::runtime::project::register_project_commands_with_adapters;
 use cartridge_lib::runtime::registry::{
-    register_core_commands, CallerKind, CommandContext, CommandRegistry, RiskLevel,
+    register_core_commands, CallerKind, CommandContext, CommandRegistry, RiskLevel, RuntimeError,
 };
 use cartridge_lib::runtime::writer::ProjectWriter;
 use cartridge_lib::scenarios::register_scenario_commands;
@@ -31,8 +31,8 @@ impl Drop for TempDir {
     }
 }
 
-#[tokio::test]
-async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
+/// Every command, over an empty store.
+fn all_commands() -> (CommandRegistry, ProjectWriter, EventBus, TempDir) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
         "cartridge-contract-{}-{}",
@@ -64,6 +64,12 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
     let emulator = Arc::new(EmulatorService::spawn(Arc::new(saves)).expect("spawn emulator"));
     register_emulator_commands(&mut reg, emulator).expect("register emulator commands");
     register_scenario_commands(&mut reg).expect("register scenario commands");
+    (reg, writer, events, dir)
+}
+
+#[tokio::test]
+async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
+    let (reg, writer, events, _dir) = all_commands();
 
     let ui_ctx = CommandContext {
         caller: CallerKind::Ui,
@@ -631,4 +637,107 @@ async fn field_value_and_scaled_int_reject_unknown_keys_end_to_end() {
             .expect_err("entity_propose must reject unknown keys on FieldValue/ScaledIntValue");
         assert_eq!(err.code(), "INVALID_PARAMS", "case {idx} ({field})");
     }
+}
+
+/// The screen reads these ids as the person's own: see `stagedByPlayer` in `src/approvals/model.ts`.
+#[tokio::test]
+async fn agents_cannot_use_the_ids_kept_for_the_persons_own_changes() {
+    let (reg, writer, events, _dir) = all_commands();
+    let context = |caller| CommandContext {
+        caller,
+        active_capabilities: BTreeSet::new(),
+        writer: writer.clone(),
+        events: events.clone(),
+    };
+    let agents = [
+        context(CallerKind::McpAgent {
+            client_id: "contract-agent".into(),
+        }),
+        context(CallerKind::EmbeddedAgent {
+            provider: "made-up".into(),
+        }),
+    ];
+    let person = context(CallerKind::Ui);
+    let is_refused = |answer: Result<Value, RuntimeError>| matches!(answer, Err(RuntimeError::InvalidParams(text)) if text.contains("kept for the person's own changes"));
+    let kept = [
+        "edit-1-1",
+        "undo-1-1",
+        " edit-1-1",
+        "\n edit-9",
+        "edit-1-1:kept:prop-3",
+    ];
+    let free = ["edit-lamp", "undo-", "req-edit-1-1", "my edit-1", "edit--1"];
+
+    let mut tried = BTreeSet::new();
+    for cmd in reg.list_commands(&BTreeSet::new()) {
+        let takes_id = cmd.input_schema["properties"].get("request_id").is_some();
+        if !takes_id || cmd.risk == RiskLevel::CommitMutation {
+            continue;
+        }
+        let with = |id: &str| {
+            let mut params = sample_from_schema(&cmd.input_schema);
+            params["request_id"] = json!(id);
+            params
+        };
+        for id in kept {
+            for agent in &agents {
+                let answer = reg.dispatch(&cmd.name, with(id), agent).await;
+                assert!(
+                    is_refused(answer),
+                    "{} took {id:?} from {:?}",
+                    cmd.name,
+                    agent.caller
+                );
+            }
+            let answer = reg.dispatch(&cmd.name, with(id), &person).await;
+            assert!(
+                !is_refused(answer),
+                "{} refused the person's {id:?}",
+                cmd.name
+            );
+        }
+        for id in free {
+            for agent in &agents {
+                let answer = reg.dispatch(&cmd.name, with(id), agent).await;
+                assert!(!is_refused(answer), "{} refused {id:?}", cmd.name);
+            }
+        }
+        tried.insert(cmd.name);
+    }
+    for name in ["authoring_reconcile", "changes_propose", "entity_propose"] {
+        assert!(tried.contains(name), "{name} wasn't tried, only {tried:?}");
+    }
+}
+
+/// Versions are named by the suggestion's own id, which an agent can choose for some commands.
+#[tokio::test]
+async fn agents_cannot_choose_a_suggestion_id_that_stands_for_a_kept_one() {
+    let (reg, writer, events, _dir) = all_commands();
+    let agent = CommandContext {
+        caller: CallerKind::McpAgent {
+            client_id: "contract-agent".into(),
+        },
+        active_capabilities: BTreeSet::new(),
+        writer,
+        events,
+    };
+    let mut tried = 0;
+    for cmd in reg.list_commands(&BTreeSet::new()) {
+        let takes = |name| cmd.input_schema["properties"].get(name).is_some();
+        if !takes("id") || !takes("request_id") || cmd.risk == RiskLevel::CommitMutation {
+            continue;
+        }
+        let mut params = sample_from_schema(&cmd.input_schema);
+        params["project_id"] = json!("p1");
+        params["request_id"] = json!("r1");
+        params["id"] = json!("prop-2-p1-edit-1-1");
+        let answer = reg.dispatch(&cmd.name, params, &agent).await;
+        assert!(
+            matches!(&answer, Err(RuntimeError::InvalidParams(text)) if text.contains("kept for")),
+            "{}: {answer:?}",
+            cmd.name
+        );
+        tried += 1;
+    }
+    assert!(tried > 0);
 }

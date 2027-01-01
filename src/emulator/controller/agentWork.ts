@@ -1,5 +1,5 @@
-import { evaluateProposal } from "../../approvals/model";
-import { APPROVED_WITH_EDITS, stagedByPlayer } from "../../approvals/versionActions";
+import { evaluateProposal, stagedByPlayer } from "../../approvals/model";
+import { APPROVED_WITH_EDITS } from "../../approvals/versionActions";
 import type { ProposalSummary, StudioEvent } from "../../ipc/types";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;

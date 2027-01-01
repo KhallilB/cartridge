@@ -3,6 +3,8 @@ import type {
   AgentStatus,
   AgentTestResult,
   AgentTurnReply,
+  AuthoringDiagnostic,
+  AuthoringReconcileResponse,
   BitFlagSpec,
   CapabilityDescriptor,
   CapabilityKind,
@@ -44,6 +46,7 @@ import type {
   ParseResult,
   PlanLimit,
   PlanUsage,
+  PlannedOperation,
   ProjectListItem,
   ProjectSnapshot,
   ProjectSummary,
@@ -54,6 +57,7 @@ import type {
   RomHeader,
   RomLibraryEntry,
   RomProbeResult,
+  SchemaOperation,
   StudioEvent,
   ValueOrigin,
   VersionName,
@@ -66,9 +70,15 @@ const CAPABILITY_KINDS: ReadonlySet<string> = new Set<CapabilityKind>([
   "byte_diff",
   "entity_read",
   "entity_edit",
+  "entity_create",
+  "entity_delete",
+  "script_edit",
+  "asset_import",
   "map_view",
+  "map_author",
   "patch_export",
   "playtest",
+  "source_build",
 ]);
 
 const RISK_LEVELS: ReadonlySet<string> = new Set<RiskLevel>([
@@ -108,9 +118,38 @@ function parseArray<T>(
   return ok(out);
 }
 
+function parseTexts(raw: unknown, label: string): ParseResult<Readonly<Record<string, string>>> {
+  if (!isRecord(raw)) return fail(`${label} must be an object`);
+  const texts: Record<string, string> = {};
+  for (const [key, text] of Object.entries(raw)) {
+    if (typeof text !== "string") return fail(`invalid ${label}`);
+    texts[key] = text;
+  }
+  return ok(texts);
+}
+
+function parseDiagnostic(raw: unknown): ParseResult<AuthoringDiagnostic> {
+  if (!isRecord(raw) || !isNonEmpty(raw.code) || typeof raw.message !== "string")
+    return fail("invalid AuthoringDiagnostic");
+  const { code, severity, message, resource_ref, field_path, suggested_fix } = raw;
+  if (severity !== "error" && severity !== "warning" && severity !== "info")
+    return fail("invalid AuthoringDiagnostic.severity");
+  if (!isNullableStr(resource_ref) || !isNullableStr(field_path) || !isNullableStr(suggested_fix))
+    return fail("invalid AuthoringDiagnostic");
+  const constraints = parseTexts(raw.constraints ?? {}, "AuthoringDiagnostic.constraints");
+  if (!constraints.ok) return constraints;
+  return ok({
+    ...{ code, severity, resource_ref, field_path, message },
+    constraints: constraints.value,
+    suggested_fix,
+  });
+}
+
 export function parseErrorPayload(raw: unknown): ErrorPayload {
   if (isRecord(raw) && isNonEmpty(raw.code) && typeof raw.message === "string") {
-    return { code: raw.code, message: raw.message };
+    const { code, message } = raw;
+    const found = parseArray(raw.diagnostics, "diagnostics", parseDiagnostic);
+    return found.ok ? { code, message, diagnostics: found.value } : { code, message };
   }
   if (raw instanceof Error) {
     return { code: "IPC_ERROR", message: raw.message || "IPC request failed" };
@@ -727,18 +766,49 @@ function parseMemberSchema(raw: unknown): ParseResult<MemberSchema> {
   });
 }
 
+const isOperation = (v: unknown): v is SchemaOperation =>
+  v === "read" || v === "update" || v === "create" || v === "delete";
+
+function parseTemplate(raw: unknown): ParseResult<EntitySchema["creation_template"]> {
+  if (raw === undefined || raw === null) return ok(raw);
+  if (!isRecord(raw)) return fail("invalid EntitySchema.creation_template");
+  const template: Record<string, FieldValue> = {};
+  for (const [name, value] of Object.entries(raw)) {
+    const parsed = parseWireField(value);
+    if (!parsed.ok) return parsed;
+    template[name] = parsed.value;
+  }
+  return ok(template);
+}
+
 function parseSchema(raw: unknown): ParseResult<EntitySchema> {
   if (!isRecord(raw) || !isNonEmpty(raw.id) || typeof raw.label !== "string") {
     return fail("invalid EntitySchema");
   }
   const fields = parseArray(raw.fields, "EntitySchema.fields", parseField);
   if (!fields.ok) return fields;
+  const operations =
+    raw.operations === undefined
+      ? ok(undefined)
+      : parseArray(raw.operations, "EntitySchema.operations", (op) =>
+          isOperation(op) ? ok(op) : fail("unknown EntitySchema operation"),
+        );
+  if (!operations.ok) return operations;
+  const template = parseTemplate(raw.creation_template);
+  if (!template.ok) return template;
+  const schema = {
+    id: raw.id,
+    label: raw.label,
+    fields: fields.value,
+    ...(operations.value !== undefined ? { operations: operations.value } : {}),
+    ...(template.value !== undefined ? { creation_template: template.value } : {}),
+  };
   if (raw.members !== undefined && raw.members !== null) {
     const members = parseMemberSchema(raw.members);
     if (!members.ok) return members;
-    return ok({ id: raw.id, label: raw.label, fields: fields.value, members: members.value });
+    return ok({ ...schema, members: members.value });
   }
-  return ok({ id: raw.id, label: raw.label, fields: fields.value });
+  return ok(schema);
 }
 
 function parseRecordRef(raw: unknown): ParseResult<RecordRef> {
@@ -916,33 +986,94 @@ export function parseEntitySearchResponse(raw: unknown): ParseResult<EntitySearc
   });
 }
 
-export function parseProposalList(raw: unknown): ParseResult<readonly ProposalSummary[]> {
-  return parseArray(raw, "proposals", (item) => {
-    if (
-      !isRecord(item) ||
-      !isNonEmpty(item.id) ||
-      !isNonEmpty(item.project_id) ||
-      !isNonEmpty(item.request_id) ||
-      !isNonNegInt(item.expected_revision) ||
-      typeof item.patch_json !== "string" ||
-      !isNonEmpty(item.status) ||
-      !isNullableStr(item.reject_reason) ||
-      !isSafeInt(item.expires_at) ||
-      !isSafeInt(item.created_at)
-    ) {
-      return fail("invalid ProposalSummary");
-    }
-    return ok({
-      id: item.id,
-      project_id: item.project_id,
-      request_id: item.request_id,
-      expected_revision: item.expected_revision,
-      patch_json: item.patch_json,
-      status: item.status,
-      reject_reason: item.reject_reason,
-      expires_at: item.expires_at,
-      created_at: item.created_at,
-    });
+function parseProposal(item: unknown): ParseResult<ProposalSummary> {
+  if (
+    !isRecord(item) ||
+    !isNonEmpty(item.id) ||
+    !isNonEmpty(item.project_id) ||
+    !isNonEmpty(item.request_id) ||
+    !isNonNegInt(item.expected_revision) ||
+    typeof item.patch_json !== "string" ||
+    !isNonEmpty(item.status) ||
+    !isNullableStr(item.reject_reason) ||
+    !isSafeInt(item.expires_at) ||
+    !isSafeInt(item.created_at)
+  ) {
+    return fail("invalid ProposalSummary");
+  }
+  return ok({
+    id: item.id,
+    project_id: item.project_id,
+    request_id: item.request_id,
+    expected_revision: item.expected_revision,
+    patch_json: item.patch_json,
+    status: item.status,
+    reject_reason: item.reject_reason,
+    expires_at: item.expires_at,
+    created_at: item.created_at,
+  });
+}
+
+export const parseProposalList = (raw: unknown): ParseResult<readonly ProposalSummary[]> =>
+  parseArray(raw, "proposals", parseProposal);
+
+function parsePlannedOperation(raw: unknown): ParseResult<PlannedOperation> {
+  if (
+    !isRecord(raw) ||
+    typeof raw.resource_ref !== "string" ||
+    typeof raw.kind !== "string" ||
+    typeof raw.schema_id !== "string" ||
+    typeof raw.resolved_op !== "string" ||
+    typeof raw.resolved_id !== "string" ||
+    !isNonNegInt(raw.patch_count) ||
+    !isNonNegInt(raw.bytes_changed)
+  )
+    return fail("invalid PlannedOperation");
+  const { resource_ref, kind, schema_id, resolved_op, resolved_id, patch_count, bytes_changed } =
+    raw;
+  return ok({
+    ...{ resource_ref, kind, schema_id, resolved_op, resolved_id },
+    ...{ patch_count, bytes_changed },
+  });
+}
+
+export function parseAuthoringReconcileResponse(
+  raw: unknown,
+): ParseResult<AuthoringReconcileResponse> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.project_id) ||
+    !isNonNegInt(raw.rev) ||
+    (raw.mode !== "dry_run" && raw.mode !== "propose") ||
+    typeof raw.ok !== "boolean" ||
+    !isNonNegInt(raw.patch_count) ||
+    !isNonNegInt(raw.bytes_changed)
+  )
+    return fail("invalid AuthoringReconcileResponse");
+  const order = parseArray(raw.resolved_order, "resolved_order", (ref) =>
+    typeof ref === "string" ? ok(ref) : fail("invalid resolved_order"),
+  );
+  if (!order.ok) return order;
+  const refs = parseTexts(raw.resolved_refs, "resolved_refs");
+  if (!refs.ok) return refs;
+  const planned = parseArray(raw.planned_operations, "planned", parsePlannedOperation);
+  if (!planned.ok) return planned;
+  const diagnostics = parseArray(raw.diagnostics, "diagnostics", parseDiagnostic);
+  if (!diagnostics.ok) return diagnostics;
+  const proposal = raw.proposal == null ? ok(undefined) : parseProposal(raw.proposal);
+  if (!proposal.ok) return proposal;
+  return ok({
+    project_id: raw.project_id,
+    rev: raw.rev,
+    mode: raw.mode,
+    ok: raw.ok,
+    resolved_order: order.value,
+    resolved_refs: refs.value,
+    planned_operations: planned.value,
+    patch_count: raw.patch_count,
+    bytes_changed: raw.bytes_changed,
+    diagnostics: diagnostics.value,
+    ...(proposal.value !== undefined ? { proposal: proposal.value } : {}),
   });
 }
 

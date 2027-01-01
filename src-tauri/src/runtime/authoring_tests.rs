@@ -1093,6 +1093,41 @@ async fn upsert_propagates_read_entity_failure_as_diagnostic_instead_of_creating
 }
 
 #[test]
+fn a_ref_is_held_to_the_same_rules_as_other_words_on_a_suggestion() {
+    let plan = |name: &str| {
+        let bundle: AuthoringBundle = serde_json::from_value(json!({
+            "expected_revision": 0,
+            "mode": "dry_run",
+            "resources": [{
+                "ref": name, "kind": "entity", "op": "delete", "schema_id": "npcs", "id": "3"
+            }]
+        }))
+        .expect("parse bundle");
+        plan_bundle(&bundle)
+    };
+    let longest = "\u{e9}".repeat(200);
+    for good in ["npc.scout", "Change Pell: Home to Tall Forge", &longest] {
+        plan(good).expect("one plain line is fine");
+    }
+    let too_long = "x".repeat(201);
+    for (bad, why) in [
+        ("Delete Pell\nApproved", "one line of at most 200"),
+        ("Delete Pell\u{2028}Approved", "one line of at most 200"),
+        (&too_long, "one line of at most 200"),
+        ("Delete \u{202e}lleP", "changes the direction of text"),
+    ] {
+        let err = plan(bad).expect_err("it could pass for Cartridge's own words");
+        let diagnostics = err.to_payload().diagnostics;
+        let [only] = diagnostics.as_slice() else {
+            panic!("expected one problem, got {diagnostics:?}");
+        };
+        assert_eq!(only.code, "INVALID_RESOURCE_REF");
+        assert_eq!(only.field_path.as_deref(), Some("/resources/0/ref"));
+        assert!(only.message.contains(why), "{}", only.message);
+    }
+}
+
+#[test]
 fn whitespace_padded_resource_ref_is_rejected_with_structured_diagnostic() {
     let padded: AuthoringBundle = serde_json::from_value(json!({
         "expected_revision": 0,

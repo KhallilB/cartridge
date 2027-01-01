@@ -61,6 +61,8 @@ export type ParsedProposalPayload =
       /** It says what it changes, but part of that can't be read. */
       readonly damagedDetail: boolean;
     }
+  /** Records made, changed or deleted by `authoring_reconcile`, which stores no fields. */
+  | { readonly kind: "bundle"; readonly patches: readonly BytePatch[]; readonly words: string }
   | {
       readonly kind: "replace_rom";
       readonly blobSha256: string;
@@ -159,6 +161,18 @@ function parseDescription(
     : undefined;
 }
 
+/** As `authoring.rs` sums one up, with the `ref` of each part. A version's name can be cut short. */
+const BUNDLE = /^Authoring bundle \((\d+) resource\(s\): (?:(.+)\)|(.+…))$/s;
+
+/** What a bundle's own summary says it changes, or null when `summary` isn't one. */
+export function bundleWords(summary: unknown): string | null {
+  const [, parts, whole, cut] = (typeof summary === "string" && BUNDLE.exec(summary)) || [];
+  const refs = whole ?? cut ?? "";
+  if (parts === undefined) return null;
+  if (!canBeSeen(refs)) return "Linked changes";
+  return parts === "1" ? refs : `${parts} linked changes: ${refs}`;
+}
+
 export function parseProposalPayload(patchJson: string): ParseResult<ParsedProposalPayload> {
   let raw: unknown;
   try {
@@ -172,6 +186,10 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
     const parsed = parsePatches(raw.patches);
     if (!parsed.ok) return parsed;
     const patches = parsed.value;
+    const { parts, fields, edits: listed } = raw;
+    const words =
+      [parts, fields, listed].every((it) => it == null) && bundleWords(raw.what_changes);
+    if (words && patches.length > 0) return { ok: true, value: { kind: "bundle", patches, words } };
     // Stored as one or the other. If both are there, damage to either could hide a change.
     const one =
       raw.fields != null ? parseRecordEdit(raw.schema_id, raw.entity_id, raw.fields) : undefined;
@@ -234,10 +252,13 @@ export const recordEditsIn = (parsed: ParseResult<ParsedProposalPayload>): reado
   parsed.ok && parsed.value.kind === "record_edits" ? parsed.value.edits : NO_EDITS;
 
 /** What an agent says a suggestion changes, or null when it doesn't. */
-export const whatChangesIn = (parsed: ParseResult<ParsedProposalPayload>): string | null =>
-  parsed.ok && parsed.value.kind === "byte_patches"
+export function whatChangesIn(parsed: ParseResult<ParsedProposalPayload>): string | null {
+  if (!parsed.ok) return null;
+  if (parsed.value.kind === "bundle") return parsed.value.words;
+  return parsed.value.kind === "byte_patches"
     ? (parsed.value.description?.whatChanges ?? null)
     : null;
+}
 
 /** The patches to show as bytes, or null when this game's records say what changes. */
 export function patchesToShow(
@@ -265,11 +286,16 @@ export function firstPatchOffset(patchJson: string): number | null {
   }
 }
 
+/** The player's own edits and undos are staged too. `dispatch` in `registry.rs` keeps agents off these ids. */
+export const stagedByPlayer = (p: ProposalSummary) =>
+  /^(edit|undo)-\d+-\d+(?::kept:.+)?$/.test(p.request_id);
+
 export function evaluateProposal(
   proposal: ProposalSummary,
   headRev: number,
   nowMs: number = Date.now(),
 ): ProposalEligibility {
+  const again = stagedByPlayer(proposal) ? "Make it again" : "Ask the agent for a new one";
   if (proposal.status !== "pending")
     return {
       eligible: false,
@@ -280,13 +306,13 @@ export function evaluateProposal(
     return {
       eligible: false,
       reason: "expired",
-      label: "It has expired. Ask the agent for a new one",
+      label: `It has expired. ${again}`,
     };
   if (proposal.expected_revision !== headRev) {
     return {
       eligible: false,
       reason: "stale",
-      label: `It was made for ${versionInWords(proposal.expected_revision)}, but the game is now ${formatVersionLabel(headRev)}. Ask the agent for a new one`,
+      label: `It was made for ${versionInWords(proposal.expected_revision)}, but the game is now ${formatVersionLabel(headRev)}. ${again}`,
     };
   }
   const parsed = parseProposalPayload(proposal.patch_json);

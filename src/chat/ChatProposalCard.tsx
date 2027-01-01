@@ -9,13 +9,14 @@ import {
   firstPatchOffset,
   parseProposalPayload,
   patchesToShow,
+  stagedByPlayer,
   wasHeld,
   wasReplaced,
 } from "../approvals/model";
 import { nameOf, peopleIn } from "../approvals/people";
 import { useSuggestionWords } from "../approvals/suggestionWords";
 import { useSuggestedRecords } from "../approvals/useSuggestedRecords";
-import { APPROVED_WITH_EDITS, stagedByPlayer } from "../approvals/versionActions";
+import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
@@ -81,7 +82,7 @@ function ClosedSuggestion(
   if (stagedByPlayer(proposal))
     return (
       <p ref={line} tabIndex={-1} className="crt-chat-aside">
-        Not saved{subject && `: your change to ${subject}`}
+        Not saved{words ? `: ${words}` : subject && `: your change to ${subject}`}
       </p>
     );
   if (words)
@@ -131,12 +132,19 @@ function Suggestion(
 
   const parsed = parseProposalPayload(patch_json);
   // A suggestion that isn't for a record keeps its addresses behind "Show bytes".
-  const folded = parsed.ok && parsed.value.kind === "byte_patches";
+  const isBundle = parsed.ok && parsed.value.kind === "bundle";
+  const folded = isBundle || (parsed.ok && parsed.value.kind === "byte_patches");
   const bytes = patchesToShow(parsed, card.schemas);
   const [place, ...others] = bytes ? placesIn(bytes) : [];
   // Each address on the card opens its own place, so this is only for a single one.
   const single = !folded && place && others.length === 0 && !isOutside(place, card.romSize);
-  const offset = !bytes ? firstPatchOffset(patch_json) : single ? place.offset : null;
+  const offset = isBundle
+    ? null
+    : !bytes
+      ? firstPatchOffset(patch_json)
+      : single
+        ? place.offset
+        : null;
   const committed = status === "committed";
   const makesVersion = parsed.ok && parsed.value.kind !== "checkpoint_pin";
   return (

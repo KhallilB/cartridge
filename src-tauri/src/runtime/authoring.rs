@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::persistence::store::Proposal;
+use crate::runtime::byte_suggestions::{one_line, MAX_WORDS};
 use crate::runtime::entities::{
     read_matched_revision, reject_overlapping_patches, validate_rev, AdapterCatalog, CatalogMatch,
 };
@@ -403,6 +404,17 @@ pub fn plan_bundle(bundle: &AuthoringBundle) -> Result<Vec<usize>, RuntimeError>
                     ),
                     BTreeMap::new(),
                     format!("Rename ref to '{r}' without leading or trailing whitespace."),
+                ));
+            }
+            // Shown to the person as what the suggestion changes.
+            if let Err(why) = one_line(r, MAX_WORDS) {
+                diagnostics.push(diag_error(
+                    "INVALID_RESOURCE_REF",
+                    None,
+                    Some(format!("/resources/{idx}/ref")),
+                    format!("ref {why}"),
+                    BTreeMap::from([("max_length".into(), MAX_WORDS.to_string())]),
+                    "Use a short plain name for this resource.",
                 ));
             }
             if let Some(&first_idx) = ref_to_idx.get(r) {

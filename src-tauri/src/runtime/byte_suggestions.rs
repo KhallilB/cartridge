@@ -160,7 +160,7 @@ pub(super) fn changes_direction(c: char) -> bool {
 }
 
 /// The trimmed text, or what is wrong with it.
-fn one_line(text: &str, most: usize) -> Result<String, String> {
+pub(super) fn one_line(text: &str, most: usize) -> Result<String, String> {
     let text = text.trim();
     let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
     if text.chars().count() > most || text.contains(breaks) {

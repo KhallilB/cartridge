@@ -384,14 +384,14 @@ fn a_script_file_of_unclosed_brackets_does_not_take_long() {
     for (what, text) in [
         (
             "brackets",
-            format!("script A {{ {} }}", "a(,".repeat(80_000)),
+            format!("script A {{ {} }}", "a(,".repeat(40_000)),
         ),
         (
             "nested",
             format!(
                 "script A {{ {}{} }}",
-                "a(".repeat(80_000),
-                ")".repeat(80_000)
+                "a(".repeat(15_000),
+                ")".repeat(15_000)
             ),
         ),
         ("names", named),

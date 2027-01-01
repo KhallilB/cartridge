@@ -7,16 +7,15 @@ use super::event_calls::FIRST_VARIABLE;
 use super::event_words::{is_neither, is_other_kind};
 use super::labels::words;
 use super::macro_calls::{Call, Macros};
-use super::numbers::parse_number;
 use super::symbols::Symbols;
 
 /// Whoever runs the script, who is there while it runs.
 pub(super) const TALKED_TO: &str = "VAR_LAST_TALKED";
 
 pub(super) struct TalkedTo {
+    /// Its names, and its number if it has one.
     names: BTreeSet<String>,
-    number: Option<i64>,
-    /// Other variables that a script copies it to.
+    /// Other variables that a script copies it to, each as what it stands for.
     copies: RefCell<BTreeSet<String>>,
     /// What each variable is copied to.
     copied: RefCell<BTreeMap<String, BTreeSet<String>>>,
@@ -27,11 +26,15 @@ pub(super) struct TalkedTo {
 /// What a number or name could be, as far as anyone can tell.
 pub(super) type Numbers<'a> = &'a dyn Fn(&str) -> Option<BTreeSet<i64>>;
 
+/// What a variable stands for: the same for each of its names.
+pub(super) type StandsFor<'a> = &'a dyn Fn(&str) -> BTreeSet<String>;
+
 impl TalkedTo {
     pub fn of(macros: &Macros, symbols: &Symbols) -> Self {
+        let mut names = macros.other_names(TALKED_TO);
+        names.extend(symbols.number(TALKED_TO).map(|n| n.to_string()));
         Self {
-            names: macros.other_names(TALKED_TO),
-            number: symbols.number(TALKED_TO),
+            names,
             copies: RefCell::default(),
             copied: RefCell::default(),
             asking: Cell::new(false),
@@ -41,7 +44,7 @@ impl TalkedTo {
     /// Follows each copy to the ones made from it. Says whether that gave any new ones.
     pub fn follow_copies(&self, macros: &Macros) -> bool {
         let copied = self.copied.borrow();
-        let from = copied.keys().filter(|from| self.is_named(from));
+        let from = copied.keys().filter(|from| self.is_one(from));
         let all = macros.closed(from.cloned().collect(), |from| {
             let to = copied.get(from).into_iter().flatten();
             to.map(String::as_str).collect()
@@ -50,9 +53,8 @@ impl TalkedTo {
         known != *self.copies.borrow()
     }
 
-    fn is_named(&self, word: &str) -> bool {
-        let number = || self.number.is_some() && parse_number(word) == self.number;
-        self.names.contains(word) || self.copies.borrow().contains(word) || number()
+    fn is_one(&self, word: &str) -> bool {
+        self.names.contains(word) || self.copies.borrow().contains(word)
     }
 
     /// Whether a command could be asking for one of these people by number.
@@ -60,10 +62,13 @@ impl TalkedTo {
         &self,
         call: &Call<'_>,
         numbers: Numbers<'_>,
+        stands_for: StandsFor<'_>,
         is_one: &dyn Fn(i64) -> bool,
         has_name: &dyn Fn(&str) -> bool,
     ) -> bool {
-        let named = |arg: &str| words(arg).any(|word| self.is_named(word));
+        let is_named =
+            |word: &str| self.is_one(word) || stands_for(word).iter().any(|word| self.is_one(word));
+        let named = |arg: &str| is_named(arg) || words(arg).any(is_named);
         let args: Vec<_> = call.args.iter().map(String::as_str).collect();
         let at = args.iter().position(|arg| named(arg));
         // A number counts when it is one of theirs, and so does what nobody can work out.
@@ -76,11 +81,12 @@ impl TalkedTo {
         let copies = ["copyvar", "setorcopyvar"].contains(&&*call.name);
         if let ([to, from, ..], true) = (args.as_slice(), copies) {
             let mut copied = self.copied.borrow_mut();
-            for from in words(from) {
-                copied
-                    .entry(from.into())
-                    .or_default()
-                    .insert(to.to_string());
+            let to = stands_for(to);
+            for from in stands_for(from)
+                .into_iter()
+                .chain(words(from).map(String::from))
+            {
+                copied.entry(from).or_default().extend(to.iter().cloned());
             }
         }
         match (&*call.name, args.as_slice()) {
@@ -112,7 +118,7 @@ impl TalkedTo {
                 let in_sum = args.get(at).is_some_and(|arg| {
                     let mut sides = arg.split("&&").flat_map(|part| part.split("||"));
                     sides.any(|side| {
-                        let other = |word: &&str| !self.is_named(word) && *word != "var";
+                        let other = |word: &&str| !is_named(word) && *word != "var";
                         let compares = ["==", "!=", "<", ">"].iter().any(|how| side.contains(how));
                         named(side) && compares && words(side).filter(other).any(may_be)
                     })

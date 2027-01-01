@@ -78,6 +78,19 @@ impl<'s> Here<'s> {
         self.macros.numbers(own, self.symbols, word)
     }
 
+    /// What a variable stands for, however it is written: numbers, and names nobody gives one.
+    fn stands_for(&self, own: &Commands<'_>, word: &str) -> BTreeSet<String> {
+        let ends = self.macros.meanings(own, word, &|_| false).into_iter();
+        let all = ends.flat_map(|end| match self.numbers(own, end) {
+            Some(all) => {
+                let all = all.into_iter().filter(|n| *n >= FIRST_VARIABLE);
+                all.map(|n| n.to_string()).collect()
+            }
+            None => vec![end.to_string()],
+        });
+        all.collect()
+    }
+
     /// Whether these words name one of the maps, however they are written.
     fn named(&self, own: &Commands<'_>, arg: &str) -> Place {
         let is_id = |word: &str| self.ids.contains(word);
@@ -211,7 +224,8 @@ impl<'s> Here<'s> {
         let has_name = |word: &str| people.names.contains(word);
         if who.is_empty() && ours {
             let talked_to = &self.talked_to;
-            if talked_to.asks_for(call, &numbers, &is_number, &has_name) {
+            let stands_for = |word: &str| self.stands_for(own, word);
+            if talked_to.asks_for(call, &numbers, &stands_for, &is_number, &has_name) {
                 return Use::Unsure;
             }
         }

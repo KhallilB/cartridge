@@ -99,6 +99,55 @@ fn who_was_talked_to_further_in_counts() {
     );
 }
 
+/// A script may hold who was talked to under one name for a variable and ask under another.
+#[test]
+#[rustfmt::skip]
+fn a_copy_counts_under_every_name_of_its_variable() {
+    let vars = "#define VARS_START 0x4000\n#define VAR_TEMP_1 (VARS_START + 1)\n#define VAR_WHO VAR_TEMP_1\n#define VAR_0x8005 0x8005\n#define VAR_ASKED VAR_0x8005\n#define VAR_OTHER 0x8004\n#define VAR_LAST_TALKED 0x800F\n#define VAR_SPEAKER 0x800F\n";
+    let builds = format!("{vars}#if ODD\n#define VAR_ODD VAR_0x8005\n#else\n#define VAR_ODD VAR_OTHER\n#endif\n");
+    let row = |what: &'static str, to: &str, asks: &str| (what, format!("\tcopyvar {to}, VAR_LAST_TALKED\n\t{asks}\n"));
+    let used = [
+        row("by the name it stands for", "VAR_ASKED", "goto_if_eq VAR_0x8005, 2, Fen_Two"),
+        row("the other way round", "VAR_0x8005", "goto_if_eq VAR_ASKED, 2, Fen_Two"),
+        row("asked by number", "VAR_ASKED", "compare 0x8005, 2"),
+        row("asked by number, written another way", "VAR_ASKED", "compare 32773, 2"),
+        row("held by number", "0x8005", "compare VAR_ASKED, 2"),
+        row("a name that is a sum", "VAR_WHO", "compare VAR_TEMP_1, 2"),
+        row("the number of a sum", "VAR_WHO", "compare 0x4001, 2"),
+        row("a sum in the script", "VAR_WHO", "compare VARS_START + 1, 2"),
+        row("held by a sum in the script", "VARS_START + 1", "compare VAR_WHO, 2"),
+        row("a name from .set", "VAR_ASKED", ".set HELD, VAR_0x8005\n\tcompare HELD, 2"),
+        row("one of several", "VAR_ASKED", "switch VAR_0x8005\n\tcase 2, Fen_Two"),
+        row("a copy of a copy", "VAR_ASKED", "copyvar VAR_TEMP_1, VAR_0x8005\n\tcompare VAR_WHO, 2"),
+        row("a name that depends on the build", "VAR_ODD", "compare VAR_OTHER, 2"),
+        row("the same one's second name", "VAR_TEMP_1", "compare VAR_SPEAKER, 2"),
+    ];
+    let unused = [
+        row("another variable", "VAR_ASKED", "compare VAR_OTHER, 2"),
+        row("another sum", "VARS_START + 2", "compare VAR_WHO, 2"),
+        row("someone else", "VAR_ASKED", "compare VAR_0x8005, 9"),
+        row("nobody asks", "VAR_ASKED", "setvar VAR_OTHER, 2"),
+    ];
+    let file = "include/constants/vars.h";
+    for (rows, want) in [(&used[..], UNSURE_ONLY), (&unused[..], &[])] {
+        let added: Vec<_> = rows.iter().map(|(what, lines)| (*what, [(file, &*builds), (HERE, &**lines)])).collect();
+        let added: Vec<_> = added.iter().map(|(what, added)| (*what, &added[..], want)).collect();
+        check(&last_person(), &added);
+    }
+}
+
+#[test]
+#[rustfmt::skip]
+fn a_copy_counts_under_every_name_of_a_variable_without_a_number() {
+    let bare = "#define VAR_ASKED VAR_LAMP\n";
+    let asks = "\tcopyvar VAR_ASKED, VAR_LAST_TALKED\n\tcompare VAR_LAMP, 2\n";
+    let pory = "script A { copyvar(VAR_ASKED, VAR_LAST_TALKED) if (var(VAR_LAMP) == 2) { lock } }\n";
+    check(&last_person(), &[
+        ("names without a number", &[("include/fen.h", bare), (HERE, asks)], UNSURE_ONLY),
+        ("in Poryscript", &[("include/fen.h", bare), ("data/maps/HollowFen/scripts.pory", pory)], UNSURE_ONLY),
+    ]);
+}
+
 #[test]
 #[rustfmt::skip]
 fn a_name_given_a_number_through_other_macros_is_known() {

@@ -75,7 +75,7 @@ A project connected to a pokeemerald, pokeemerald-expansion or pokefirered sourc
 - C code can use doors and people by number, and so can script lines of plain numbers. Every removal comes with `C_CODE_NOT_CHECKED`, and sometimes `SCRIPT_PERSON_UNKNOWN`, for a script that picks someone through a variable. Tell the person approving what wasn't checked, and name the files in the warning.
 - `NAME_MAY_BE_JOINED` names a file that puts names together out of parts, so it could use an old name or already have a new one. `C_SEARCH_INCOMPLETE` means not every file could be searched. Tell the person to search for the name it gives.
 - It covers maps, people (`map_events`), doors, triggers, signs and trainers. Trainers can be changed but not added, and their parties can only be read.
-- A trainer's value is refused when a macro in the list may set it again, or when the trainer uses a name nobody can find. The message gives the line and the reason. A name a makefile sets with `-D` counts as found, even when its value isn't known. Have the person check that line by hand.
+- A trainer's value is refused when a macro in the list may set it again, or when Cartridge can't find what a name in it stands for. The message gives the line and the reason. A name a makefile sets with `-D` counts as found, even when its value isn't known. Have the person check that line by hand.
 - `entity_search` and `entity_get` still read the built game, not the folder.
 - Pass on any warning, such as `NAME_DEPENDS_ON_BUILD`. It says what else would change or what to check.
 

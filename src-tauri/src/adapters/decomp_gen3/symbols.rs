@@ -75,7 +75,23 @@ impl Symbols {
         Ok(symbols)
     }
 
+    /// Adds a file outside the constants when it gives a name with one of these prefixes a number.
+    pub fn add_from(&mut self, path: &str, text: &str, prefixes: &[&str]) {
+        let Ok(source) = CSource::scan(path, text) else {
+            self.unread.extend(words(text).map(String::from));
+            return;
+        };
+        let mut found = Self::default();
+        found.add(&source);
+        let mut wanted = prefixes.iter().flat_map(|p| found.starting_with(p));
+        if wanted.next().is_some() {
+            self.add(&source);
+        }
+    }
+
     pub(super) fn add(&mut self, source: &CSource<'_>) {
+        // What was worked out before may be different now.
+        self.counted.take();
         let mut found = Vec::new();
         for (n, token) in source.tokens.iter().enumerate() {
             if token.kind == TokenKind::Directive {
@@ -113,6 +129,15 @@ impl Symbols {
 
     pub fn has(&self, name: &str) -> bool {
         self.all.contains_key(name)
+    }
+
+    /// Names in a header that can't be followed, whose numbers nobody can tell.
+    pub fn unread_with<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a str> {
+        let from = self.unread.range(prefix.to_string()..);
+        let names = from.take_while(move |name| name.starts_with(prefix));
+        names
+            .map(String::as_str)
+            .filter(move |name| !self.has(name))
     }
 
     /// Like `has`, for a name that must be new: one in a header that can't be followed counts.

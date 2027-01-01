@@ -4,7 +4,9 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
-use crate::adapters::decomp_gen3::tests::{emerald, expansion, scripts, Folder as Memory, HOLLOW};
+use crate::adapters::decomp_gen3::tests::{
+    emerald, expansion, scripts, sprites, Folder as Memory, HOLLOW,
+};
 use crate::adapters::decomp_gen3::DecompGen3Adapter;
 use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::homebrew_fixture::build_homebrew_rom;
@@ -1059,6 +1061,80 @@ async fn a_script_change_shows_only_its_own_lines() {
         .filter(|l| l.starts_with(['+', '-']))
         .count();
     assert!((1..12).contains(&changed), "{diff}");
+}
+
+#[tokio::test]
+async fn a_new_person_with_their_own_picture_and_script_is_shown_as_file_diffs() {
+    let studio = Studio::with(sprites::with_pictures(emerald())).await;
+    let talk = scripts::program(vec![
+        crate::sdk::ScriptOp::LockPlayer,
+        crate::sdk::ScriptOp::End,
+    ]);
+    let mut warden = person("warden", 2, json!({"$ref": "look"}));
+    warden["fields"]["script"] = json!({"$ref": "talk"});
+    let answer = studio
+        .dry_run(json!([
+            warden,
+            {"ref": "talk", "kind": "script", "schema_id": "map_scripts", "id": "MAP_HOLLOW_FEN:HollowFen_EventScript_Warden", "program": talk},
+            {"ref": "look", "kind": "asset", "schema_id": "overworld_sprites", "id": "OBJ_EVENT_GFX_FEN_WARDEN", "spec": sprites::picture(144, 32)},
+        ]))
+        .await;
+    assert_eq!(answer["ok"], true, "{answer:#}");
+    assert_eq!(answer["resolved_order"], json!(["talk", "look", "warden"]));
+    assert_eq!(answer["resolved_refs"]["warden"], "MAP_HOLLOW_FEN:2");
+    let files = answer["file_changes"].as_array().expect("files");
+    let file = |path: &str| {
+        files
+            .iter()
+            .find(|f| f["path"] == path)
+            .unwrap_or_else(|| panic!("{path}"))
+    };
+    let map = file(HOLLOW)["diff"].as_str().expect("diff");
+    assert!(
+        map.contains("+      \"graphics_id\": \"OBJ_EVENT_GFX_FEN_WARDEN\""),
+        "{map}"
+    );
+    assert!(
+        map.contains("+      \"script\": \"HollowFen_EventScript_Warden\""),
+        "{map}"
+    );
+    let old = fs::read(studio.root().join(HOLLOW)).expect("map");
+    assert_eq!(file(HOLLOW)["expected_sha256"], sha256_hex(&old));
+    let picture = files
+        .iter()
+        .find(|f| f["path"].as_str().is_some_and(|p| p.ends_with(".png")))
+        .expect("png");
+    assert_eq!(
+        (&picture["created"], &picture["diff"]),
+        (&json!(true), &Value::Null)
+    );
+
+    // The diffs are what `git apply` needs, and give the promised files.
+    let all: String = files.iter().filter_map(|f| f["diff"].as_str()).collect();
+    fs::write(studio.dir.path().join("all.patch"), all).expect("patch");
+    let out = std::process::Command::new("git")
+        .args(["apply", "--whitespace=nowarn", "../all.patch"])
+        .env("GIT_CEILING_DIRECTORIES", studio.dir.path())
+        .current_dir(studio.root())
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for change in files.iter().filter(|f| f["diff"].is_string()) {
+        let now =
+            fs::read(studio.root().join(change["path"].as_str().expect("path"))).expect("read");
+        assert_eq!(change["sha256"], sha256_hex(&now), "{}", change["path"]);
+    }
+}
+
+#[tokio::test]
+async fn a_new_pictures_name_cannot_lead_out_of_the_folder() {
+    let studio = Studio::with(sprites::with_pictures(emerald())).await;
+    let look = json!([{"ref": "a", "kind": "asset", "schema_id": "overworld_sprites", "id": "OBJ_EVENT_GFX_../../X", "spec": sprites::picture(144, 32)}]);
+    assert_eq!(studio.refusals(look).await.len(), 1);
 }
 
 fn walks(actor: &Value) -> Value {

@@ -7,6 +7,7 @@ mod c_table;
 mod c_uses;
 mod c_value;
 mod commands;
+mod constants;
 mod edit;
 mod event_calls;
 mod event_edits;
@@ -26,6 +27,7 @@ mod maps;
 mod numbers;
 mod offsets;
 mod old_blocks;
+mod png_file;
 mod problem;
 mod run_ons;
 mod script_files;
@@ -33,6 +35,7 @@ mod script_order;
 mod script_write;
 mod scripts;
 mod source;
+mod sprites;
 mod symbols;
 mod talked_to;
 mod text;
@@ -79,8 +82,14 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
         };
         let mut all = vec![descriptor(EntityRead, &readable)];
         all.extend(
-            [EntityEdit, EntityCreate, EntityDelete, ScriptEdit]
-                .map(|kind| descriptor(kind, &edits)),
+            [
+                EntityEdit,
+                EntityCreate,
+                EntityDelete,
+                ScriptEdit,
+                AssetImport,
+            ]
+            .map(|kind| descriptor(kind, &edits)),
         );
         all
     }
@@ -92,6 +101,7 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
         all.extend(events::LISTS.iter().map(|list| list.schema(can_edit)));
         all.push(trainers::schema(&source, can_edit));
         all.push(scripts::schema(can_edit));
+        all.push(sprites::schema(can_edit));
         Ok(all)
     }
 
@@ -189,6 +199,20 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
             _ => Ok(Vec::new()),
         }
     }
+
+    fn stage_asset(
+        &self,
+        files: &dyn WorkspaceFiles,
+        schema_id: &str,
+        id: Option<&EntityId>,
+        spec: &AssetSpec,
+    ) -> WorkspaceResult<StagedFiles> {
+        let source = Source::open_to_edit(files)?;
+        match schema_id {
+            "overworld_sprites" => sprites::stage(&source, id, spec).map(|s| source.noting(s)),
+            _ => Err(unknown_schema(schema_id)),
+        }
+    }
 }
 
 fn stage_records(
@@ -206,7 +230,7 @@ fn stage_records(
         ("trainers", AuthoringMutation::Update { id, changes, .. }) => {
             trainers::update(source, id, changes)
         }
-        ("maps" | "trainers" | "map_scripts", _) => {
+        ("maps" | "trainers" | "map_scripts" | "overworld_sprites", _) => {
             Err(vec![AuthoringDiagnostic::unsupported_capability(
                 mutation.required_capability(),
                 schema_id,
@@ -221,6 +245,7 @@ fn list_records(source: &Source<'_>, schema_id: &str) -> WorkspaceResult<Vec<Ent
         "maps" => maps::list(source),
         "trainers" => trainers::list(source),
         "map_scripts" => scripts::list(source),
+        "overworld_sprites" => sprites::list(source),
         other => match events::list_for(other) {
             Some(list) => list.list(source),
             None => Err(unknown_schema(schema_id)),
@@ -237,6 +262,7 @@ fn read_record(
         "maps" => maps::read(source, id),
         "trainers" => trainers::read(source, id),
         "map_scripts" => scripts::read(source, id),
+        "overworld_sprites" => sprites::read(source, id),
         other => match events::list_for(other) {
             Some(list) => list.read(source, id),
             None => Err(unknown_schema(schema_id)),

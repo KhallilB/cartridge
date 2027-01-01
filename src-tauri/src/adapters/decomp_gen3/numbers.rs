@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::c_scan::{is_word, CSource, TokenKind};
-use super::symbols::{MemberNumber, Symbols, Value};
+use super::symbols::{Member, MemberNumber, Symbols, Value};
 
 const MAX_DEPTH: usize = 16;
 /// Past this many gaps between the numbers a name can have, it counts as unknown.
@@ -34,9 +34,18 @@ impl Numbers {
         }
     }
 
+    pub fn highest(&self) -> Option<i64> {
+        self.0.last().map(|(_, last)| *last)
+    }
+
     pub fn meets(&self, other: &Self) -> bool {
         let meets = |(a, b): &(i64, i64)| other.0.iter().any(|(c, d)| a <= d && c <= b);
         self.0.iter().any(meets)
+    }
+
+    /// The first and last of each run of them.
+    pub fn runs(&self) -> impl Iterator<Item = (i64, i64)> + '_ {
+        self.0.iter().copied()
     }
 
     fn joined(mut all: Vec<(i64, i64)>) -> Option<Self> {
@@ -193,7 +202,7 @@ impl Symbols {
             false => self.sum(text, 0),
         };
         let (x, y) = (written(a)?, written(b)?);
-        Some(x.meets(&y))
+        Some(x.meets(&y) && !self.is_above(a, b) && !self.is_above(b, a))
     }
 
     fn sum(&self, value: &str, depth: usize) -> Option<Numbers> {
@@ -228,6 +237,52 @@ impl Symbols {
         (!want_value).then_some(total)
     }
 
+    /// Whether `a` counts up from `b`, so it is higher in every build that has both.
+    fn is_above(&self, a: &str, b: &str) -> bool {
+        let only = |name: &str| {
+            let values = &self.all.get(name)?.values;
+            values.first().filter(|_| values.len() == 1)
+        };
+        let below = only(b);
+        let (mut at, mut higher) = (a.to_string(), false);
+        for _ in 0..MAX_DEPTH {
+            if at == b {
+                return higher;
+            }
+            let text = match only(&at) {
+                Some(Value::Written(text)) => text,
+                Some(Value::Member(list, n)) => {
+                    let members = self.enums.get(*list).map_or(&[][..], Vec::as_slice);
+                    let upto = members.get(..=*n).unwrap_or_default();
+                    let is_next = |m: &Member| matches!(m.number, MemberNumber::Next);
+                    let start = upto.iter().rposition(|m| !is_next(m)).unwrap_or(0);
+                    if let Some(Value::Member(l, m)) = below {
+                        if l == list && (start..*n).contains(m) {
+                            return true;
+                        }
+                    }
+                    match members.get(start) {
+                        Some(Member {
+                            number: MemberNumber::Set(text),
+                            optional,
+                        }) if !optional || start == *n => {
+                            higher |= start < *n;
+                            text
+                        }
+                        _ => return false,
+                    }
+                }
+                None => return false,
+            };
+            let Some((name, plus)) = name_plus(text) else {
+                return false;
+            };
+            higher |= plus > 0;
+            at = name;
+        }
+        false
+    }
+
     /// Only an outer pair of brackets.
     fn simple(&self, value: &str) -> bool {
         let inside = value
@@ -236,6 +291,21 @@ impl Symbols {
             .and_then(|v| v.strip_suffix(')'));
         inside.is_some_and(|v| !v.contains(['(', ')']))
     }
+}
+
+/// `NAME + 2`, in any brackets, as the name and what is added.
+fn name_plus(value: &str) -> Option<(String, i64)> {
+    let source = CSource::scan("", value).ok()?;
+    let (mut name, mut plus) = (None, 0_i64);
+    for token in &source.tokens {
+        match token.kind {
+            TokenKind::Mark(b'(' | b')' | b'+') => {}
+            TokenKind::Name if name.is_none() => name = Some(source.str(token).to_string()),
+            TokenKind::Number => plus = plus.checked_add(parse_number(source.str(token))?)?,
+            _ => return None,
+        }
+    }
+    Some((name?, plus))
 }
 
 pub(super) fn parse_number(word: &str) -> Option<i64> {

@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use super::c_macros::{field_name, Extra, Names, Reach};
 use super::c_scan::{CSource, Token, TokenKind};
+use super::edit::{indent_at, line_start, newline, Edits};
 use super::problem::{line_of, unreadable};
 use super::source::Source;
 use super::symbols::Symbols;
@@ -15,7 +16,7 @@ use crate::sdk::{AuthoringDiagnostic, WorkspaceResult};
 #[derive(Debug, Clone)]
 pub(super) struct Entry {
     pub key: Option<String>,
-    key_at: usize,
+    pub start: usize,
     /// The number of its first token.
     first: usize,
     pub value: Range<usize>,
@@ -24,6 +25,12 @@ pub(super) struct Entry {
     /// In the same `#if` branch as the list, with no `#` line inside.
     plain: bool,
     conditions: usize,
+}
+
+impl Entry {
+    pub fn is_plain_in(&self, list: &List) -> bool {
+        self.plain && self.conditions == list.conditions
+    }
 }
 
 #[derive(Debug)]
@@ -39,6 +46,7 @@ pub(super) struct List {
     unclear: Vec<usize>,
     /// Each value that sets something more, and where it starts, once that was looked up.
     extras: Vec<(usize, Extra)>,
+    ends_with_comma: bool,
 }
 
 pub(super) struct Table<'s, 'a> {
@@ -125,12 +133,12 @@ impl<'s, 'a> Table<'s, 'a> {
         let named = self.list.entries.iter().filter_map(|other| {
             let name = other.key.as_deref().filter(|name| *name != key)?;
             // Another name for the same number is the same entry.
-            (symbols.are_same(key, name) != Some(false)).then_some(other.key_at)
+            (symbols.are_same(key, name) != Some(false)).then_some(other.start)
         });
         let unclear = self.list.unclear.iter().copied();
         let first = unclear.chain(named).filter(|at| below(*at)).min();
         let mut from_here = self.list.entries.iter().filter(|e| below(e.value.start));
-        let extra = from_here.find_map(|e| Some((e.key_at, self.extra(e)?.1)));
+        let extra = from_here.find_map(|e| Some((e.start, self.extra(e)?.1)));
         match (first, extra) {
             (Some(at), Some((more, _))) if at <= more => Err(set_again(self.source, at, key, None)),
             (_, Some((at, extra))) => Err(set_again(self.source, at, key, extra.unclear)),
@@ -172,6 +180,10 @@ impl<'s, 'a> Table<'s, 'a> {
             .get(entry.tokens.clone())
             .unwrap_or_default()
     }
+
+    pub fn append(&self, edits: &mut Edits, item: &str) -> WorkspaceResult<()> {
+        append(self.source, &self.list, edits, item)
+    }
 }
 
 /// The entry for `key`, refused when it depends on `#if` or something below may replace it.
@@ -183,7 +195,7 @@ pub(super) fn find_entry<'l>(
     if let Some(part) = list.parts.get(key).copied() {
         let found = find_one(source, list, key)?;
         // One set whole before its parts is told about like any other that is set again.
-        if found.is_none_or(|whole| whole.key_at > part) {
+        if found.is_none_or(|whole| whole.start > part) {
             let why = format!("{key} is set in parts");
             let line = line_of(source.text, part);
             return Err(vec![unreadable(source.path, line, why)]);
@@ -280,6 +292,155 @@ fn find_one<'l>(
     Ok(Some(entry))
 }
 
+/// Adds an item at the end of a list, on a line of its own when the list uses lines.
+pub(super) fn append(
+    source: &CSource<'_>,
+    list: &List,
+    edits: &mut Edits,
+    item: &str,
+) -> WorkspaceResult<()> {
+    let text = source.text;
+    let close = source
+        .tokens
+        .get(list.close)
+        .map_or(text.len(), |t| t.span.start);
+    let line = line_of(text, close);
+    let tail = source.tokens.get(..list.close).and_then(|t| t.last());
+    let last = list.entries.last();
+    let word = tail.and_then(|t| source.directive(t)).map(|(word, _)| word);
+    let is_if = |word: &str| ["if", "el", "endif"].iter().any(|w| word.starts_with(w));
+    if let Some(word) = word.filter(|word| !is_if(word)) {
+        let why = format!("this list ends with a #{word} line");
+        return Err(vec![unreadable(source.path, line, why)]);
+    }
+    if word.is_some() || last.is_some_and(|e| e.conditions != list.conditions) {
+        let why = "this list ends inside #if";
+        return Err(vec![unreadable(source.path, line, why)]);
+    }
+    // What it stands for may end with a comma, or set the same key again.
+    let is_plain = |at: usize| {
+        let item = text.get(at..).unwrap_or_default();
+        item.starts_with(['.', '{'])
+    };
+    if item.starts_with(['[', '.']) && last.is_some_and(|e| e.key.is_none() && !is_plain(e.start)) {
+        let why = "this list ends in an item without a name, which may be a macro";
+        return Err(vec![unreadable(source.path, line, why)]);
+    }
+    let (Some(last), Some(tail)) = (last, tail) else {
+        edits.insert(close, format!(" {item} "));
+        return Ok(());
+    };
+    if !list.ends_with_comma {
+        edits.insert(last.value.end, ",");
+    }
+    let close_line = line_start(text, close);
+    let own_line = close_line > tail.span.start
+        && text
+            .get(close_line..close)
+            .is_some_and(|gap| gap.trim().is_empty());
+    if own_line {
+        let (indent, nl) = (indent_at(text, last.start), newline(text));
+        let item = item.replace('\n', &format!("{nl}{indent}"));
+        edits.insert(close_line, format!("{indent}{item},{nl}"));
+    } else {
+        edits.insert(tail.span.end, format!(" {item}"));
+    }
+    Ok(())
+}
+
+/// A whole `... name ... ;` statement outside any braces, found by the name it declares.
+pub(super) fn statement(
+    source: &CSource<'_>,
+    name: &str,
+    defines: bool,
+) -> WorkspaceResult<Range<usize>> {
+    let (mut depth, mut start, mut named, mut assigned) = (0_usize, 0, None, false);
+    let mut in_function = false;
+    // A `#` line came between the start of the statement and its name.
+    let mut cut = false;
+    let mut found = Vec::new();
+    for (n, token) in source.tokens.iter().enumerate() {
+        match token.kind {
+            TokenKind::Directive if depth == 0 && named.is_none() => {
+                // Only a macro's call can be whole without a `;`.
+                let before = source.tokens.get(start..n).and_then(|t| t.last());
+                cut |= before.is_some_and(|t| t.kind != TokenKind::Mark(b')'));
+                start = n + 1;
+            }
+            TokenKind::Mark(b'{') => {
+                if depth == 0 {
+                    in_function = opens_function(source, n);
+                }
+                depth += 1;
+            }
+            TokenKind::Mark(b'}') => {
+                depth = depth.saturating_sub(1);
+                // A function ends here, with no `;`.
+                if depth == 0 && std::mem::take(&mut in_function) {
+                    (start, named, assigned, cut) = (n + 1, None, false, false);
+                }
+            }
+            TokenKind::Mark(b'=') if depth == 0 => assigned = true,
+            TokenKind::Name if depth == 0 && !assigned && source.str(token) == name => {
+                named = Some((token.conditions, cut));
+            }
+            TokenKind::Mark(b';') if depth == 0 => {
+                let whole = named.filter(|_| assigned == defines);
+                found.extend(whole.map(|(depth, cut)| {
+                    let why = match depth.max(token.conditions) {
+                        0 if cut => Some("can't be changed, as a # line goes through it"),
+                        0 => None,
+                        _ => Some("depends on #if"),
+                    };
+                    (start, token.span.start, why)
+                }));
+                (start, named, assigned, cut) = (n + 1, None, false, false);
+            }
+            _ => {}
+        }
+    }
+    let (at, why) = match found.as_slice() {
+        [(first, end, None)] => {
+            let first = source.tokens.get(*first).map_or(*end, |t| t.span.start);
+            return Ok(first..end + 1);
+        }
+        [(_, end, Some(why))] => (*end, format!("{name} {why}")),
+        [] => (0, format!("{name} isn't here")),
+        all => (0, format!("{name} is here {} times", all.len())),
+    };
+    Err(vec![unreadable(source.path, line_of(source.text, at), why)])
+}
+
+/// The brace follows `name(...)`, and isn't that of a `struct __attribute__((packed)) {`.
+fn opens_function(source: &CSource<'_>, brace: usize) -> bool {
+    let before = source.tokens.get(..brace).unwrap_or_default();
+    let mut depth = 0_usize;
+    let open = before.iter().rposition(|t| {
+        match t.kind {
+            TokenKind::Mark(b')') => depth += 1,
+            TokenKind::Mark(b'(') => depth = depth.saturating_sub(1),
+            // No function's brackets hold one of these.
+            TokenKind::Mark(b';' | b'}') => return true,
+            _ => {}
+        }
+        depth == 0
+    });
+    // Without a `)` right before the brace, this stops at once on some other token.
+    let head = open.filter(|at| {
+        before
+            .get(*at)
+            .is_some_and(|t| t.kind == TokenKind::Mark(b'('))
+    });
+    let mut head = before
+        .get(..head.unwrap_or(0))
+        .unwrap_or_default()
+        .iter()
+        .rev();
+    let is_named = head.next().is_some_and(|t| t.kind == TokenKind::Name);
+    let of_type = |t: &Token| matches!(source.str(t), "struct" | "union" | "enum");
+    is_named && !head.next().is_some_and(of_type)
+}
+
 /// Follows `name[...] = {`, and gives the brace's token number.
 fn opening_brace(tokens: &[Token], name: usize) -> Option<usize> {
     let mut depth = 0_usize;
@@ -317,7 +478,9 @@ fn read_list(source: &CSource<'_>, open: usize) -> Option<List> {
             at += 1;
         }
         if tokens.get(at)?.kind == TokenKind::Mark(b'}') {
+            let before = tokens.get(at.checked_sub(1)?)?.kind;
             return (tokens.get(at)?.conditions == conditions).then_some(List {
+                ends_with_comma: before == TokenKind::Mark(b',') || entries.is_empty(),
                 entries,
                 places,
                 parts,
@@ -343,7 +506,7 @@ fn read_list(source: &CSource<'_>, open: usize) -> Option<List> {
         }
         entries.push(Entry {
             key,
-            key_at: tokens.get(at)?.span.start,
+            start: tokens.get(at)?.span.start,
             first: at,
             value: tokens.get(value)?.span.start..tokens.get(end.checked_sub(1)?)?.span.end,
             tokens: value..end,

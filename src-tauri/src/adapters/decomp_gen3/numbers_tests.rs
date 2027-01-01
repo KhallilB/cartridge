@@ -220,3 +220,39 @@ fn a_condition_around_a_whole_list_does_not_change_its_numbers() {
     let numbers = ["A", "B", "C", "D", "E", "F"].map(|name| all.number(name));
     assert_eq!(numbers, [0, 1, 2, 0, 1, 2].map(Some));
 }
+
+#[test]
+fn a_name_counted_up_from_another_is_never_the_same_number() {
+    // C is 1 or 2.
+    let list = "enum { A,\n#ifdef X\n B,\n#endif\n C };\n";
+    for (more, name, same) in [
+        ("#define D (C + 1)\n", "D", false),
+        ("#define D C\n", "D", true),
+        ("#define Z -1\n#define D (Z + C + 1)\n", "D", true),
+        (
+            "#ifdef Y\n#define D (C + 1)\n#else\n#define D 1\n#endif\n",
+            "D",
+            true,
+        ),
+        ("enum { P,\n#ifdef X\n Q,\n#endif\n R, D };\n", "D", true),
+        (
+            "enum { P,\n#ifdef Y\n Q = C + 5,\n#endif\n D };\n",
+            "D",
+            true,
+        ),
+        (
+            "enum { P,\n#ifdef Y\n D = C + 1,\n#endif\n Q };\n",
+            "D",
+            false,
+        ),
+        ("enum { P, D = C + 1, Q };\n", "Q", false),
+        ("enum { P, D = C, Q };\n", "Q", false),
+    ] {
+        let all = symbols(&format!("{list}{more}"));
+        assert_eq!(all.are_same(name, "C"), Some(same), "{more}");
+        assert_eq!(all.are_same("C", name), Some(same), "{more}");
+    }
+    // D starts the count again at a number C can have.
+    let all = symbols("enum { A,\n#ifdef X\n B,\n#endif\n C, D = 1, E };\n");
+    assert_eq!(all.are_same("C", "D"), Some(true));
+}

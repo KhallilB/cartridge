@@ -78,7 +78,7 @@ impl Symbols {
     /// Adds a file outside the constants when it gives a name with one of these prefixes a number.
     pub fn add_from(&mut self, path: &str, text: &str, prefixes: &[&str]) {
         let Ok(source) = CSource::scan(path, text) else {
-            self.unread.push(text.into());
+            self.unread.extend(words(text).map(String::from));
             return;
         };
         let mut found = Self::default();
@@ -133,12 +133,11 @@ impl Symbols {
 
     /// Names in a header that can't be followed, whose numbers nobody can tell.
     pub fn unread_with<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a str> {
-        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        let words = self
-            .unread
-            .iter()
-            .flat_map(move |t| t.split(move |c| !word(c)));
-        words.filter(move |w| w.starts_with(prefix) && !self.has(w))
+        let from = self.unread.range(prefix.to_string()..);
+        let names = from.take_while(move |name| name.starts_with(prefix));
+        names
+            .map(String::as_str)
+            .filter(move |name| !self.has(name))
     }
 
     /// Like `has`, for a name that must be new: one in a header that can't be followed counts.

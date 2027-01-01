@@ -43,8 +43,9 @@ impl Numbers {
         self.0.iter().any(meets)
     }
 
-    pub fn has(&self, number: i64) -> bool {
-        self.meets(&Self::one(number))
+    /// The first and last of each run of them.
+    pub fn runs(&self) -> impl Iterator<Item = (i64, i64)> + '_ {
+        self.0.iter().copied()
     }
 
     fn joined(mut all: Vec<(i64, i64)>) -> Option<Self> {

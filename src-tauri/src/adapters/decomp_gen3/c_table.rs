@@ -307,18 +307,23 @@ pub(super) fn append(
     let line = line_of(text, close);
     let tail = source.tokens.get(..list.close).and_then(|t| t.last());
     let last = list.entries.last();
-    if tail.is_none_or(|t| t.kind == TokenKind::Directive)
-        || last.is_some_and(|e| e.conditions != list.conditions)
-    {
-        return Err(vec![unreadable(
-            source.path,
-            line,
-            "this list ends inside #if",
-        )]);
+    let word = tail.and_then(|t| source.directive(t)).map(|(word, _)| word);
+    let is_if = |word: &str| ["if", "el", "endif"].iter().any(|w| word.starts_with(w));
+    if let Some(word) = word.filter(|word| !is_if(word)) {
+        let why = format!("this list ends with a #{word} line");
+        return Err(vec![unreadable(source.path, line, why)]);
+    }
+    if word.is_some() || last.is_some_and(|e| e.conditions != list.conditions) {
+        let why = "this list ends inside #if";
+        return Err(vec![unreadable(source.path, line, why)]);
     }
     // What it stands for may end with a comma, or set the same key again.
-    if item.starts_with(['[', '.']) && last.is_some_and(|e| e.key.is_none()) {
-        let why = "this list ends in what may be a macro";
+    let is_plain = |at: usize| {
+        let item = text.get(at..).unwrap_or_default();
+        item.starts_with(['.', '{'])
+    };
+    if item.starts_with(['[', '.']) && last.is_some_and(|e| e.key.is_none() && !is_plain(e.start)) {
+        let why = "this list ends in an item without a name, which may be a macro";
         return Err(vec![unreadable(source.path, line, why)]);
     }
     let (Some(last), Some(tail)) = (last, tail) else {
@@ -377,28 +382,33 @@ pub(super) fn statement(
             }
             TokenKind::Mark(b'=') if depth == 0 => assigned = true,
             TokenKind::Name if depth == 0 && !assigned && source.str(token) == name => {
-                named = Some(token.conditions + usize::from(cut));
+                named = Some((token.conditions, cut));
             }
             TokenKind::Mark(b';') if depth == 0 => {
-                found.extend(
-                    named
-                        .filter(|_| assigned == defines)
-                        .map(|c| (start..n + 1, c.max(token.conditions))),
-                );
+                let whole = named.filter(|_| assigned == defines);
+                found.extend(whole.map(|(depth, cut)| {
+                    let why = match depth.max(token.conditions) {
+                        0 if cut => Some("can't be changed, as a # line goes through it"),
+                        0 => None,
+                        _ => Some("depends on #if"),
+                    };
+                    (start, token.span.start, why)
+                }));
                 (start, named, assigned, cut) = (n + 1, None, false, false);
             }
             _ => {}
         }
     }
-    let span = match found.as_slice() {
-        [(tokens, 0)] => source.tokens.get(tokens.clone()),
-        _ => None,
+    let (at, why) = match found.as_slice() {
+        [(first, end, None)] => {
+            let first = source.tokens.get(*first).map_or(*end, |t| t.span.start);
+            return Ok(first..end + 1);
+        }
+        [(_, end, Some(why))] => (*end, format!("{name} {why}")),
+        [] => (0, format!("{name} isn't here")),
+        all => (0, format!("{name} is here {} times", all.len())),
     };
-    let span = span.and_then(|tokens| Some(tokens.first()?.span.start..tokens.last()?.span.end));
-    span.ok_or_else(|| {
-        let why = format!("{name} isn't here exactly once, outside any #if");
-        vec![unreadable(source.path, 1, why)]
-    })
+    Err(vec![unreadable(source.path, line_of(source.text, at), why)])
 }
 
 /// The brace follows `name(...)`, and isn't that of a `struct __attribute__((packed)) {`.
@@ -409,6 +419,8 @@ fn opens_function(source: &CSource<'_>, brace: usize) -> bool {
         match t.kind {
             TokenKind::Mark(b')') => depth += 1,
             TokenKind::Mark(b'(') => depth = depth.saturating_sub(1),
+            // No function's brackets hold one of these.
+            TokenKind::Mark(b';' | b'}') => return true,
             _ => {}
         }
         depth == 0

@@ -109,6 +109,12 @@ fn an_item_goes_before_a_note_that_ends_the_list_but_not_after_a_condition() {
     let empty = "int gList[] = {\n\t1,\n#if X\n#endif\n};";
     let why = appended(empty, "2").expect_err("refused");
     assert!(why.contains("ends inside #if"), "{why}");
+    let more = "int gList[] = {\n\t1,\n#include \"more.h\"\n};";
+    let why = appended(more, "2").expect_err("refused");
+    assert!(why.contains("ends with a #include line"), "{why}");
+    let part = "struct A gList = {\n\t.a = 1,\n\t.b.c = 2,\n};";
+    let want = "struct A gList = {\n\t.a = 1,\n\t.b.c = 2,\n\t.d = 3,\n};";
+    assert_eq!(appended(part, ".d = 3").as_deref(), Ok(want));
 }
 
 #[test]
@@ -184,23 +190,56 @@ fn nothing_is_added_after_a_macro_that_may_end_the_list() {
         let why = appended(list, "[B] = 2").expect_err(list);
         assert!(why.contains("macro"), "{why}");
     }
+    let why = appended("int gList[] = { 1 };", "[B] = 2").expect_err("refused");
+    assert!(why.contains("an item without a name"), "{why}");
+    let braces = appended("int gList[] = { { 1 } };", "[B] = { 2 }");
+    assert_eq!(
+        braces.as_deref(),
+        Ok("int gList[] = { { 1 }, [B] = { 2 } };")
+    );
     let plain = appended("int gList[] = { ONE };", "TWO");
     assert_eq!(plain.as_deref(), Ok("int gList[] = { ONE, TWO };"));
 }
 
 #[test]
-fn a_statement_an_if_cuts_in_two_is_refused() {
-    for text in [
-        "#if X\nconst int\n#else\nint\n#endif\ngA[] = { 1 };",
-        "int\n#if X\nconst\n#endif\ngA[] = { 1 };",
-        "int gA[] = { 1\n#if X\n};\n#else\n, 2 };\n#endif",
+fn a_statement_that_is_not_whole_is_refused_for_what_is_wrong_with_it() {
+    for (text, why) in [
+        (
+            "#if X\nconst int\n#else\nint\n#endif\ngA[] = { 1 };",
+            "line goes through it",
+        ),
+        (
+            "int\n#if X\nconst\n#endif\ngA[] = { 1 };",
+            "line goes through it",
+        ),
+        (
+            "int gA[] = { 1\n#if X\n};\n#else\n, 2 };\n#endif",
+            "gA depends on #if",
+        ),
+        ("#if X\nint gA[] = { 1 };\n#endif", "gA depends on #if"),
+        ("int gA[] = { 1 };\nint gA[] = { 2 };", "gA is here 2 times"),
+        ("int gB[] = { gA };", "gA isn't here"),
     ] {
         let source = CSource::scan("x.h", text).expect("scan");
-        let found = statement(&source, "gA", true);
-        assert!(found.is_err(), "{text}: {:?}", found.map(|at| &text[at]));
+        let found = statement(&source, "gA", true).expect_err(text);
+        assert!(
+            found[0].message.contains(why),
+            "{text}: {}",
+            found[0].message
+        );
     }
     let text = "CHECK(1)\n#define B 2\nint gA[] = { B };";
     let source = CSource::scan("x.h", text).expect("scan");
     let span = statement(&source, "gA", true).expect("a macro's call is whole");
     assert_eq!(&text[span], "int gA[] = { B };");
+}
+
+#[test]
+fn brackets_closed_over_and_over_are_read_once() {
+    let text = format!("{}\nint gA = 1;", ") {} ".repeat(60_000));
+    let source = CSource::scan("x.h", &text).expect("scan");
+    let started = std::time::Instant::now();
+    let _ = statement(&source, "gA", true);
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
 }

@@ -1,5 +1,6 @@
 //! Adds a numbered name just before the one that counts them, such as `MOVES_COUNT`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::c_scan::{CSource, Token, TokenKind};
@@ -82,6 +83,7 @@ pub(super) fn add(
 /// Follows `COUNT = OTHER` until it reaches the line that holds a number.
 fn plan(c: &CSource<'_>, count: &str, name: &str) -> Result<Edits, (usize, String)> {
     let mut count = count;
+    let members = members(c);
     for _ in 0..8 {
         let mut found = c
             .tokens
@@ -89,7 +91,7 @@ fn plan(c: &CSource<'_>, count: &str, name: &str) -> Result<Edits, (usize, Strin
             .enumerate()
             .filter(|(n, token)| match token.kind {
                 TokenKind::Directive => definition(c, token).is_some_and(|(n, _)| n == count),
-                TokenKind::Name => c.str(token) == count && is_enum_member(c, *n),
+                TokenKind::Name => c.str(token) == count && members.contains(n),
                 _ => false,
             });
         let (Some((n, token)), None) = (found.next(), found.next()) else {
@@ -181,28 +183,25 @@ fn in_enum<'a>(c: &CSource<'a>, at: usize, name: &str) -> Option<Step<'a>> {
     Some(Step::Done(edits))
 }
 
-/// The name starts an entry of an `enum { }`, rather than being used in a value.
-fn is_enum_member(c: &CSource<'_>, at: usize) -> bool {
-    let before = c.tokens.get(..at).unwrap_or_default();
-    let starts = before.iter().rev().find(|t| t.kind != TokenKind::Directive);
-    if !starts.is_some_and(|t| matches!(t.kind, TokenKind::Mark(b'{' | b','))) {
-        return false;
+/// Where each name starts an entry of an `enum { }`, rather than being used in a value.
+fn members(c: &CSource<'_>) -> BTreeSet<usize> {
+    let (mut all, mut is_enum, mut inside, mut starts) = (BTreeSet::new(), false, false, false);
+    for (n, token) in c.tokens.iter().enumerate() {
+        match token.kind {
+            TokenKind::Mark(b'{') => (inside, is_enum) = (is_enum, false),
+            TokenKind::Mark(b'}' | b';') => (inside, is_enum) = (false, false),
+            TokenKind::Directive => is_enum = false,
+            TokenKind::Name => {
+                all.extend((inside && starts).then_some(n));
+                is_enum |= c.str(token) == "enum";
+            }
+            _ => {}
+        }
+        if token.kind != TokenKind::Directive {
+            starts = matches!(token.kind, TokenKind::Mark(b'{' | b','));
+        }
     }
-    let open = before
-        .iter()
-        .rposition(|t| matches!(t.kind, TokenKind::Mark(b'{' | b'}' | b';')));
-    let head = open.and_then(|open| before.get(..open)).unwrap_or_default();
-    let brace = open
-        .and_then(|open| before.get(open))
-        .is_some_and(|t| t.kind == TokenKind::Mark(b'{'));
-    let statement = head
-        .rsplit(|t| matches!(t.kind, TokenKind::Mark(b';' | b'}') | TokenKind::Directive))
-        .next();
-    brace
-        && statement
-            .unwrap_or_default()
-            .iter()
-            .any(|t| c.str(t) == "enum")
+    all
 }
 
 #[cfg(test)]

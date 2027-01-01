@@ -254,7 +254,15 @@ impl<'a> Files<'a> {
     fn template(&self, source: &Source<'_>, sheet: (u32, u32)) -> WorkspaceResult<Like> {
         let table = Table::find(&self.pointers, "gObjectEventGraphicsInfoPointers")?;
         let (mut found, mut sizes) = (Vec::<Like>::new(), std::collections::BTreeSet::new());
+        // Following one person reads each of these files again.
+        let all = [&self.pictures, &self.frames, &self.info, &self.movement];
+        let letters = all.iter().map(|c| c.tokens.len()).sum();
         for entry in &table.list.entries {
+            source.budget.start();
+            if !source.budget.spend(letters) {
+                let why = "there are too many people here to look for one like the new one";
+                return Err(vec![unreadable(POINTERS, 1, why)]);
+            }
             let Some(like) = self.follow(table.text(entry).trim_start_matches('&').trim()) else {
                 continue;
             };
@@ -847,8 +855,12 @@ fn add_tag(
         return refuse("not every palette number can be worked out, so a new one may be taken");
     };
     let mut next = *number;
-    while used.iter().any(|numbers| numbers.has(next)) {
-        next += 1;
+    let mut runs: Vec<_> = used.iter().flat_map(|numbers| numbers.runs()).collect();
+    runs.sort_unstable();
+    for (first, last) in runs {
+        if (first..=last).contains(&next) {
+            next = last.saturating_add(1);
+        }
     }
     // The number for "no palette" ends the range.
     let none = always("OBJ_EVENT_PAL_TAG_NONE").and_then(|(_, n, _)| *n);

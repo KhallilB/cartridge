@@ -327,59 +327,153 @@ pub(super) fn field_name<'a>(c: &CSource<'a>, tokens: &[Token]) -> Option<(&'a s
 
 /// What is between the brackets of each `enum`.
 fn enums<'t>(c: &'t CSource<'_>) -> impl Iterator<Item = &'t [Token]> {
-    let at = c.tokens.iter().enumerate();
-    let at = at.filter(|(_, t)| t.kind == TokenKind::Name && c.str(t) == "enum");
-    at.filter_map(|(at, _)| {
-        let rest = c.tokens.get(at + 1..)?;
-        let stops = |t: &Token| matches!(t.kind, TokenKind::Mark(b'{' | b'}' | b';' | b'('));
-        let ends = |t: &Token| matches!(t.kind, TokenKind::Mark(b'}' | b';'));
-        let open = rest.iter().position(stops)?;
-        let inside = rest.get(open + 1..)?;
-        let end = inside.iter().position(ends)?;
-        let is_list = rest.get(open)?.kind == TokenKind::Mark(b'{');
-        inside.get(..end).filter(|_| is_list)
+    enum_lists(c).into_iter().filter_map(|open| {
+        let inside = c.tokens.get(open + 1..)?;
+        let ends = |t: &Token| matches!(t.kind, TokenKind::Mark(b'}' | b';' | b'{'));
+        inside.get(..inside.iter().position(ends)?)
     })
 }
 
-/// Each member of an `enum`, and each type, field and variable. One all in capitals may be
-/// a macro, so it counts only when it is given a value or a size.
-fn declared<'c>(c: &'c CSource<'_>) -> impl Iterator<Item = &'c str> {
-    let (mut in_enum, mut open, mut depth) = (false, false, 0_usize);
-    let after = c.tokens.iter().skip(1).map(|t| t.kind);
-    let after = after.chain([TokenKind::Directive]);
-    c.tokens
-        .iter()
-        .zip(after)
-        .filter_map(move |(token, after)| {
-            match token.kind {
-                TokenKind::Mark(b'{') => {
-                    depth += 1;
-                    open |= std::mem::take(&mut in_enum);
-                }
-                TokenKind::Mark(b'}') => {
-                    depth = depth.saturating_sub(1);
-                    open = false;
-                }
-                TokenKind::Mark(b';' | b'(' | b')') => in_enum = false,
-                TokenKind::Name if token.built != Built::Never => {
-                    let name = c.str(token);
-                    in_enum |= name == "enum";
-                    let has_value = matches!(after, TokenKind::Mark(b'[' | b'='));
-                    let is_plain = name.bytes().any(|b| b.is_ascii_lowercase());
-                    // One in a `struct` is a field, which `sizeof` can name.
-                    let is_field = matches!(after, TokenKind::Mark(b';' | b'['));
-                    let is_variable = match is_plain {
-                        true => depth == 0 || is_field,
-                        false => depth == 0 && has_value,
-                    };
-                    let ends = matches!(after, TokenKind::Mark(b',' | b'=' | b'}'));
-                    let is_member = open && (ends || after == TokenKind::Directive);
-                    return (is_variable || is_member).then_some(name);
-                }
-                _ => {}
+/// The `{` of each `enum` that has its members here.
+fn enum_lists(c: &CSource<'_>) -> BTreeSet<usize> {
+    let (mut all, mut brackets) = (BTreeSet::new(), 0_usize);
+    for (n, token) in c.tokens.iter().enumerate() {
+        match token.kind {
+            TokenKind::Mark(b'(') => brackets += 1,
+            TokenKind::Mark(b')') => brackets = brackets.saturating_sub(1),
+            TokenKind::Mark(b';' | b'{' | b'}') => brackets = 0,
+            // One in brackets is what a function is given.
+            TokenKind::Name if brackets == 0 && c.str(token) == "enum" => {
+                all.extend(enum_list(c, n + 1));
             }
-            None
-        })
+            _ => {}
+        }
+    }
+    all
+}
+
+/// The `{` of one `enum`, past its name, its type and anything like `__attribute__((packed))`.
+fn enum_list(c: &CSource<'_>, mut at: usize) -> Option<usize> {
+    let mut is_named = false;
+    loop {
+        let token = c.tokens.get(at)?;
+        match token.kind {
+            TokenKind::Mark(b'{') => return Some(at),
+            TokenKind::Mark(b'[' | b']' | b':') | TokenKind::Directive => at += 1,
+            TokenKind::Name if c.str(token) != "enum" => {
+                let Some(next) = past_brackets(c, at + 1) else {
+                    is_named = true;
+                    at += 1;
+                    continue;
+                };
+                // `enum Kind pick(void) {` opens a function.
+                let opens = c.tokens.get(next)?.kind == TokenKind::Mark(b'{');
+                if opens && is_named && !is_attribute(c, at) {
+                    return None;
+                }
+                at = next;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// What comes after the `( )` that starts here.
+fn past_brackets(c: &CSource<'_>, from: usize) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (n, token) in c.tokens.iter().enumerate().skip(from) {
+        match token.kind {
+            TokenKind::Mark(b'(') => depth += 1,
+            TokenKind::Mark(b')') if depth == 1 => return Some(n + 1),
+            TokenKind::Mark(b')') => depth = depth.checked_sub(1)?,
+            TokenKind::Mark(b';' | b'{' | b'}') => return None,
+            _ if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_attribute(c: &CSource<'_>, at: usize) -> bool {
+    let word = c.tokens.get(at).map(|token| c.str(token));
+    matches!(word, Some("__attribute__" | "__attribute"))
+}
+
+/// Each member of an `enum`, and each type, field, variable and function. One all in capitals
+/// may be a macro, so it counts only where nothing but a declaration can be.
+fn declared<'c>(c: &'c CSource<'_>) -> impl Iterator<Item = &'c str> {
+    let lists = enum_lists(c);
+    let (mut open, mut depth, mut brackets, mut in_value) = (false, 0_usize, 0_usize, false);
+    let all = c.tokens.iter().enumerate();
+    all.filter_map(move |(n, token)| {
+        match token.kind {
+            TokenKind::Mark(b'{') => {
+                depth += 1;
+                open |= lists.contains(&n);
+            }
+            TokenKind::Mark(b'}') => {
+                depth = depth.saturating_sub(1);
+                open = false;
+            }
+            TokenKind::Mark(b'(') => brackets += 1,
+            TokenKind::Mark(b')') => brackets = brackets.saturating_sub(1),
+            TokenKind::Mark(b'=') if depth == 0 => in_value = true,
+            TokenKind::Mark(b',') if depth == 0 && brackets == 0 => in_value = false,
+            TokenKind::Mark(b';') => (brackets, in_value) = (0, false),
+            TokenKind::Name if token.built != Built::Never => {
+                let name = c.str(token);
+                let after = c.tokens.get(n + 1).map_or(TokenKind::Directive, |t| t.kind);
+                let has_value = matches!(after, TokenKind::Mark(b'[' | b'='));
+                let is_plain = name.bytes().any(|b| b.is_ascii_lowercase());
+                // One in a `struct` is a field, which `sizeof` can name.
+                let is_field = matches!(after, TokenKind::Mark(b';' | b'['));
+                let is_variable = match is_plain {
+                    true => depth == 0 || is_field,
+                    false => {
+                        let is_declared = !in_value && is_declared(c, n, brackets);
+                        depth == 0 && (has_value || is_declared)
+                    }
+                };
+                let ends = matches!(after, TokenKind::Mark(b',' | b'=' | b'}'))
+                    || after == TokenKind::Directive
+                    || is_attribute(c, n + 1);
+                return (is_variable || open && ends).then_some(name);
+            }
+            _ => {}
+        }
+        None
+    })
+}
+
+/// Whether the name at `n` is a variable or function after its type, outside any `{ }`.
+fn is_declared(c: &CSource<'_>, n: usize, brackets: usize) -> bool {
+    let kind = |at: Option<usize>| at.and_then(|at| c.tokens.get(at)).map(|t| t.kind);
+    let is_before = |marks: &[u8]| {
+        let before = kind(n.checked_sub(1));
+        marks
+            .iter()
+            .any(|mark| before == Some(TokenKind::Mark(*mark)))
+    };
+    let word = n.checked_sub(1).and_then(|n| c.tokens.get(n));
+    let word = word.filter(|t| t.kind == TokenKind::Name).map(|t| c.str(t));
+    let ends = |at: usize| {
+        let mark = kind(Some(at));
+        matches!(mark, Some(TokenKind::Mark(b';' | b','))) || is_attribute(c, at)
+    };
+    match (kind(Some(n + 1)), brackets) {
+        // `void (*NAME)(void)`
+        (Some(TokenKind::Mark(b')')), 1) => {
+            is_before(b"*") && kind(n.checked_sub(2)) == Some(TokenKind::Mark(b'('))
+        }
+        (Some(TokenKind::Mark(b'(')), 0) => {
+            // `static NAME(x);` has no type, so it is a macro's.
+            let has_type = word.is_some_and(|word| !["static", "extern"].contains(&word));
+            let ends = |at| ends(at) || kind(Some(at)) == Some(TokenKind::Mark(b'{'));
+            (has_type || is_before(b"*")) && past_brackets(c, n + 1).is_some_and(ends)
+        }
+        (_, 0) => ends(n + 1) && (word.is_some() || is_before(b"*},)")),
+        _ => false,
+    }
 }
 
 /// Adds each macro a build may have. In a file that can't be followed, any line may count.

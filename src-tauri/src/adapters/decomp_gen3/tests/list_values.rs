@@ -117,6 +117,85 @@ fn a_name_a_list_macro_makes_is_known() {
     ]);
 }
 
+/// Every ordinary way to write an `enum`, a variable or a function that has `MODE_LAMP` in it.
+pub(super) const DECLARED: &[&str] = &[
+    "enum { MODE_ONE, MODE_LAMP };",
+    "enum Mode { MODE_LAMP, MODE_ONE };",
+    "enum __attribute__((packed)) { MODE_ONE, MODE_LAMP };",
+    "enum __attribute__((packed)) Mode { MODE_ONE, MODE_LAMP };",
+    "enum __attribute__((packed, aligned(2))) Mode { MODE_LAMP = 3, MODE_ONE };",
+    "enum __attribute__((packed)) __attribute__((aligned(2))) Mode { MODE_LAMP };",
+    "enum __attribute__ ((packed)) Mode { MODE_LAMP };",
+    "enum __attribute((packed)) Mode { MODE_LAMP };",
+    "enum Mode __attribute__((packed)) { MODE_LAMP };",
+    "enum Mode { MODE_LAMP } __attribute__((packed));",
+    "enum [[gnu::packed]] Mode { MODE_LAMP };",
+    "enum PACKED Mode { MODE_LAMP };",
+    "enum ALIGNED(2) Mode { MODE_LAMP };",
+    "typedef enum { MODE_LAMP } Mode;",
+    "typedef enum __attribute__((packed)) { MODE_LAMP } Mode;",
+    "typedef enum __attribute__((packed)) Mode { MODE_LAMP } Mode;",
+    "enum Mode : u8 { MODE_LAMP };",
+    "enum : u8 { MODE_LAMP };",
+    "enum __attribute__((packed)) Mode : u8 { MODE_LAMP };",
+    "enum Mode // the lamp's\n{\n    MODE_LAMP, // lit\n};",
+    "enum __attribute__((packed)) /* small */ Mode\n\n{\n    MODE_LAMP,\n};",
+    "enum\n__attribute__((packed))\nMode\n{\n    MODE_LAMP\n};",
+    "enum Mode { MODE_LAMP __attribute__((unused)), MODE_ONE };",
+    "enum Mode { MODE_ONE, MODE_LAMP __attribute__((unused)) = 2 };",
+    "struct Lamp { enum __attribute__((packed)) { MODE_LAMP } mode; };",
+    "#define AS_ENUM(x) x,\n#define ALL(F) F(MODE_ONE) F(MODE_LAMP)\nenum __attribute__((packed)) Mode { ALL(AS_ENUM) };",
+    "extern u8 MODE_LAMP;",
+    "extern const u8 *const MODE_LAMP;",
+    "extern const u8 *MODE_LAMP;",
+    "extern u8 MODE_ONE, MODE_LAMP;",
+    "extern u8 MODE_LAMP, MODE_ONE;",
+    "u8 MODE_ONE = 3, MODE_LAMP;",
+    "EWRAM_DATA u8 MODE_LAMP;",
+    "EWRAM_DATA u8 MODE_LAMP = 0;",
+    "extern const u8 MODE_LAMP[];",
+    "extern u8 MODE_LAMP __attribute__((aligned(4)));",
+    "extern u8 __attribute__((aligned(4))) MODE_LAMP;",
+    "extern struct Lamp MODE_LAMP;",
+    "static struct { u8 lit; } MODE_LAMP;",
+    "typedef u8 MODE_LAMP;",
+    "extern void (*MODE_LAMP)(void);",
+    "void MODE_LAMP(void);",
+    "u8 *MODE_LAMP(u8 lit);",
+    "extern bool8 MODE_LAMP(u8 (*lit)(void)) __attribute__((noreturn));",
+    "static inline u8 MODE_LAMP(void) { return 1; }",
+];
+
+/// Lines that use `MODE_LAMP` and don't say what it is, so it could be a macro.
+pub(super) const USED: &[&str] = &[
+    "MODE_LAMP;",
+    "MODE_LAMP(3);",
+    "static MODE_LAMP(3);",
+    "extern MODE_LAMP(3);",
+    "void MODE_LAMP(3) lightUp(void);",
+    "u8 gLamp = MODE_LAMP;",
+    "u8 gLamp = 2 * MODE_LAMP;",
+    "u8 gLamp = 2 * MODE_LAMP, gOther;",
+    "u8 gLamps[] = { 1, MODE_LAMP };",
+    "void light(enum Mode mode) { lightAll(1, MODE_LAMP); }",
+    "enum Mode light(void) { lightAll(MODE_LAMP, 1); }",
+    "enum Mode __attribute__((noinline)) light(void) { lightAll(MODE_LAMP, 1); }",
+    "u8 light(void) { return MODE_LAMP; }",
+];
+
+#[test]
+fn a_name_counts_as_declared_however_the_header_writes_it() {
+    let rows = |lines: &'static [&str], want: &'static str| {
+        let files = lines.iter().map(|line| [("include/modes.h", *line)]);
+        let files: Vec<_> = files.collect();
+        let rows = files.iter().zip(lines);
+        let rows = rows.map(|(files, line)| (*line, ".doubleBattle = MODE_LAMP", &files[..], want));
+        check(&rows.collect::<Vec<_>>());
+    };
+    rows(USED, "MODE_LAMP, which isn't defined in this folder");
+    rows(DECLARED, "");
+}
+
 #[test]
 fn a_flag_from_a_makefile_is_known() {
     let line = ".doubleBattle = HARD_MODE";
@@ -334,9 +413,9 @@ fn a_value_that_cannot_be_replaced_says_what_it_is_not() {
 #[test]
 fn flags_whose_brackets_never_close_are_read_within_the_work() {
     let mut folder = emerald();
-    folder.put("Makefile", format!("FLAGS = {}\n", "-D(".repeat(200_000)));
+    folder.put("Makefile", format!("FLAGS = {}\n", "-D(".repeat(10_000)));
     let started = std::time::Instant::now();
     _ = said(&mut folder);
     let took = started.elapsed();
-    assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
+    assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
 }

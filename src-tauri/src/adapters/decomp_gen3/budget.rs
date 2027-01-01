@@ -40,6 +40,11 @@ impl Budget {
         take(&self.for_one) && take(&self.left)
     }
 
+    /// Whether the line, or the whole edit, has nothing left.
+    pub fn is_spent(&self) -> bool {
+        self.for_one.get() == 0 || self.ran_out()
+    }
+
     /// Whether the whole edit has nothing left.
     pub fn ran_out(&self) -> bool {
         self.left.get() == 0

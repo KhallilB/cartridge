@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::c_scan::{is_word, Built, CSource};
-use super::labels::words;
+use super::commands::is_set;
+use super::labels::{first_word, words};
 use super::layout::ALL_SCRIPTS;
 use super::problem::{problem, Details};
 use super::script_files::ScriptFiles;
@@ -15,7 +16,7 @@ use crate::sdk::{AuthoringDiagnostic, DiagnosticSeverity, WorkspaceResult};
 pub(super) const MOST_FILES: usize = 8_000;
 pub(super) const MOST_FOLDERS: usize = 1_000;
 const DEEPEST_FOLDER: usize = 16;
-const MOST_BYTES: usize = 128 * 1024 * 1024;
+const MOST_BYTES: usize = 96 * 1024 * 1024;
 
 /// The text of the project: the one place every search for a use looks in.
 #[derive(Debug, Default)]
@@ -128,7 +129,7 @@ pub(super) fn unseen(
     let mut notes: Vec<_> = names.iter().take(1).map(|name| incomplete(name)).collect();
     notes.retain(|_| texts.incomplete);
     for name in names {
-        let Some(file) = made.maker(name) else {
+        let Some(file) = made.maker(source.macros()?, name) else {
             continue;
         };
         let message = format!("{file} joins parts into names, and one could be {name}.");
@@ -148,21 +149,25 @@ fn names_in<'n>(
     defined: bool,
 ) -> BTreeSet<&'n str> {
     let known = |word: &str| names.get(word).copied();
-    let maybe: BTreeSet<_> = names.iter().copied().filter(|n| text.contains(n)).collect();
-    if !path.ends_with(".json") && text.contains("asm") {
-        let in_asm = in_asm(text);
-        let used: BTreeSet<_> = words(&in_asm).filter_map(known).collect();
-        if !used.is_empty() {
-            return used
-                .into_iter()
-                .chain(in_code(text, names, maybe, defined))
-                .collect();
-        }
+    // Looking for each of many names would read the text as often.
+    let maybe: BTreeSet<_> = match names.len() {
+        0..=8 => names.iter().copied().filter(|n| text.contains(n)).collect(),
+        _ => words(text).filter_map(known).collect(),
+    };
+    let is_json = path.ends_with(".json");
+    let mut lines = String::new();
+    if !is_json && text.contains("asm") {
+        lines = in_asm(text);
     }
-    if maybe.is_empty() {
-        return maybe;
+    if path.ends_with(".h") && !maybe.is_empty() {
+        lines += &in_macros(text);
     }
-    if path.ends_with(".json") {
+    let used: BTreeSet<_> = words(&lines).filter_map(known).collect();
+    if !used.is_empty() {
+        let in_code = in_code(text, names, maybe, defined);
+        return used.into_iter().chain(in_code).collect();
+    }
+    if is_json {
         return words(text).filter_map(known).collect();
     }
     in_code(text, names, maybe, defined)
@@ -190,6 +195,19 @@ fn in_code<'n>(
         all.into_iter().skip(if defines { 2 } else { 0 })
     });
     used.filter_map(known).collect()
+}
+
+/// The lines of a header that are for the assembler, where quotes hold no text.
+fn in_macros(text: &str) -> String {
+    let mut depth = 0_usize;
+    let inside = text.split_inclusive('\n').filter(|line| {
+        let (word, _) = first_word(line);
+        depth += usize::from(word.eq_ignore_ascii_case(".macro"));
+        let inside = depth > 0 || is_set(word);
+        depth = depth.saturating_sub(usize::from(word.eq_ignore_ascii_case(".endm")));
+        inside
+    });
+    inside.collect()
 }
 
 /// The assembly inside each `asm("...")` of a C file, with strings next to each other as one.

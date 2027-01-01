@@ -58,6 +58,13 @@ impl<'m> Writer<'m> {
         enough
     }
 
+    /// Whether there is work left to put these arguments in place.
+    fn fits(&mut self, found: &Macro, args: &[String]) -> bool {
+        let letters = args.iter().map(String::len).sum::<usize>() + found.args.len();
+        let times = found.body.matches('\\').count();
+        self.spend(found.body.len() + letters.saturating_mul(times))
+    }
+
     fn keep(&mut self, filled: Filled) -> String {
         self.counts |= filled.counts;
         if let Some(joined) = &mut self.joined {
@@ -66,12 +73,20 @@ impl<'m> Writer<'m> {
         filled.text
     }
 
+    /// A file's text with each list and repeated part written out, and whether that is all of it.
+    pub fn file(macros: &'m Macros, path: &'m str, text: &str) -> (String, bool) {
+        macros.budget.start();
+        let mut writer = Self::new(macros, path, false);
+        (writer.unrolled(text).into_owned(), !writer.unclear)
+    }
+
     /// The text with each list and repeated part written out.
     pub fn unrolled<'t>(&mut self, text: &'t str) -> Cow<'t, str> {
         if !text.contains(".irp") && !text.contains(".rept") {
             return text.into();
         }
-        if self.deep >= MOST_DEEP || !self.spend(text.len()) {
+        // The text of a file itself is read once.
+        if self.deep > 0 && (self.deep >= MOST_DEEP || !self.spend(text.len())) {
             self.unclear = true;
             return text.into();
         }
@@ -118,8 +133,9 @@ impl<'m> Writer<'m> {
             letters.push("");
         }
         let mut out = String::new();
+        let times = body.matches('\\').count();
         for given in letters {
-            if !self.spend(body.len() + given.len()) {
+            if !self.spend(body.len() + given.len() * times) {
                 break;
             }
             let filled = fill(&body, &mut |arg, _| (arg == *name).then(|| given.into()));
@@ -237,11 +253,12 @@ impl<'m> Writer<'m> {
                 (Kind::Call, Some((args, _))) => self.c_filled(found, args),
                 (Kind::Call, None) => continue,
                 _ if !shown => continue,
-                _ => fill(&found.body, &mut |_, _| None),
+                _ if !self.spend(found.body.len()) => break,
+                _ => Some(fill(&found.body, &mut |_, _| None)),
             };
-            if !self.spend(filled.text.len()) {
+            let Some(filled) = filled else {
                 break;
-            }
+            };
             let from = std::mem::replace(&mut self.file, &found.file);
             let text = self.keep(filled);
             self.inside.push(name);
@@ -275,13 +292,16 @@ impl<'m> Writer<'m> {
     }
 
     /// A C macro's text with what it is given, which is written out first unless it is joined.
-    fn c_filled(&mut self, found: &'m Macro, args: &[String]) -> Filled {
+    fn c_filled(&mut self, found: &'m Macro, args: &[String]) -> Option<Filled> {
         let shown = match self.macros.joins.contains(&found.name) {
             true => self.in_full(args),
             false => args.iter().map(|arg| self.one_way(arg)).collect(),
         };
-        fill(&found.body, &mut |name, joined| {
-            found.given(if joined { args } else { &shown }, name)
+        let fits = self.fits(found, args) && self.fits(found, &shown);
+        fits.then(|| {
+            fill(&found.body, &mut |name, joined| {
+                found.given(if joined { args } else { &shown }, name)
+            })
         })
     }
 
@@ -308,14 +328,12 @@ impl<'m> Writer<'m> {
         let Some(found) = call.made else {
             return Vec::new();
         };
-        let letters = call.args.iter().map(String::len).sum::<usize>();
-        let times = found.body.matches('\\').count();
-        if !self.spend(found.body.len() + letters.saturating_mul(times)) {
-            return Vec::new();
-        }
         self.file = &found.file;
         let args = self.worked_out(found, &call.args);
         let args = self.for_joining(found, &args);
+        if !self.fits(found, &args) {
+            return Vec::new();
+        }
         let filled = fill(&found.body, &mut |name, _| found.given(&args, name));
         let mut text = self.keep(filled);
         if text.contains(".macro") {

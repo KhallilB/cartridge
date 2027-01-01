@@ -16,7 +16,8 @@ pub(super) struct Numbers(Vec<(i64, i64)>);
 /// What has been worked out already, so a long list is counted once.
 #[derive(Debug, Default)]
 pub(super) struct Counted {
-    names: BTreeMap<String, Option<Numbers>>,
+    /// With how deep the search was, as one that fails there may not from further out.
+    names: BTreeMap<String, (Option<Numbers>, usize)>,
     enums: BTreeMap<usize, Vec<Option<Numbers>>>,
 }
 
@@ -86,8 +87,10 @@ impl Symbols {
         // Long lists of `(BEFORE + 1)` are followed here, not by recursion.
         let (mut chain, mut at) = (Vec::new(), name);
         let mut found = loop {
-            if let Some(known) = self.counted.borrow().names.get(at) {
-                break known.clone();
+            if let Some((known, before)) = self.counted.borrow().names.get(at) {
+                if known.is_some() || *before <= depth {
+                    break known.clone();
+                }
             }
             chain.push(at);
             match self.one_before(at) {
@@ -107,12 +110,9 @@ impl Symbols {
         found
     }
 
-    /// A failure further in may only mean the search went too deep, so it isn't kept.
     fn keep(&self, name: &str, depth: usize, found: &Option<Numbers>) {
-        if depth == 0 || found.is_some() {
-            let mut counted = self.counted.borrow_mut();
-            counted.names.insert(name.into(), found.clone());
-        }
+        let mut counted = self.counted.borrow_mut();
+        counted.names.insert(name.into(), (found.clone(), depth));
     }
 
     /// `BEFORE`, for a name whose one value is `(BEFORE + 1)`.

@@ -1,6 +1,6 @@
 //! The game's scripts as one text, in the order its main file puts the others.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::commands::statements;
 use super::labels::{first_word, Block, ScriptFile};
@@ -13,6 +13,8 @@ pub(super) struct Order<'s> {
     /// Which file the text from each place on is from.
     from: Vec<(usize, &'s str)>,
     seen: BTreeSet<&'s str>,
+    /// Each Poryscript block, by its file and label.
+    pory: BTreeMap<(&'s str, &'s str), &'s str>,
 }
 
 impl<'s> Order<'s> {
@@ -23,6 +25,7 @@ impl<'s> Order<'s> {
             scripts,
             from: Vec::new(),
             seen: BTreeSet::new(),
+            pory: BTreeMap::new(),
         };
         order.add(root);
         // A file nothing includes comes after no other.
@@ -44,6 +47,11 @@ impl<'s> Order<'s> {
             return;
         }
         let made = file.path.ends_with(".pory").then(|| compiled(file));
+        for block in file.blocks.iter().filter(|_| made.is_some()) {
+            let text = file.masked.get(block.span.clone()).unwrap_or_default();
+            let key = (&*file.path, &*block.label);
+            self.pory.entry(key).or_insert(text);
+        }
         let file_as_built = made.as_ref().unwrap_or(file);
         let masked = without_macros(&file_as_built.masked);
         let mut at = 0;
@@ -89,15 +97,9 @@ impl<'s> Order<'s> {
     /// The lines of a block. For Poryscript those are in the file, as only its name is here.
     pub fn script(&self, block: &Block) -> String {
         let path = self.file_at(block.span.start);
-        let written = self.scripts.included(path);
-        let written = written.filter(|file| file.path.ends_with(".pory"));
-        let mut own = written.into_iter().flat_map(|file| &file.blocks);
-        let here = own.find(|b| b.label == block.label).map(|b| &b.span);
-        let text = match written.zip(here) {
-            Some((file, span)) => file.masked.get(span.clone()).map(String::from),
-            None => self.all.text.get(block.span.clone()).map(String::from),
-        };
-        text.unwrap_or_default()
+        let pory = self.pory.get(&(path, &*block.label)).copied();
+        let text = pory.or_else(|| self.all.text.get(block.span.clone()));
+        text.unwrap_or_default().into()
     }
 }
 

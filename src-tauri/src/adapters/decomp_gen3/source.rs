@@ -1,6 +1,7 @@
 //! One look at a folder: each part is read at most once per request.
 
 use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::budget::Budget;
@@ -186,8 +187,13 @@ impl<'f> Source<'f> {
                 .map_err(|_| vec![unreadable(MAP_GROUPS, 1, "a list of names was expected")])
         };
         let mut folders = Vec::new();
+        let by_name: BTreeMap<_, _> = groups
+            .members
+            .iter()
+            .map(|(k, v)| (&**k, v.get()))
+            .collect();
         for (at, group) in (0..).zip(strings(groups.raw("group_order"))?) {
-            let here = (0..).zip(strings(groups.raw(&group))?);
+            let here = (0..).zip(strings(by_name.get(&*group).copied())?);
             folders.extend(here.map(|(n, folder)| (folder, (at, n))));
         }
         let (mut maps, mut problems) = (Vec::with_capacity(folders.len()), Vec::new());

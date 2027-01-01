@@ -44,7 +44,7 @@ impl MadeNames {
     }
 
     /// The file that makes this name, or that may do.
-    pub fn maker(&self, name: &str) -> Option<&str> {
+    pub fn maker(&self, macros: &Macros, name: &str) -> Option<&str> {
         let known = self.names.get(name).map(String::as_str);
         let known = known.or_else(|| {
             let counted = self.counted.get(&without_numbers(name));
@@ -53,9 +53,11 @@ impl MadeNames {
         known.or_else(|| {
             let mut unclear = self.unclear.iter();
             let found = unclear.find(|(text, _)| {
-                let given: BTreeSet<_> = words(text).collect();
-                is_made_of(name, &|part| {
-                    given.contains(part) || self.parts.contains(part)
+                let given = macros.words_behind(text);
+                given.is_none_or(|given| {
+                    is_made_of(name, &|part| {
+                        given.contains(part) || self.parts.contains(part)
+                    })
                 })
             });
             found.map(|(_, file)| file.as_str())
@@ -109,8 +111,8 @@ impl MadeNames {
         text: &str,
     ) {
         let is_call = |name: &str| macros.in_c(name).is_some();
-        // Where each open bracket's name starts, and the outermost macro a wanted one is in.
-        let (mut open, mut from) = (Vec::<(usize, &str)>::new(), None::<(usize, usize)>);
+        // How many brackets are open, and where the outermost macro starts: any, and a wanted one.
+        let (mut open, mut outer, mut from) = (0_usize, None, None::<(usize, usize)>);
         let mut last = None::<(usize, &str)>;
         let mut add = |start: usize, end: usize| {
             let used = text.get(start..end).unwrap_or_default();
@@ -123,26 +125,31 @@ impl MadeNames {
         for (at, end) in code(text) {
             let word = text.get(at..end).unwrap_or_default();
             match word.as_bytes() {
-                [b'('] => open.push(last.take().unwrap_or((at, ""))),
+                [b'('] => {
+                    let (start, name) = last.take().unwrap_or((at, ""));
+                    if outer.is_none() && is_call(name) {
+                        outer = Some((start, open));
+                    }
+                    open += 1;
+                }
                 [b')'] => {
-                    open.pop();
-                    if let Some((start, _)) = from.filter(|(_, deep)| open.len() <= *deep) {
+                    open = open.saturating_sub(1);
+                    outer = outer.filter(|(_, deep)| *deep < open);
+                    if let Some((start, _)) = from.filter(|(_, deep)| open <= *deep) {
                         add(start, end);
                         from = None;
                     }
                     last = None;
                 }
-                [b';'] if from.is_none() => open.clear(),
+                [b';'] if from.is_none() => (open, outer) = (0, None),
                 [b, ..] if is_word(*b) => {
                     last = Some((at, word));
                     if from.is_some() || !quick.may_have(word) || !wanted.contains(word) {
                         continue;
                     }
-                    let outer = open.iter().position(|(_, name)| is_call(name));
-                    let outer = outer.and_then(|n| Some((open.get(n)?.0, n)));
                     let rest = text.get(end..).unwrap_or_default();
                     let calls = rest.trim_start().starts_with('(');
-                    from = outer.or(calls.then_some((at, open.len())));
+                    from = outer.or(calls.then_some((at, open)));
                     if from.is_none() {
                         add(at, end);
                     }

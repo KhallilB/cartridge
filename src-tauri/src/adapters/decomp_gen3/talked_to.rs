@@ -1,7 +1,7 @@
 //! Scripts that ask who the player talked to. A number there means one of the people.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::event_calls::FIRST_VARIABLE;
 use super::event_words::{is_neither, is_other_kind};
@@ -18,6 +18,8 @@ pub(super) struct TalkedTo {
     number: Option<i64>,
     /// Other variables that a script copies it to.
     copies: RefCell<BTreeSet<String>>,
+    /// What each variable is copied to.
+    copied: RefCell<BTreeMap<String, BTreeSet<String>>>,
     /// Whether the last `switch` was about who was talked to.
     asking: Cell<bool>,
 }
@@ -31,12 +33,21 @@ impl TalkedTo {
             names: macros.other_names(TALKED_TO),
             number: symbols.number(TALKED_TO),
             copies: RefCell::default(),
+            copied: RefCell::default(),
             asking: Cell::new(false),
         }
     }
 
-    pub fn copies(&self) -> BTreeSet<String> {
-        self.copies.borrow().clone()
+    /// Follows each copy to the ones made from it. Says whether that gave any new ones.
+    pub fn follow_copies(&self, macros: &Macros) -> bool {
+        let copied = self.copied.borrow();
+        let from = copied.keys().filter(|from| self.is_named(from));
+        let all = macros.closed(from.cloned().collect(), |from| {
+            let to = copied.get(from).into_iter().flatten();
+            to.map(String::as_str).collect()
+        });
+        let known = self.copies.replace(all);
+        known != *self.copies.borrow()
     }
 
     fn is_named(&self, word: &str) -> bool {
@@ -62,6 +73,16 @@ impl TalkedTo {
                 |all: BTreeSet<i64>| all.into_iter().any(|n| is_one(n) || n >= FIRST_VARIABLE);
             !has_name(word) && numbers(word).is_none_or(held)
         };
+        let copies = ["copyvar", "setorcopyvar"].contains(&&*call.name);
+        if let ([to, from, ..], true) = (args.as_slice(), copies) {
+            let mut copied = self.copied.borrow_mut();
+            for from in words(from) {
+                copied
+                    .entry(from.into())
+                    .or_default()
+                    .insert(to.to_string());
+            }
+        }
         match (&*call.name, args.as_slice()) {
             ("switch", _) => {
                 self.asking.set(at.is_some());
@@ -78,13 +99,7 @@ impl TalkedTo {
                     .map(|c| c.split(':').next().unwrap_or(c));
                 self.asking.get() && cases.any(|case| may_be(case.trim()))
             }
-            ("copyvar" | "setorcopyvar", [to, from, ..]) if named(from) => {
-                let is_new = !named(to);
-                self.copies
-                    .borrow_mut()
-                    .extend(is_new.then(|| to.to_string()));
-                false
-            }
+            (_, [_, from, ..]) if copies && named(from) => false,
             (name, _) => {
                 // What a project's own macro does with a number shows further in.
                 let says = is_neither(name) || call.made.is_none_or(|made| made.writes_numbers);

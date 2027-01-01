@@ -342,7 +342,7 @@ impl<'a> Sides<'a> {
         let mut known = self.outside;
         known.extend(self.default);
         if self.has_else || self.always_taken {
-            known.append(&mut self.shared.unwrap_or_default());
+            known.extend(self.shared.unwrap_or_default());
         }
         known
     }

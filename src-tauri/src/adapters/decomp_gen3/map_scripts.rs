@@ -16,7 +16,7 @@ use crate::sdk::WorkspaceResult;
 
 /// The scripts a map can run, in its own files and in others.
 pub(super) struct RunOn {
-    folders: Vec<String>,
+    folders: BTreeSet<String>,
     /// The text of each script in another file its own lead to, by file.
     reached: BTreeMap<String, Vec<String>>,
     /// Lines that couldn't be written out, so where they lead isn't known, with their files.
@@ -26,7 +26,9 @@ pub(super) struct RunOn {
 impl RunOn {
     /// Whether every script in the file is one of the map's own, or of the map it borrows from.
     pub fn whole(&self, path: &str) -> bool {
-        self.folders.iter().any(|f| path.starts_with(f))
+        let end = path.match_indices('/').nth(2).map(|(at, _)| at + 1);
+        end.and_then(|end| path.get(..end))
+            .is_some_and(|folder| self.folders.contains(folder))
     }
 
     /// The other scripts of a file that the map can get to.
@@ -40,7 +42,7 @@ pub(super) fn run_on(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<RunO
     let here = ids_for_events(source, map)?;
     let maps = source.maps()?.iter();
     let maps: Vec<_> = maps.filter(|m| here.contains(&m.id.as_str())).collect();
-    let mut folders = Vec::new();
+    let mut folders = BTreeSet::new();
     for map in &maps {
         let owner = owner(source, map)?;
         if let Some(missing) = map.scripts_from.as_ref().filter(|_| owner.is_none()) {
@@ -81,7 +83,10 @@ pub(super) fn run_on(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<RunO
         for block in blocks.get(label).into_iter().flatten() {
             let path = order.file_at(block.span.start);
             let text = order.script(block);
-            let shown = Writer::new(macros, path, true).unrolled(&text).into_owned();
+            let (shown, whole) = Writer::file(macros, path, &text);
+            if !whole && !source.budget.ran_out() {
+                runs.unclear.insert((path.into(), label.into()));
+            }
             let commands = Commands::read(path, &shown);
             let mut looked_up = BTreeSet::new();
             let mut visit = |word: &str| {
@@ -96,6 +101,7 @@ pub(super) fn run_on(source: &Source<'_>, map: &MapFile) -> WorkspaceResult<RunO
                 }
             };
             for command in &commands.all {
+                macros.budget.start();
                 command
                     .args
                     .iter()

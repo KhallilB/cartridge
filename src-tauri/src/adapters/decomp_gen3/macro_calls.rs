@@ -7,7 +7,10 @@ use std::rc::Rc;
 use super::budget::Budget;
 use super::c_uses::Texts;
 use super::commands::{is_set, named_value, statements, Command, Commands};
-use super::labels::{after_define, conditions, first_word, join_lines, mask_but_words, words};
+use super::event_words::{is_neither, moves_someone};
+use super::labels::{
+    after_define, conditions, first_word, join_lines, mask_but_words, mask_uses, words,
+};
 use super::macro_text::{
     c_macro, definitions, split_args, unquoted, with_marks, without_macros, Kind, Macro,
 };
@@ -63,6 +66,8 @@ pub(super) struct Macros {
     pub joins: BTreeSet<String>,
     /// Lines that may make a macro nobody could write out, with their files.
     pub unmade: BTreeSet<(String, String)>,
+    /// The macros that do more than put data in the game.
+    busy: BTreeSet<String>,
     pub budget: Rc<Budget>,
     ends: RefCell<BTreeMap<String, bool>>,
 }
@@ -82,13 +87,21 @@ impl Macros {
                 macros.add(found);
             }
             macros.add_defines(&file.path, masked);
-            for (name, value) in statements(masked).filter_map(named_value) {
-                macros.add_value(name, value);
-            }
+            macros.add_set(masked);
         }
         for (path, text) in &texts.c {
             if !path.ends_with(".json") {
                 macros.add_defines(path, &join_lines(text));
+            }
+            // A script file can include a header for its macros.
+            if path.ends_with(".h") && text.lines().any(is_for_scripts) {
+                let masked = mask_uses(text);
+                for mut found in definitions(&masked) {
+                    found.file.clone_from(path);
+                    macros.add(found);
+                }
+                let lines = masked.lines().filter(|line| is_set(first_word(line).0));
+                lines.for_each(|line| macros.add_set(line));
             }
         }
         if bare {
@@ -97,7 +110,17 @@ impl Macros {
         }
         macros.find_opens();
         macros.add_made(texts);
+        macros.find_busy();
         macros
+    }
+
+    /// Adds each value these lines give a name. One that is an argument shows when it is used.
+    fn add_set(&mut self, masked: &str) {
+        for (name, value) in statements(masked).filter_map(named_value) {
+            if !value.contains('\\') {
+                self.add_value(name, value);
+            }
+        }
     }
 
     /// Whether the macro is new.
@@ -112,7 +135,10 @@ impl Macros {
             _ => self.c.entry(found.name.clone()).or_default(),
         };
         let same = |m: &Macro| (&m.body, &m.args, m.kind) == (&found.body, &found.args, found.kind);
-        let is_new = !all.iter().any(same);
+        self.budget.start();
+        // Without the work to look, one that is here twice does no harm.
+        let may_look = all.is_empty() || self.budget.spend(all.len() * 8);
+        let is_new = !may_look || !all.iter().any(same);
         all.extend(is_new.then_some(found));
         is_new
     }
@@ -140,10 +166,42 @@ impl Macros {
         let is_open = |m: &Macro| m.kind == Kind::Call || m.joins || split_args(&m.body).len() != 1;
         let all = self.c.iter().filter(|(_, all)| all.iter().any(is_open));
         let all = all.map(|(name, _)| name.clone()).collect();
-        self.opens = reaching(&[&self.c], all);
+        self.opens = reaching(&[&self.c], all, &all_words);
         let all = self.c.iter().filter(|(_, all)| all.iter().any(|m| m.joins));
         let all = all.map(|(name, _)| name.clone()).collect();
-        self.joins = reaching(&[&self.c], all);
+        self.joins = reaching(&[&self.c], all, &all_words);
+    }
+
+    fn find_busy(&mut self) {
+        let is_busy = |name: &str, found: &Macro| {
+            commands_of(found).any(|(word, rest)| {
+                let word = word.to_ascii_lowercase();
+                (asks(&word) && !asks(name))
+                    || (word.contains("copyvar") && !rest.contains('\\'))
+                    || moves_someone(&word)
+                    || word.contains("warp")
+                    || !(word.starts_with('.') || word == "map")
+                        && !is_neither(&word)
+                        && self.get(&word).next().is_none()
+            })
+        };
+        let all = self.assembler.iter().chain(&self.c);
+        let all = all.filter(|(name, all)| all.iter().any(|found| is_busy(name, found)));
+        let all = all.map(|(name, _)| name.clone()).collect();
+        // A command can also come after a `;` in what an argument stands for.
+        let has_line = |word: &&str| {
+            let all = self.c.get(*word).into_iter().flatten();
+            all.into_iter().any(|m| m.body.contains(';'))
+        };
+        self.busy = reaching(&[&self.assembler, &self.c], all, &|found| {
+            let commands = commands_of(found).map(|(word, _)| word);
+            commands.chain(found.words().filter(has_line)).collect()
+        });
+    }
+
+    /// Whether a macro does more than put data in the game, or may do.
+    pub fn is_busy(&self, call: &Call<'_>) -> bool {
+        call.made.is_some() && self.busy.contains(&call.name)
     }
 
     /// Adds each macro and value that another macro makes.
@@ -151,25 +209,44 @@ impl Macros {
         for _ in 0..MOST_ROUNDS {
             let makes = |(_, all): &(&String, &Vec<Macro>)| all.iter().any(makes_more);
             let makers = self.assembler.iter().filter(makes);
-            let makers = makers
-                .map(|(name, _)| name.clone())
-                .collect::<BTreeSet<_>>();
+            let mut makers: BTreeSet<_> = makers.map(|(name, _)| name.clone()).collect();
             if makers.is_empty() {
                 return;
             }
-            let makers = reaching(&[&self.assembler, &self.c], makers);
+            // A command whose name is joined could be any of them.
+            let is_joined = |line: &str| {
+                let word = line.split_whitespace().next();
+                word.is_some_and(|word| word.contains('\\'))
+            };
+            let joins = |found: &Macro| statements(&found.body).any(is_joined);
+            let joins = self
+                .assembler
+                .iter()
+                .filter(|(_, all)| all.iter().any(joins));
+            makers.extend(joins.map(|(name, _)| name.clone()));
+            let makers = reaching(&[&self.assembler, &self.c], makers, &all_words);
             let (mut made, mut values, mut unmade) = (Vec::new(), Vec::new(), BTreeSet::new());
             for file in &texts.scripts.files {
                 let text = without_macros(&file.masked);
+                let (text, _) = Writer::file(self, &file.path, &text);
                 let own = Commands::read(&file.path, &text);
-                let leads = |c: &&Command<'_>| makers.contains(&*c.name.to_ascii_lowercase());
+                let is_maker = |word: &str| {
+                    makers.contains(word) || makers.contains(&word.to_ascii_lowercase())
+                };
+                // A list in C is given the macro to use.
+                let leads = |c: &&Command<'_>| {
+                    is_maker(c.name) || c.args.iter().flat_map(|arg| words(arg)).any(is_maker)
+                };
                 for command in own.all.iter().filter(leads) {
                     let mut writer = Writer::new(self, &file.path, false);
+                    let mut named = true;
                     let found = self.each(&mut writer, command, &mut |call| {
-                        values.extend(value_of(call));
+                        let value = value_of(call);
+                        named &= value.iter().all(|(_, value)| !value.contains('\\'));
+                        values.extend(value);
                         None
                     });
-                    let named = writer.made.iter().all(|m| !m.name.contains('\\'));
+                    named &= writer.made.iter().all(|m| !m.name.contains('\\'));
                     if found == Found::Unclear || !named {
                         unmade.insert((file.path.clone(), command.name.to_string()));
                     }
@@ -223,29 +300,60 @@ impl Macros {
                 parts.extend(words(&found.body));
             }
         }
-        (reaching(&[&self.assembler, &self.c], names), parts)
+        let both = [&self.assembler, &self.c];
+        (reaching(&both, names, &all_words), parts)
     }
 
     /// Every name that stands for one of these, however many names it goes through.
     pub fn other_names(&self, name: &str) -> BTreeSet<String> {
-        let mut all = BTreeSet::from([name.to_string()]);
-        loop {
-            let leads = |values: &BTreeSet<String>| {
-                values
-                    .iter()
-                    .flat_map(|v| words(v))
-                    .any(|w| all.contains(w))
-            };
-            let new = self
-                .values
-                .iter()
-                .filter(|(name, values)| !all.contains(*name) && leads(values));
-            let new: Vec<_> = new.map(|(name, _)| name.clone()).collect();
-            if new.is_empty() {
-                return all;
+        let mut named = BTreeMap::<&str, Vec<&str>>::new();
+        for (name, values) in &self.values {
+            for word in values.iter().flat_map(|value| words(value)) {
+                named.entry(word).or_default().push(name);
             }
-            all.extend(new);
         }
+        self.closed([name.to_string()].into(), |name| {
+            named.remove(name).unwrap_or_default()
+        })
+    }
+
+    /// These names, and each one `next` gives for a name that is already in.
+    pub fn closed<'n>(
+        &self,
+        from: BTreeSet<String>,
+        mut next: impl FnMut(&str) -> Vec<&'n str>,
+    ) -> BTreeSet<String> {
+        let mut left: Vec<_> = from.iter().cloned().collect();
+        let mut all = from;
+        while let Some(name) = left.pop() {
+            self.budget.start();
+            if !self.budget.spend(name.len()) {
+                break;
+            }
+            for new in next(&name) {
+                if all.insert(new.into()) {
+                    left.push(new.into());
+                }
+            }
+        }
+        all
+    }
+
+    /// Every word these words can turn into. `None` when that is too much to follow.
+    pub fn words_behind<'w>(&'w self, text: &'w str) -> Option<BTreeSet<&'w str>> {
+        self.budget.start();
+        let (mut all, mut left) = (BTreeSet::new(), words(text).collect::<Vec<_>>());
+        while let Some(word) = left.pop() {
+            if all.insert(word) {
+                if !self.budget.spend(word.len()) {
+                    return None;
+                }
+                left.extend(self.get(word).flat_map(Macro::words));
+                let values = self.values.get(word).into_iter().flatten();
+                left.extend(values.flat_map(|value| words(value)));
+            }
+        }
+        Some(all)
     }
 
     /// Everything a word can stand for, following each name `known` doesn't stop at.
@@ -322,27 +430,25 @@ impl Macros {
     /// Whether a script always stops at this command. Each name is worked out once.
     pub fn stops(&self, name: &str) -> bool {
         let mut known = self.ends.borrow_mut();
-        let (mut path, mut open) = (vec![name.to_string()], BTreeSet::new());
-        while let Some(at) = path.last() {
-            if known.contains_key(at) {
-                open.remove(at);
-                path.pop();
+        if let Some(known) = known.get(name) {
+            return *known;
+        }
+        // Each one being looked at, its last words, and how many of those are done.
+        let mut path = vec![(name.to_string(), self.last_words(name), 0)];
+        while let Some((at, last, done)) = path.last_mut() {
+            if let Some(next) = last.as_ref().and_then(|last| last.get(*done).copied()) {
+                *done += 1;
+                // One that leads back to itself never gets to an ending.
+                if !known.contains_key(next) {
+                    known.insert(next.to_string(), false);
+                    path.push((next.to_string(), self.last_words(next), 0));
+                }
                 continue;
             }
-            open.insert(at.clone());
-            let last = self.last_words(at);
-            // One that leads back to itself never gets to an ending.
-            let next = last
-                .iter()
-                .flatten()
-                .find(|w| !known.contains_key(**w) && !open.contains(**w));
-            if let Some(next) = next {
-                path.push(next.to_string());
-                continue;
-            }
-            let ends = |all: Vec<&str>| all.iter().all(|w| known.get(*w).copied().unwrap_or(false));
-            let answer = is_ending(at) || last.is_some_and(ends);
+            let ends = |all: &Vec<&str>| all.iter().all(|w| known.get(*w) == Some(&true));
+            let answer = is_ending(at) || last.as_ref().is_some_and(ends);
             known.insert(at.clone(), answer);
+            path.pop();
         }
         known.get(name).copied().unwrap_or(false)
     }
@@ -403,7 +509,7 @@ impl Macros {
             inside.iter_mut().for_each(|call| call.in_warp = in_warp);
             left.extend(inside.into_iter().rev().map(|call| (call, deep + 1)));
         }
-        if writer.unclear {
+        if writer.unclear || self.budget.is_spent() {
             Found::Unclear
         } else {
             Found::No
@@ -425,9 +531,32 @@ impl Macros {
     pub fn calls(&self, command: &Command<'_>) -> Vec<Call<'_>> {
         match self.assembler(command.name) {
             None => vec![call(None, command)],
-            Some(all) => all.iter().map(|m| call(Some(m), command)).collect(),
+            Some(all) => {
+                let fits = |m: &&Macro| self.budget.spend(m.args.len() * command.args.len());
+                let all = all.iter().take_while(fits);
+                all.map(|m| call(Some(m), command)).collect()
+            }
         }
     }
+}
+
+/// The first word of each line that does something, and what follows it.
+fn commands_of(found: &Macro) -> impl Iterator<Item = (&str, &str)> {
+    statements(&found.body)
+        .map(first_word)
+        .filter(puts_something)
+}
+
+/// Whether the game's own command of this name compares something, or goes on if it is so.
+fn asks(name: &str) -> bool {
+    let all = ["compare", "goto_if", "call_if", "switch", "case"];
+    all.iter().any(|start| name.starts_with(start))
+}
+
+/// Whether a header's line is for the assembler, such as `.macro` or `.set`.
+fn is_for_scripts(line: &str) -> bool {
+    let (word, _) = first_word(line);
+    word.eq_ignore_ascii_case(".macro") || is_set(word)
 }
 
 /// The last command of a macro, unless a build may leave it out.
@@ -435,9 +564,8 @@ fn last_word(found: &Macro) -> Option<&str> {
     if found.body.lines().any(|line| conditions(line) > 0) {
         return None;
     }
-    let all = statements(&found.body).map(first_word);
     let mut last = None;
-    for (word, _) in all.filter(puts_something) {
+    for (word, _) in commands_of(found) {
         if word.starts_with(".if") {
             return None;
         }
@@ -452,11 +580,12 @@ fn is_ending(name: &str) -> bool {
     ENDINGS.contains(&name) || specs.any(|s| s.terminates_block && s.mnemonic == name)
 }
 
-/// Whether using a macro makes another one, or gives a name it is given a value.
+/// Whether using a macro makes another one, or gives a name a value it is given.
 fn makes_more(found: &Macro) -> bool {
     let names = |line: &str| {
         let line = line.trim_start();
-        let set = named_value(line).is_some_and(|(name, _)| name.contains('\\'));
+        let set = named_value(line)
+            .is_some_and(|(name, value)| name.contains('\\') || value.contains('\\'));
         set || (line.starts_with('\\') && line.contains('='))
     };
     found.body.contains(".macro")
@@ -473,14 +602,23 @@ fn value_of(call: &Call<'_>) -> Option<(String, String)> {
     Some((call.name.clone(), value.into()))
 }
 
+fn all_words(found: &Macro) -> Vec<&str> {
+    found.words().collect()
+}
+
 /// These macros, and every one that names one of them or leads to one that does.
-fn reaching(all: &[&BTreeMap<String, Vec<Macro>>], from: BTreeSet<String>) -> BTreeSet<String> {
+/// `leads` gives the names a macro has in it.
+fn reaching(
+    all: &[&BTreeMap<String, Vec<Macro>>],
+    from: BTreeSet<String>,
+    leads: &dyn Fn(&Macro) -> Vec<&str>,
+) -> BTreeSet<String> {
     if from.is_empty() {
         return from;
     }
     let mut callers = BTreeMap::<&str, Vec<&str>>::new();
     for (name, found) in all.iter().flat_map(|all| all.iter()) {
-        for word in found.iter().flat_map(Macro::words) {
+        for word in found.iter().flat_map(leads) {
             let known = |word: &str| all.iter().find_map(|all| Some(all.get_key_value(word)?.0));
             if let Some(word) = known(word).or_else(|| known(&word.to_ascii_lowercase())) {
                 callers.entry(word).or_default().push(name);
@@ -542,8 +680,13 @@ fn call<'m>(made: Option<&'m Macro>, command: &Command<'_>) -> Call<'m> {
     while args.last().is_some_and(String::is_empty) {
         args.pop();
     }
+    // A name that is given a value keeps its case.
+    let name = match args.first() {
+        Some(value) if value.starts_with('=') => command.name.into(),
+        _ => command.name.to_ascii_lowercase(),
+    };
     Call {
-        name: command.name.to_ascii_lowercase(),
+        name,
         args,
         made,
         written: false,
@@ -557,17 +700,30 @@ fn in_angles(rest: &str) -> Vec<&str> {
     if !rest.contains('>') || !split_args(rest).iter().any(|arg| starts(arg)) {
         return Vec::new();
     }
-    let (mut all, mut left) = (Vec::new(), rest);
-    while let Some(first) = split_args(left).first().copied() {
-        let at = first.as_ptr() as usize - left.as_ptr() as usize;
-        let end = left.find('>').filter(|_| starts(first));
-        let (arg, end) = match end {
-            Some(end) => (left.get(at + 1..end), end + 1),
-            None => (Some(first), at + first.len()),
-        };
-        all.extend(arg);
-        left = left.get(end..).unwrap_or_default().trim_start();
-        left = left.strip_prefix(',').unwrap_or(left);
+    // In quotes nothing is split, so each pair stands for quotes of the same length.
+    let (mut shown, mut before) = (String::with_capacity(rest.len()), b',');
+    let (mut left, mut all) = (rest, Vec::new());
+    while let Some(letter) = left.chars().next() {
+        let end = left.find('>').filter(|_| letter == '<' && before == b',');
+        let end = end.map_or(letter.len_utf8(), |end| end + 1);
+        let (part, after) = left.split_at_checked(end).unwrap_or((left, ""));
+        if end > 1 && letter == '<' {
+            shown.push('"');
+            shown.extend(std::iter::repeat_n('_', end - 2));
+            shown.push('"');
+        } else {
+            shown.push_str(part);
+        }
+        if !letter.is_whitespace() {
+            before = if letter == '<' { b',' } else { letter as u8 };
+        }
+        left = after;
+    }
+    for arg in split_args(&shown) {
+        let at = arg.as_ptr() as usize - shown.as_ptr() as usize;
+        let arg = rest.get(at..at + arg.len()).unwrap_or_default();
+        let inside = arg.strip_prefix('<').and_then(|a| a.strip_suffix('>'));
+        all.push(inside.unwrap_or(arg));
     }
     all
 }

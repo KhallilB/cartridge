@@ -3,16 +3,16 @@
 use super::event_macros::FULL;
 use super::*;
 
-const MAIN: &str = "data/event_scripts.s";
+pub(super) const MAIN: &str = "data/event_scripts.s";
 const SCRIPTS: &str = "data/maps/HollowFen/scripts.inc";
 pub(super) const MACROS: &str = "asm/macros/event.inc";
 const EXTRA: &str = "data/extra.s";
-const UNSURE: &str = "SCRIPT_USE_NOT_CHECKED";
-const JOINED: &str = "NAME_MAY_BE_JOINED";
+pub(super) const UNSURE: &str = "SCRIPT_USE_NOT_CHECKED";
+pub(super) const JOINED: &str = "NAME_MAY_BE_JOINED";
 
 /// What is added to files, by path. `HERE` stands for the script the fen's keeper runs.
 pub(super) type Added<'a> = &'a [(&'a str, &'a str)];
-const HERE: &str = "here";
+pub(super) const HERE: &str = "here";
 
 /// Nothing uses the tower's last door, and both people on the fen have names.
 pub(super) fn folder(added: Added<'_>) -> Folder {
@@ -47,7 +47,7 @@ fn told(folder: &mut Folder, change: &AuthoringMutation) -> Vec<String> {
 }
 
 /// Runs every row before failing, so one run shows each form that is missed.
-fn check(change: &AuthoringMutation, rows: &[(&str, Added<'_>, &[&str])]) {
+pub(super) fn check(change: &AuthoringMutation, rows: &[(&str, Added<'_>, &[&str])]) {
     let wrong = rows.iter().filter_map(|(what, added, want)| {
         let got = answer(added, change);
         (got != *want).then(|| format!("{what}: {got:?}, not {want:?}"))
@@ -56,7 +56,7 @@ fn check(change: &AuthoringMutation, rows: &[(&str, Added<'_>, &[&str])]) {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-fn rename(to: &str) -> AuthoringMutation {
+pub(super) fn rename(to: &str) -> AuthoringMutation {
     let change = [("local_id", text(to))];
     update("map_events", "MAP_HOLLOW_FEN:1", change)
 }

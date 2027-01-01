@@ -1,14 +1,12 @@
 //! How much work an edit takes when a project's macros could go on forever.
 
 use super::event_macros::FULL;
-use super::every_use::{folder, MACROS};
+use super::every_use::{folder, HERE, MACROS, UNSURE};
 use super::*;
 use crate::adapters::decomp_gen3::source::Source;
 use crate::adapters::decomp_gen3::stage_records;
 
 const STOPPED: &str = "MACROS_NOT_FOLLOWED";
-const UNSURE: &str = "SCRIPT_USE_NOT_CHECKED";
-const HERE: &str = "here";
 
 /// What an edit says, and the share of its work it used.
 fn staged(folder: &Folder, change: &AuthoringMutation) -> (Vec<String>, f64) {
@@ -188,6 +186,73 @@ fn a_line_of_a_million_minus_signs_is_read_once() {
     let folder = folder(&[(HERE, &line)]);
     let (_, share) = staged(&folder, &delete("map_events", "MAP_HOLLOW_FEN:0"));
     assert!(share < 0.05, "took {share}");
+}
+
+#[test]
+fn long_chains_of_names_are_followed_once() {
+    let backwards =
+        |n: usize, one: &dyn Fn(usize) -> String| -> String { (0..n).rev().map(one).collect() };
+    let names = |n: usize| {
+        let all = backwards(n, &|n| format!("#define WHO_{} WHO_{n}\n", n + 1));
+        format!("{all}#define WHO_0 VAR_LAST_TALKED\n")
+    };
+    let sums = |n: usize| {
+        let all = backwards(n, &|n| format!("#define WHO_{} (WHO_{n} + 1)\n", n + 1));
+        format!("{all}#define WHO_0 VAR_LAST_TALKED\n")
+    };
+    let copies = |n: usize| {
+        let all = backwards(n, &|n| format!("\tcopyvar WHO_{}, WHO_{n}\n", n + 1));
+        format!("{all}\tcopyvar WHO_0, VAR_LAST_TALKED\n")
+    };
+    let took = |n: usize, header: &str, script: &str| {
+        let lines = format!("{script}\tcompare WHO_{n}, 2\n");
+        let folder = folder(&[("include/who.h", header), (HERE, &lines)]);
+        let (said, share) = staged(&folder, &delete("map_events", "MAP_HOLLOW_FEN:0"));
+        assert_eq!(said, [UNSURE, "IDS_MOVED"]);
+        share
+    };
+    type Made<'a> = &'a dyn Fn(usize) -> String;
+    let nothing: Made<'_> = &|_| String::new();
+    let rows: [(&str, Made<'_>, Made<'_>); 3] = [
+        ("names", &names, nothing),
+        ("sums", &sums, nothing),
+        ("copies", nothing, &copies),
+    ];
+    for (what, header, script) in rows {
+        let of = |n: usize| took(n, &header(n), &script(n));
+        let (some, many) = (of(2_000), of(20_000));
+        assert!(many > 0.0002, "{what}: the work isn't counted");
+        assert!(many < some * 12.0, "{what}: {some}, then {many}");
+    }
+}
+
+#[test]
+fn a_name_with_thousands_of_meanings_is_taken_from_the_work() {
+    let many = |one: &dyn Fn(usize) -> String| (0..30_000).map(one).collect::<String>();
+    let macros = many(&|n| format!("\t.macro m\n\tnop{n}\n\t.endm\n"));
+    let lines = "\tm\n".repeat(30_000);
+    let args = many(&|n| format!("a{n}, "));
+    let wide = format!("\t.macro m {args}z\n\tnop\n\t.endm\n");
+    let named = format!("\tm {}\n", many(&|n| format!("a{n}=1, "))).repeat(20);
+    for (what, macros, lines) in [("meanings", &macros, &lines), ("arguments", &wide, &named)] {
+        let folder = folder(&[(MACROS, macros), (HERE, lines)]);
+        let (said, _) = with_only(0.05, &folder, &every_edit()[1]);
+        assert!([STOPPED, UNSURE].contains(&&*said[0]), "{what}: {said:?}");
+    }
+}
+
+#[test]
+fn a_line_after_one_that_never_ends_still_says_where_it_goes() {
+    let forever = "\t.macro grow x\n\tgrow \\x\\x\n\t.endm\n";
+    let far = "Far::\n\tremoveobject 2\n\tend\n";
+    let folder = folder(&[
+        (MACROS, forever),
+        ("data/scripts/far.inc", far),
+        ("data/scripts/next.inc", "\t.set NEXT, Far\n"),
+        (HERE, "\tgrow 7\n\tcall NEXT\n"),
+    ]);
+    let (said, _) = staged(&folder, &delete("map_events", "MAP_HOLLOW_FEN:0"));
+    assert_eq!(said, ["PERSON_IN_USE"]);
 }
 
 #[test]

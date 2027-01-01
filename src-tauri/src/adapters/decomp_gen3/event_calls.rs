@@ -41,7 +41,10 @@ enum Place {
 /// The maps a question is about, by every name and number they have.
 pub(super) struct Here<'s> {
     maps: Vec<&'s MapFile>,
-    all: &'s [MapFile],
+    /// What these maps are called.
+    here: BTreeSet<&'s str>,
+    /// What every map is called.
+    ids: BTreeSet<&'s str>,
     symbols: &'s Symbols,
     pub macros: &'s Macros,
     pub talked_to: TalkedTo,
@@ -58,11 +61,13 @@ impl<'s> Here<'s> {
     pub fn of(source: &'s Source<'_>, map: &MapFile) -> WorkspaceResult<Self> {
         let ids = ids_for_events(source, map)?;
         let all = source.maps()?;
-        let maps = all.iter().filter(|m| ids.contains(&m.id.as_str()));
+        let here: BTreeSet<_> = ids.into_iter().collect();
+        let maps = all.iter().filter(|m| here.contains(m.id.as_str()));
         let (symbols, macros) = (source.symbols()?, source.macros()?);
         Ok(Self {
             maps: maps.collect(),
-            all,
+            here,
+            ids: all.iter().map(|m| m.id.as_str()).collect(),
             symbols,
             macros,
             talked_to: TalkedTo::of(macros, symbols),
@@ -75,8 +80,8 @@ impl<'s> Here<'s> {
 
     /// Whether these words name one of the maps, however they are written.
     fn named(&self, own: &Commands<'_>, arg: &str) -> Place {
-        let is_id = |word: &str| self.all.iter().any(|m| m.id == word);
-        let is_here = |word: &str| self.maps.iter().any(|m| m.id == word);
+        let is_id = |word: &str| self.ids.contains(word);
+        let is_here = |word: &str| self.here.contains(word);
         // `MAP_NUM(PLACE)` leaves out the `MAP_`.
         let short = ["MAP_GROUP", "MAP_NUM"].iter().any(|f| arg.contains(f));
         // An argument nobody filled in could be any map.
@@ -99,7 +104,7 @@ impl<'s> Here<'s> {
     /// Like `named`, where a command takes a map: a plain number is one too.
     fn at(&self, own: &Commands<'_>, arg: &str) -> Place {
         let named = self.named(own, arg);
-        let is_id = |word: &str| self.all.iter().any(|m| m.id == word);
+        let is_id = |word: &str| self.ids.contains(word);
         let ids = || self.macros.meanings(own, arg, &is_id);
         if named != Place::Elsewhere || ids().into_iter().any(is_id) {
             return named;
@@ -114,20 +119,22 @@ impl<'s> Here<'s> {
 
     /// Whether two arguments are the group and the number of one of the maps.
     fn is_pair(&self, own: &Commands<'_>, group: &str, number: &str) -> bool {
-        let is = |arg: &str, n: i64| self.numbers(own, arg).is_some_and(|all| all.contains(&n));
-        let mut maps = self.maps.iter();
-        maps.any(|m| is(group, m.place.0) && is(number, m.place.1))
+        let (groups, numbers) = (self.numbers(own, group), self.numbers(own, number));
+        let (groups, numbers) = (groups.unwrap_or_default(), numbers.unwrap_or_default());
+        let mut places = self.maps.iter().map(|m| m.place);
+        places.any(|(group, n)| groups.contains(&group) && numbers.contains(&n))
     }
 
     /// Whether a command leads to this door or one after it.
     pub fn door(&self, own: &Commands<'_>, call: &Call<'_>, index: usize) -> Use {
         let args = &call.args;
         let looks_in = call.made.is_some_and(|m| !m.body.trim().is_empty());
+        let is_busy = self.macros.is_busy(call);
         if !call.is_warp() {
-            if !people_in(call).is_empty() || is_naming(&call.name) {
+            if is_naming(&call.name) || (moves(&call.name) && !is_busy) {
                 return Use::No;
             }
-            if looks_in && !is_neither(&call.name) {
+            if looks_in && (is_busy || !is_neither(&call.name)) {
                 return Use::LookInside;
             }
             let may_be = |arg: &String| match self.named(own, arg) {
@@ -146,7 +153,11 @@ impl<'s> Here<'s> {
             return if looks_in { Use::LookInside } else { Use::No };
         };
         let known = warps_somewhere(&call.name);
-        let otherwise = if known { Use::No } else { Use::Unsure };
+        let otherwise = match known {
+            true if is_busy => Use::LookInside,
+            true => Use::No,
+            false => Use::Unsure,
+        };
         match args.get(at + 1..).unwrap_or_default() {
             // No door, or a map and a place.
             [] | [_, _] if leads => otherwise,
@@ -204,7 +215,8 @@ impl<'s> Here<'s> {
                 return Use::Unsure;
             }
         }
-        if who.is_empty() && (is_neither(&call.name) || is_naming(&call.name)) {
+        let is_busy = self.macros.is_busy(call);
+        if is_naming(&call.name) || (who.is_empty() && is_neither(&call.name) && !is_busy) {
             return Use::No;
         }
         let is_one = |n: &i64| is_number(*n);
@@ -230,8 +242,13 @@ impl<'s> Here<'s> {
         } else {
             self.place_of(own, call, &who)
         };
+        // What the macro does besides is for its own lines to say.
+        let others = |further: bool| match further && call.made.is_some() {
+            true => Use::LookInside,
+            false => Use::No,
+        };
         if place == Place::Elsewhere {
-            return Use::No;
+            return others(is_busy);
         }
         let mut meant = false;
         for who in who {
@@ -252,7 +269,7 @@ impl<'s> Here<'s> {
             meant |= numbers.is_none_or(|all| all.iter().any(is_one));
         }
         match (meant, place) {
-            (false, _) => Use::No,
+            (false, _) => others(is_busy || !moves(&call.name)),
             (true, Place::Here) => Use::Yes,
             (true, _) => Use::Unsure,
         }
@@ -312,6 +329,11 @@ fn writes_numbers(call: &Call<'_>) -> bool {
     !call.name.starts_with('.') && !call.is_warp() && !call.in_warp && is_line && writes
 }
 
+/// Whether the game's own command of this name moves or changes someone.
+fn moves(name: &str) -> bool {
+    moves_someone(name) || name == "trainerbattle"
+}
+
 /// The arguments that say which people a command moves or changes.
 fn people_in<'c>(call: &'c Call<'_>) -> Vec<&'c String> {
     let is_person = |name: &str| {
@@ -323,11 +345,7 @@ fn people_in<'c>(call: &'c Call<'_>) -> Vec<&'c String> {
     if !named.is_empty() {
         return named.into_iter().map(|(_, arg)| arg).collect();
     }
-    let by_place = if moves_someone(&call.name) {
-        call.args.first()
-    } else {
-        let is_battle = call.name == "trainerbattle";
-        call.args.get(2).filter(|_| is_battle)
-    };
+    let at = if moves_someone(&call.name) { 0 } else { 2 };
+    let by_place = call.args.get(at).filter(|_| moves(&call.name));
     by_place.into_iter().collect()
 }

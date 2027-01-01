@@ -34,9 +34,10 @@ pub(super) fn run_ons<'f>(
         }
         let below = blocks.get(n + 1..).unwrap_or_default();
         // A build without what an `#if` holds goes on to what comes after it.
+        let below = below.get(..MOST_SKIPPED).unwrap_or(below);
         let last = below.iter().position(|(_, inside)| inside <= depth);
         let into = below.get(..last.map_or(below.len(), |last| last + 1));
-        let into = into.unwrap_or_default().iter().take(MOST_SKIPPED);
+        let into = into.unwrap_or_default().iter();
         let into = into.map(|(b, _)| (block.label.as_str(), b.label.as_str()));
         found.extend(into);
     }
@@ -51,18 +52,24 @@ pub(super) fn body<'a>(masked: &'a str, block: &Block) -> &'a str {
 
 /// Whether the game stops at the end of these lines, or never runs them because they are data.
 fn ends(body: &str, stops: &dyn Fn(&str) -> bool) -> bool {
-    let (mut depth, mut words) = (0, Vec::new());
+    let (mut depth, mut words, mut repeats) = (0, Vec::new(), 0);
     for line in body.lines() {
         depth += conditions(line);
-        let found = statements(line).map(first_word).filter(puts_something);
-        words.extend(found.map(|(word, _)| (word, depth)));
+        for (word, _) in statements(line).map(first_word).filter(puts_something) {
+            match word {
+                ".rept" | ".irp" | ".irpc" => repeats += 1,
+                ".endr" => repeats -= 1,
+                _ => words.push((word, depth)),
+            }
+        }
     }
     let (Some((first, _)), Some((last, depth))) = (words.first(), words.last()) else {
         return false;
     };
     let is_data = || {
         let mut words = words.iter();
-        !first.starts_with(".if") && words.all(|(word, _)| word.starts_with('.'))
+        // A label inside what is repeated cuts it in two.
+        repeats == 0 && !first.starts_with(".if") && words.all(|(word, _)| word.starts_with('.'))
     };
     let stops = || *last == "step_end" || stops(last);
     first.starts_with("map_script") || is_data() || (*depth <= 0 && stops())

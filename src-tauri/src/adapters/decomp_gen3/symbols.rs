@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::c_scan::{is_word, Built, CSource, Token, TokenKind};
+use super::labels::words;
 use super::numbers::Counted;
 use super::problem::{problem, Details};
 use crate::sdk::{AuthoringDiagnostic, DiagnosticSeverity, WorkspaceFiles, WorkspaceResult};
@@ -15,8 +16,8 @@ pub(super) struct Symbols {
     pub(super) all: BTreeMap<String, Defined>,
     /// The members of each `enum`, in order.
     pub(super) enums: Vec<Vec<Member>>,
-    /// The text of each header that can't be followed.
-    unread: Vec<String>,
+    /// Every word of the headers that can't be followed.
+    unread: BTreeSet<String>,
     /// Names that were used and that some builds don't have.
     unsure: RefCell<BTreeSet<String>>,
     pub(super) counted: RefCell<Counted>,
@@ -68,7 +69,7 @@ impl Symbols {
             if let Ok(source) = CSource::scan(&text) {
                 symbols.add(&source);
             } else {
-                symbols.unread.push(text.into_owned());
+                symbols.unread.extend(words(&text).map(String::from));
             }
         }
         Ok(symbols)
@@ -116,9 +117,7 @@ impl Symbols {
 
     /// Like `has`, for a name that must be new: one in a header that can't be followed counts.
     pub fn may_have(&self, name: &str) -> bool {
-        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        let named = |text: &String| text.split(|c| !word(c)).any(|w| w == name);
-        self.has(name) || self.unread.iter().any(named)
+        self.has(name) || self.unread.contains(name)
     }
 
     /// Like `has`, for a name that will be written: one some builds lack is remembered.

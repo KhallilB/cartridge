@@ -14,7 +14,7 @@ use crate::sdk::WorkspaceResult;
 /// An object's members in file order.
 pub(super) struct Object<'a> {
     raw: &'a str,
-    members: Vec<(String, &'a RawValue)>,
+    pub members: Vec<(String, &'a RawValue)>,
 }
 
 struct Members<'a>(Vec<(String, &'a RawValue)>);

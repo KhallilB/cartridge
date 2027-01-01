@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::labels::{first_word, mask, refuse_unclosed, script_path, Block, ScriptFile};
 use super::layout::{ALL_SCRIPTS, EVENT_MACROS};
-use super::problem::{line_of, unreadable};
+use super::problem::unreadable;
 use super::source::Source;
 use crate::sdk::{AuthoringDiagnostic, WorkspaceResult};
 
@@ -62,9 +62,10 @@ impl ScriptFiles {
 
     /// The file an `.include` of this path brings in.
     pub fn included(&self, path: &str) -> Option<&ScriptFile> {
-        let made_from = path.strip_suffix(".inc").map(|stem| format!("{stem}.pory"));
-        let is_it = |f: &&ScriptFile| f.path == path || Some(&f.path) == made_from.as_ref();
-        self.files.iter().find(is_it)
+        // They are in the order of their paths.
+        let at = |path: &str| self.files.binary_search_by(|f| (*f.path).cmp(path)).ok();
+        let made_from = || at(&format!("{}.pory", path.strip_suffix(".inc")?));
+        self.files.get(at(path).or_else(made_from)?)
     }
 
     pub fn find(&self, label: &str) -> Option<(&ScriptFile, &Block)> {
@@ -132,13 +133,10 @@ impl<'s, 'f> Found<'s, 'f> {
                     .err()
                     .unwrap_or_default(),
             );
-            let mut at = 0;
-            for (line, part) in parts(&text) {
+            for (line, (_, part)) in (1..).zip(parts(&text)) {
                 if let Part::File(file) = part {
-                    let place = (path.clone(), line_of(&text, at));
-                    next.push((file.into(), deep + 1, place));
+                    next.push((file.into(), deep + 1, (path.clone(), line)));
                 }
-                at += line.len();
             }
             let file = ScriptFile::new(&path, text);
             self.files.insert(path, file);

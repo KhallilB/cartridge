@@ -1,6 +1,7 @@
 //! How a macro is written: its arguments, its lines, and what goes where when it is used.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use super::c_scan::is_word;
 use super::commands::{closes, statements};
@@ -147,6 +148,7 @@ pub(super) fn c_macro(line: &str) -> Option<Macro> {
     let text = without_options(text.trim());
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut body = String::new();
+    let names: BTreeSet<_> = args.iter().map(|arg| arg.name.as_str()).collect();
     for part in text.split("##").map(str::trim) {
         if !body.is_empty() {
             body.push_str("\\()");
@@ -154,7 +156,7 @@ pub(super) fn c_macro(line: &str) -> Option<Macro> {
         for piece in part.split_inclusive(|c| !word(c)) {
             let name = piece.trim_end_matches(|c| !word(c));
             let after = piece.get(name.len()..).unwrap_or_default();
-            let is_arg = !name.is_empty() && args.iter().any(|arg| arg.name == name);
+            let is_arg = names.contains(name);
             let in_quotes = is_arg && body.ends_with('#');
             if in_quotes {
                 body.pop();
@@ -270,11 +272,12 @@ pub(super) fn fill<'v>(
 /// The same body, with a backslash before each argument that is named without one.
 pub(super) fn with_marks(found: &Macro) -> String {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let names: BTreeSet<_> = found.args.iter().map(|arg| arg.name.as_str()).collect();
     let mut out = String::with_capacity(found.body.len());
     for piece in found.body.split_inclusive(|c| !word(c)) {
         let name = piece.trim_end_matches(|c| !word(c));
         let marked = out.ends_with('\\');
-        let is_arg = !name.is_empty() && found.args.iter().any(|arg| arg.name == name);
+        let is_arg = !name.is_empty() && names.contains(name);
         out.extend((is_arg && !marked).then_some('\\'));
         out.push_str(piece);
     }
@@ -304,9 +307,8 @@ pub(super) fn definitions(masked: &str) -> Vec<Macro> {
     }
     all.extend(open);
     for found in all.iter_mut().filter(|found| found.body.contains('&')) {
-        found.body = with_backslashes(&found.body, &|name| {
-            found.args.iter().any(|a| a.name == name)
-        });
+        let names: BTreeSet<_> = found.args.iter().map(|arg| arg.name.as_str()).collect();
+        found.body = with_backslashes(&found.body, &|name| names.contains(name));
     }
     all
 }

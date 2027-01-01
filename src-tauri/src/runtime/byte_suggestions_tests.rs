@@ -9,11 +9,14 @@ use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::adapters::gen3_engine::tests::{
     is_protected, retail_emerald, synthetic_emerald_fixture,
 };
-use crate::adapters::gen3_engine::Gen3Adapter;
+use crate::adapters::gen3_engine::{Gen3Adapter, GBA_ROM_BASE_ADDR};
+use crate::persistence::bps::create_bps;
+use crate::practice_fixture::build_practice_game_for_authoring;
 use crate::runtime::edit_reasons::{listed_names, record_names};
 use crate::runtime::entities::tests::{build_runtime, TempDir};
+use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::registry::{CommandContext, CommandRegistry, RuntimeError};
-use crate::runtime::writer::apply_patches;
+use crate::runtime::writer::{apply_patches, PatchDraft};
 use crate::sdk::{
     BaseProvenance, BytePatch, EntityId, FieldValue, GameAdapter, PlatformAdapter, RecordView,
     StagedEdit,
@@ -439,6 +442,100 @@ async fn bytes_that_make_the_game_unrecognised_are_refused() {
             .await,
         "This changes Held items on MAY. Suggest it with entity_propose, so the person sees it before and after."
     );
+}
+
+/// What a list on a map holds once `more` is behind what it had, moved to empty space.
+fn longer_list(rom: &[u8], events: usize, (count, pointer): (usize, usize), more: &[u8]) -> Value {
+    let (count, pointer) = (events + count, events + pointer);
+    let held = usize::from(rom[count]) * more.len();
+    let at = u32::from_le_bytes(rom[pointer..pointer + 4].try_into().expect("four bytes"));
+    let at = at.saturating_sub(GBA_ROM_BASE_ADDR) as usize;
+    let list = [&rom[at..at + held], more].concat();
+    let free = GBA_ROM_BASE_ADDR + 0x5020;
+    json!({"patches": [
+        part("How many", count, &[rom[count] + 1]),
+        part("Where", pointer, &free.to_le_bytes()),
+        part("The list", 0x5020, &list),
+    ]})
+}
+
+#[tokio::test]
+async fn bytes_cant_add_anything_to_a_map() {
+    let (rom, adapter) = build_practice_game_for_authoring();
+    let studio = Studio::with_game("bytes-add-to-map", &rom, adapter).await;
+    // Across at 999, and a number someone there already has.
+    let mut person = rom[0x1218..0x1230].to_vec();
+    person[4..6].copy_from_slice(&999u16.to_le_bytes());
+    let to_nowhere = [1, 0, 1, 0, 0, 77, 1, 0];
+    let trigger = rom[0x2068..0x2078].to_vec();
+    let sign = [1, 0, 1, 0, 0, 0, 0, 0, 0x78, 0x20, 0, 8];
+    for (what, events, list, more) in [
+        ("person", 0x1060, (0, 4), &person[..]),
+        ("door", 0x1060, (1, 8), &to_nowhere),
+        ("trigger", 0x2020, (2, 12), &trigger),
+        ("sign", 0x2020, (3, 16), &sign),
+    ] {
+        let why = studio.refusal(longer_list(&rom, events, list, more)).await;
+        assert!(why.starts_with("This adds "), "{what}: {why}");
+        // Nothing can be added in another way yet.
+        assert!(!why.contains("authoring_reconcile"), "{what}: {why}");
+    }
+    let stored = studio.ctx.writer.list_proposals("p1").await.expect("list");
+    assert!(stored.is_empty());
+}
+
+/// A door list laid on the start of a script that someone runs and that can't be read.
+#[tokio::test]
+async fn a_version_with_a_list_on_a_script_can_be_left_and_come_back() {
+    let (rom, adapter) = build_practice_game_for_authoring();
+    let catalog = AdapterCatalog::new(vec![Arc::new(adapter)]);
+    let (_, adapter) = build_practice_game_for_authoring();
+    let studio = Studio::with_game("list-on-script", &rom, adapter).await;
+    let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
+    let at = (GBA_ROM_BASE_ADDR + 0x5020).to_le_bytes();
+    let patches = json!([
+        part("Script", 0x1210, &at),
+        part("Doors", 0x2028, &at),
+        part("The list", 0x5020, &[0xE0, 0, 3, 0, 0, 0, 0, 0]),
+    ]);
+    // The words depend on which of these values a record covers.
+    studio.refusal(json!({"patches": patches})).await;
+    let stored = studio.ctx.writer.list_proposals("p1").await.expect("list");
+    assert!(stored.is_empty());
+
+    let mut broken = rom.clone();
+    for patch in patches.as_array().expect("patches") {
+        let patch: BytePatch =
+            serde_json::from_value(json!({"offset": patch["offset"], "bytes": patch["bytes"]}))
+                .expect("bytes");
+        apply_patches(&mut broken, &[patch]).expect("fits");
+    }
+    let writer = &studio.ctx.writer;
+    let draft = PatchDraft {
+        id: "file".into(),
+        project_id: "p1".into(),
+        request_id: "file".into(),
+        source_rev: 0,
+        expected_revision: 0,
+        patch: create_bps(&rom, &broken),
+    };
+    let staged = writer.propose_patch(draft, platform, catalog).await;
+    staged.expect("a patch file isn't held to it");
+    writer.commit_proposal("p1", "file").await.expect("saved");
+    let point = writer.pin_checkpoint("p1", 1, "Broken").await.expect("pin");
+
+    let is_known = || async {
+        let listed = json!({"schema_id": "trainers"});
+        studio.call("entity_search", listed).await.is_ok()
+    };
+    assert!(!is_known().await, "its records can't be trusted");
+    writer.undo_to_revision("p1", 0, 1).await.expect("undo");
+    assert!(is_known().await);
+    let back = writer.rewind_to_checkpoint("p1", &point.id).await;
+    let rev = back.expect("the version comes back").rev;
+    assert!(!is_known().await);
+    writer.undo_to_revision("p1", 0, rev).await.expect("undo");
+    assert!(is_known().await);
 }
 
 /// Another value this field can hold, or `None` when it has none here.

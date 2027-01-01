@@ -14,6 +14,10 @@ use crate::adapters::gen3::derived::{
     declared_name_count, derive_bitset_divisions, validate_bitset_divisions, validate_derived,
     BitsetDivisionConfig, DerivedReader, LearnsetsReader, TableDerivedConfig,
 };
+use crate::adapters::gen3::event_lists::{
+    live_event_space, problem, script_id, verify_event_lists, why_not_as_bytes, EventSpace,
+    MAP_SCRIPTS,
+};
 use crate::adapters::gen3::events::{
     list_map_events, read_map_event, validate_map_configs, verify_map_groups, MapEventsConfig,
 };
@@ -52,12 +56,12 @@ pub use crate::adapters::gen3::sprite_import::{SpriteImportError, SpriteImportPl
 use crate::adapters::gen3::upgrades::{
     build_member_buffer, finalize_member_buffer, parse_order_request, parse_upgrade_request,
 };
-use crate::adapters::gen3_script::gen3_script_verbs;
+use crate::adapters::gen3_script::{compile_script, gen3_script_verbs, Gen3ScriptConfig};
 use crate::sdk::{
     AdapterError, AssetSpec, AuthoringDiagnostic, BaseProvenance, BytePatch, CapabilityDescriptor,
     CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema, EntitySummary,
     FieldConstraints, FieldDescriptor, FieldDisplay, FieldLocation, FieldValue, GameAdapter,
-    MapLook, NameEntry, OutcomeNote, Picture, ProfileMatch, RecordView, RomHeader,
+    MapLook, NameEntry, OutcomeNote, Picture, ProfileMatch, RecordView, RomHeader, ScriptProgram,
     ScriptVerbDescriptor, StagedAuthoring, StagedEdit, UNKNOWN_GAME,
 };
 
@@ -326,6 +330,28 @@ impl Gen3Adapter {
         Ok((self.maps_cfg()?, ev, n))
     }
 
+    /// Whether things can be added to maps, which takes free space to put them in.
+    fn can_author_maps(&self) -> bool {
+        self.map_events_ctx().is_ok() && !self.profile.free_space.is_empty()
+    }
+
+    fn script_config(&self) -> Gen3ScriptConfig {
+        let tables = &self.profile.tables;
+        let last = |count: usize| u16::try_from(count.saturating_sub(1)).ok();
+        let trainers = self.map_events_ctx().ok().and_then(|(_, _, n)| last(n));
+        let species = tables.records.get("species").map(|table| table.count);
+        let named = || self.profile.name_lists.get("species")?.table.as_ref();
+        let species = species.or_else(|| named().map(|names| names.count));
+        let mut config = Gen3ScriptConfig::default();
+        config.max_trainer_id = trainers.unwrap_or(config.max_trainer_id);
+        config.max_species_id = species.and_then(last).unwrap_or(config.max_species_id);
+        config.bank_sizes = tables
+            .maps
+            .as_ref()
+            .map_or_else(Vec::new, |maps| maps.bank_sizes.clone());
+        config
+    }
+
     fn map_names(&self, rom: &[u8], maps: &MapTableConfig) -> MapNames {
         let tables = &self.profile.tables;
         let people = tables.map_events.as_ref();
@@ -402,6 +428,9 @@ impl Gen3Adapter {
             }));
         };
         let base_rom = base.map_or(rom, |prov| prov.rom);
+        if let Some(blocked) = self.blocked_free_space(rom, base_rom) {
+            return Err(SpriteImportError::Diagnostics(vec![blocked]));
+        }
         let mut session = self.seeded_session(base_rom, rom);
         let plan = plan_sprite_import(
             rom,
@@ -498,8 +527,9 @@ impl Gen3Adapter {
             .map_err(|_| self.unreadable())?;
             collected.push((disabled, table_id.as_str(), table, pairs));
         }
+        // Every moved table, so that no two can share bytes.
+        let mut free_space_ledger = Vec::new();
         if let Some(base) = base_rom {
-            let mut free_space_ledger = Vec::new();
             // Seed ledger with resolvable repointed spans from shape-disabled tables first.
             for &(disabled, _, table, ref pairs) in &collected {
                 if !disabled {
@@ -545,6 +575,11 @@ impl Gen3Adapter {
         }
         if let Some(ref maps) = self.profile.tables.maps {
             verify_map_groups(rom, base_rom, maps).map_err(|_| self.unreadable())?;
+            if let Some(base) = base_rom {
+                let free_space = &self.profile.free_space;
+                verify_event_lists(rom, base, maps, free_space, &mut free_space_ledger)
+                    .map_err(|_| self.unreadable())?;
+            }
         }
         Ok(())
     }
@@ -921,6 +956,58 @@ impl GameAdapter for Gen3Adapter {
         gen3_script_verbs()
     }
 
+    fn why_not_as_bytes(&self, before: &[u8], after: &[u8]) -> Option<String> {
+        let (maps, cfg, _) = self.map_events_ctx().ok()?;
+        let name = |(bank, index)| self.map_names(before, maps).map_name(bank, index);
+        // A game whose maps can't be read any more is refused for that.
+        why_not_as_bytes(before, after, (maps, cfg), name).ok()?
+    }
+
+    fn stage_script(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: Option<&EntityId>,
+        program: &ScriptProgram,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<StagedAuthoring, AdapterError> {
+        if !self.can_author_maps() {
+            return Err(unsupported(CapabilityKind::ScriptEdit, schema_id));
+        }
+        if schema_id != MAP_SCRIPTS {
+            return Err(AdapterError::UnknownSchema(schema_id.to_owned()));
+        }
+        self.verify_rom_bytes(rom, base)
+            .map_err(AdapterError::DowngradedToLayer1)?;
+        let refused = |diagnostics| StagedAuthoring {
+            resolved_id: String::new(),
+            patches: Vec::new(),
+            diagnostics,
+        };
+        if id.is_some() {
+            return Ok(refused(vec![problem(
+                "SCRIPT_ID_NOT_ACCEPTED",
+                "/id",
+                "A script is always added as a new one".into(),
+                "Leave id out.",
+            )]));
+        }
+        let base = base.map_or(rom, |b| b.rom);
+        if let Some(blocked) = self.blocked_free_space(rom, base) {
+            return Ok(refused(vec![blocked]));
+        }
+        let mut session = self.seeded_session(base, rom);
+        let compiled = match compile_script(program, &mut session, &self.script_config()) {
+            Ok(compiled) => compiled,
+            Err(diagnostics) => return Ok(refused(diagnostics)),
+        };
+        Ok(StagedAuthoring {
+            resolved_id: script_id(compiled.entry_offset),
+            patches: compiled.patches,
+            diagnostics: Vec::new(),
+        })
+    }
+
     fn stage_asset(
         &self,
         rom: &[u8],
@@ -930,13 +1017,7 @@ impl GameAdapter for Gen3Adapter {
         base: Option<BaseProvenance<'_>>,
     ) -> Result<StagedAuthoring, AdapterError> {
         if self.profile.picture_sets.is_empty() || self.profile.free_space.is_empty() {
-            let capability = CapabilityKind::AssetImport;
-            return Err(AdapterError::UnsupportedCapability {
-                capability,
-                diagnostic: Box::new(AuthoringDiagnostic::unsupported_capability(
-                    capability, schema_id,
-                )),
-            });
+            return Err(unsupported(CapabilityKind::AssetImport, schema_id));
         }
         let invalid_id = |message: String, suggested_fix: String| {
             Ok(StagedAuthoring {
@@ -1044,7 +1125,36 @@ impl Gen3Adapter {
         {
             session.reserve_span(span);
         }
+        let events = self.event_space(rom, base_rom);
+        for span in events.lists.into_iter().chain(events.scripts) {
+            session.reserve_span(span);
+        }
+        if let Some(why) = events.unreadable {
+            session.block(format!("{why}, so adding anything could overwrite it"));
+        }
         session
+    }
+
+    /// A map that can't be read counts as holding a script of unknown size.
+    fn event_space(&self, rom: &[u8], base: &[u8]) -> EventSpace {
+        let Some(maps) = self.profile.tables.maps.as_ref() else {
+            return EventSpace::default();
+        };
+        live_event_space(rom, base, maps, &self.profile.free_space).unwrap_or_else(|_| EventSpace {
+            unreadable: Some("Cartridge can't read this game's maps".into()),
+            ..EventSpace::default()
+        })
+    }
+
+    /// Why nothing can be added to free space, if a script there has an unknown size.
+    fn blocked_free_space(&self, rom: &[u8], base: &[u8]) -> Option<AuthoringDiagnostic> {
+        let why = self.event_space(rom, base).unreadable?;
+        Some(problem(
+            "LIVE_SCRIPT_UNREADABLE",
+            "",
+            format!("{why}, so adding anything could overwrite it"),
+            "Go back to a version before that script changed, or point them at another script.",
+        ))
     }
 
     fn member_ptr_counts(&self, rom: &[u8]) -> BTreeMap<u32, usize> {
@@ -1689,6 +1799,14 @@ impl Gen3Adapter {
 
         patches.sort_by_key(|p| p.offset);
         Ok(patches)
+    }
+}
+
+fn unsupported(capability: CapabilityKind, schema_id: &str) -> AdapterError {
+    let diagnostic = AuthoringDiagnostic::unsupported_capability(capability, schema_id);
+    AdapterError::UnsupportedCapability {
+        capability,
+        diagnostic: Box::new(diagnostic),
     }
 }
 

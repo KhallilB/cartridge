@@ -996,9 +996,11 @@ pub(crate) fn member_availability(
                                     let reason = if session.is_none() {
                                         base_reason
                                     } else {
-                                        format!(
-                                            "{base_reason} Not enough free space left in this game file."
-                                        )
+                                        let blocked = session.and_then(|s| s.blocked());
+                                        let why = blocked.unwrap_or(
+                                            "Not enough free space left in this game file",
+                                        );
+                                        format!("{base_reason} {why}.")
                                     };
                                     FieldAvailability::CanBeStored {
                                         reason,
@@ -1047,7 +1049,12 @@ pub(crate) fn member_capabilities(
         can_add: false,
         can_remove: false,
         can_reorder: false,
-        resize_reason: Some(SHARED_COPY_NO_FREE_SPACE.into()),
+        resize_reason: Some(
+            session
+                .blocked()
+                .unwrap_or(SHARED_COPY_NO_FREE_SPACE)
+                .into(),
+        ),
     })
 }
 

@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+use crate::adapters::gen3::event_lists::OBJECT_EVENT_SIZE;
 use crate::adapters::gen3::events::{
     parse_map_event_id, read_map_event, resolve_object_events, resolve_trainer_from_script,
-    MapEventsConfig, PlaceNotesConfig, OBJECT_EVENT_SIZE,
+    MapEventsConfig, PlaceNotesConfig,
 };
 use crate::adapters::gen3::locate::OBJECT_EVENT_FIELDS;
 use crate::adapters::gen3::map::*;

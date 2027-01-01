@@ -20,27 +20,27 @@ pub const DEFAULT_MAX_GEN3_TRAINER_ID: u16 = 854;
 pub const GEN3_TEXT_TERMINATOR: u8 = 0xFF;
 pub const GEN3_MOVEMENT_TERMINATOR: u8 = 0xFE;
 
-const MAX_GEN3_TEXT_BYTES: usize = 1024;
-const MAX_MOVEMENT_BYTES: usize = 256;
+pub(crate) const MAX_GEN3_TEXT_BYTES: usize = 1024;
+pub(crate) const MAX_MOVEMENT_BYTES: usize = 256;
 
 // Core Gen 3 XSE opcodes.
 const OP_END: u8 = 0x02;
 const OP_RETURN: u8 = 0x03;
-const OP_CALL: u8 = 0x04;
-const OP_GOTO: u8 = 0x05;
-const OP_GOTO_IF: u8 = 0x06;
-const OP_CALL_IF: u8 = 0x07;
+pub(crate) const OP_CALL: u8 = 0x04;
+pub(crate) const OP_GOTO: u8 = 0x05;
+pub(crate) const OP_GOTO_IF: u8 = 0x06;
+pub(crate) const OP_CALL_IF: u8 = 0x07;
 const OP_CALLSTD: u8 = 0x09;
-const OP_LOADPOINTER: u8 = 0x0F;
+pub(crate) const OP_LOADPOINTER: u8 = 0x0F;
 const OP_COMPARE: u8 = 0x21;
 const OP_SETFLAG: u8 = 0x29;
 const OP_CLEARFLAG: u8 = 0x2A;
 const OP_CHECKFLAG: u8 = 0x2B;
 const OP_WARP: u8 = 0x39;
-const OP_APPLYMOVEMENT: u8 = 0x4F;
+pub(crate) const OP_APPLYMOVEMENT: u8 = 0x4F;
 const OP_WAITMOVEMENT: u8 = 0x51;
 const OP_FACEPLAYER: u8 = 0x5A;
-const OP_TRAINERBATTLE: u8 = 0x5C;
+pub(crate) const OP_TRAINERBATTLE: u8 = 0x5C;
 const OP_LOCK: u8 = 0x6A;
 const OP_RELEASE: u8 = 0x6C;
 const OP_SETWILDBATTLE: u8 = 0xB6;
@@ -141,6 +141,12 @@ pub const GEN3_OPCODE_SPECS: &[OpcodeSpec] = &[
         terminates_block: false,
     },
     OpcodeSpec {
+        opcode: OP_CALL_IF,
+        mnemonic: "call_if",
+        args: &[A::U8, A::U32Ptr],
+        terminates_block: false,
+    },
+    OpcodeSpec {
         opcode: OP_CALLSTD,
         mnemonic: "callstd",
         args: &[A::U8],
@@ -177,9 +183,21 @@ pub const GEN3_OPCODE_SPECS: &[OpcodeSpec] = &[
         terminates_block: false,
     },
     OpcodeSpec {
+        opcode: 0x1A,
+        mnemonic: "setorcopyvar",
+        args: &[A::U16, A::U16],
+        terminates_block: false,
+    },
+    OpcodeSpec {
         opcode: OP_COMPARE,
         mnemonic: "compare",
         args: &[A::U16, A::U16],
+        terminates_block: false,
+    },
+    OpcodeSpec {
+        opcode: 0x25,
+        mnemonic: "special",
+        args: &[A::U16],
         terminates_block: false,
     },
     OpcodeSpec {
@@ -362,6 +380,8 @@ pub struct Gen3ScriptConfig {
     pub max_depth: usize,
     pub max_species_id: u16,
     pub max_trainer_id: u16,
+    /// How many maps each bank has. Left empty, warps aren't checked.
+    pub bank_sizes: Vec<usize>,
 }
 
 impl Default for Gen3ScriptConfig {
@@ -373,6 +393,7 @@ impl Default for Gen3ScriptConfig {
             max_depth: DEFAULT_MAX_SCRIPT_DEPTH,
             max_species_id: DEFAULT_MAX_GEN3_SPECIES_ID,
             max_trainer_id: DEFAULT_MAX_GEN3_TRAINER_ID,
+            bank_sizes: Vec::new(),
         }
     }
 }
@@ -383,6 +404,20 @@ impl Gen3ScriptConfig {
         self.max_species_id = max_species_id;
         self.max_trainer_id = max_trainer_id;
         self
+    }
+
+    fn check_map(&self, bank: u8, map: u8, path: String) -> Result<(), Box<AuthoringDiagnostic>> {
+        let maps = self.bank_sizes.get(usize::from(bank)).copied();
+        if self.bank_sizes.is_empty() || maps.is_some_and(|n| usize::from(map) < n) {
+            return Ok(());
+        }
+        Err(Box::new(diag(
+            "INVALID_ENTITY_REF",
+            Some(path),
+            format!("there is no map {bank}:{map} to warp to"),
+            BTreeMap::from([("map".to_string(), format!("{bank}:{map}"))]),
+            "Use a map from entity_search with schema_id 'maps'.",
+        )))
     }
 }
 
@@ -669,7 +704,7 @@ fn read_u16_le(slice: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes))
 }
 
-fn read_u32_le(slice: &[u8], offset: usize) -> Option<u32> {
+pub(crate) fn read_u32_le(slice: &[u8], offset: usize) -> Option<u32> {
     let end = offset.checked_add(4)?;
     let bytes: [u8; 4] = slice.get(offset..end)?.try_into().ok()?;
     Some(u32::from_le_bytes(bytes))
@@ -749,6 +784,18 @@ fn encode_direction_byte(dir: Direction) -> u8 {
         Direction::Left => MOVE_WALK_LEFT,
         Direction::Right => MOVE_WALK_RIGHT,
     }
+}
+
+/// The command at `at`, its values and where the next one is. `None` if its size isn't known.
+pub(crate) fn instruction_at(rom: &[u8], at: usize) -> Option<(u8, &[u8], usize)> {
+    let opcode = *rom.get(at)?;
+    let args = at.checked_add(1)?;
+    let len = match opcode {
+        OP_TRAINERBATTLE => trainerbattle_arg_len(*rom.get(args)?)?,
+        _ => lookup_opcode_spec(opcode)?.fixed_arg_len(),
+    };
+    let next = args.checked_add(len)?;
+    Some((opcode, rom.get(args..next)?, next))
 }
 
 fn read_instruction(
@@ -1371,7 +1418,6 @@ fn validate_raw_op_args(
     config: &Gen3ScriptConfig,
 ) -> Result<(), Box<AuthoringDiagnostic>> {
     let pointer_bearing = op_byte == OP_TRAINERBATTLE
-        || op_byte == OP_CALL_IF
         || lookup_opcode_spec(op_byte)
             .is_some_and(|spec| spec.args.contains(&OpcodeArgKind::U32Ptr));
     if pointer_bearing {
@@ -1458,6 +1504,11 @@ fn validate_raw_op_args(
                     "Use a Gen 3 save flag (0x0001..=0x095F) or special flag (0x4000..=0x407F).",
                 )));
             }
+        }
+    }
+    if op_byte == OP_WARP {
+        if let (Some(bank), Some(map)) = (read_u8(args, 0), read_u8(args, 1)) {
+            config.check_map(bank, map, format!("{op_path}/args"))?;
         }
     }
     if op_byte == OP_SETWILDBATTLE {
@@ -1736,6 +1787,11 @@ pub fn compile_script(
                     }
                     match parse_map_ref(map_ref) {
                         Some((bank, map, warp_id)) => {
+                            if let Err(err) =
+                                config.check_map(bank, map, format!("{op_path}/map_ref"))
+                            {
+                                diagnostics.push(*err);
+                            }
                             let [x_lo, x_hi] = x.to_le_bytes();
                             let [y_lo, y_hi] = y.to_le_bytes();
                             lowered.push(LoweredOp::Bytes(vec![

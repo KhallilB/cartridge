@@ -1,7 +1,7 @@
-use crate::adapters::gba_platform::GbaPlatformAdapter;
+use crate::adapters::gba_platform::{FreeSpaceRange, GbaPlatformAdapter};
 use crate::adapters::gen3::map::MapTableConfig;
 use crate::adapters::gen3::names::{NameListConfig, NameTable};
-use crate::adapters::gen3::pictures::PictureSetConfig;
+use crate::adapters::gen3::pictures::{ObjectSprites, PictureSetConfig};
 use crate::adapters::gen3_engine::{
     encode_gen3_text, Gen3Adapter, Gen3Profile, SignatureCheck, EMERALD_EN_1_0_TOML,
     GBA_ROM_BASE_ADDR,
@@ -285,5 +285,110 @@ pub fn build_practice_game_with_map() -> (Vec<u8>, Gen3Adapter) {
     let header = GbaPlatformAdapter::new().probe_header(&rom).expect("probe");
     profile.base_sha256 = header.sha256;
     let adapter = Gen3Adapter::from_profile(profile).expect("build map adapter");
+    (rom, adapter)
+}
+
+/// Empty space of the authoring practice game.
+pub const PRACTICE_FREE_SPACE: std::ops::Range<usize> = 0x4000..0x8000;
+
+/// `build_practice_game_with_map` with room to add things: free space, three sprites, and more maps.
+///
+/// `0:1` has a person, a door and a trigger. `0:2` and `0:3` share everything on them.
+/// `1:0` and `1:1` share only their list of people.
+pub fn build_practice_game_for_authoring() -> (Vec<u8>, Gen3Adapter) {
+    build_practice_game_for_authoring_with(|_, _| {})
+}
+
+/// `change` runs before the game's hash is taken, so what it does counts as the original.
+pub(crate) fn build_practice_game_for_authoring_with(
+    change: impl FnOnce(&mut Vec<u8>, &mut Gen3Profile),
+) -> (Vec<u8>, Gen3Adapter) {
+    let (mut rom, base_adapter) = build_practice_game_with_map();
+    let mut profile = base_adapter.profile().clone();
+    rom.resize(PRACTICE_FREE_SPACE.end, 0);
+    rom[PRACTICE_FREE_SPACE].fill(0xFF);
+
+    // Each map's header and events block. They all use the first map's layout.
+    write_ptr(&mut rom, 0x1004, 0x2200);
+    for (entry, header, events) in [
+        (0x1014, 0x2000, 0x2020),
+        (0x1018, 0x2080, 0x20C0),
+        (0x101C, 0x20A0, 0x20C0),
+        (0x2200, 0x2210, 0x2250),
+        (0x2204, 0x2230, 0x2270),
+    ] {
+        write_ptr(&mut rom, entry, header);
+        write_ptr(&mut rom, header, 0x1040);
+        write_ptr(&mut rom, header + 4, events);
+    }
+    for (events, people) in [
+        (0x2020, 0x2040),
+        (0x20C0, 0x2100),
+        (0x2250, 0x2290),
+        (0x2270, 0x2290),
+    ] {
+        rom[events] = 1;
+        write_ptr(&mut rom, events + 4, people);
+        rom[people] = 1;
+        rom[people + 4] = 2;
+        rom[people + 6] = 2;
+        rom[people + 9] = 1;
+        write_ptr(&mut rom, people + 0x10, 0x2078);
+    }
+    rom[0x2078..0x207B].copy_from_slice(&[0x6A, 0x6C, 0x02]);
+    // The door goes to the first map's door.
+    rom[0x2021] = 1;
+    write_ptr(&mut rom, 0x2028, 0x2060);
+    rom[0x2060..0x2068].copy_from_slice(&[5, 0, 0, 0, 0, 0, 0, 0]);
+    rom[0x2022] = 1;
+    write_ptr(&mut rom, 0x202C, 0x2068);
+    rom[0x2068..0x2074].copy_from_slice(&[3, 0, 1, 0, 0, 0, 0x01, 0x40, 0, 0, 0, 0]);
+    write_ptr(&mut rom, 0x2074, 0x2078);
+
+    // Three 16 by 32 sprites, each with its own colours.
+    for i in 0..3 {
+        let (entry, frame) = (0x2480 + i * 0x40, 0x2580 + i * 0x20);
+        let tiles = 0x2600 + i * 0x100;
+        write_ptr(&mut rom, 0x2400 + i * 4, entry);
+        write_ptr(&mut rom, 0x2410 + i * 8, 0x2900 + i * 0x20);
+        rom[0x2414 + i * 8] = i as u8 + 1;
+        rom[entry..entry + 4].copy_from_slice(&[0xFF, 0xFF, i as u8 + 1, 0]);
+        rom[entry + 8] = 16;
+        rom[entry + 10] = 32;
+        write_ptr(&mut rom, entry + 28, frame);
+        write_ptr(&mut rom, frame, tiles);
+        rom[frame + 5] = 1;
+        rom[tiles..tiles + 0x100].fill(0x11 * (i as u8 + 1));
+        for colour in 1..16 {
+            rom[0x2900 + i * 0x20 + colour * 2] = colour as u8;
+        }
+    }
+
+    profile.id = "synthetic-emerald-authoring".into();
+    profile.signatures.rom_size = rom.len();
+    profile.free_space = vec![FreeSpaceRange {
+        start: PRACTICE_FREE_SPACE.start,
+        end: PRACTICE_FREE_SPACE.end,
+        fill_byte: 0xFF,
+        guard_bytes: 16,
+    }];
+    profile.picture_sets.insert(
+        "map_people".into(),
+        PictureSetConfig::ObjectSprites(ObjectSprites {
+            sprites: 0x2400,
+            count: 3,
+            palettes: 0x2410,
+            palette_count: 3,
+        }),
+    );
+    let maps = profile.tables.maps.as_mut().expect("maps");
+    maps.bank_sizes = vec![4, 2];
+    let people = profile.tables.map_events.as_mut().expect("map events");
+    people.sprite_picture = Some("map_people".into());
+    change(&mut rom, &mut profile);
+
+    let header = GbaPlatformAdapter::new().probe_header(&rom).expect("probe");
+    profile.base_sha256 = header.sha256;
+    let adapter = Gen3Adapter::from_profile(profile).expect("build authoring adapter");
     (rom, adapter)
 }

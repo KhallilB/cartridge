@@ -10,14 +10,16 @@ use tempfile::TempDir;
 use super::*;
 use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::adapters::gen3_engine::tests::synthetic_emerald_fixture;
+use crate::adapters::gen3_engine::Gen3Adapter;
 use crate::homebrew_fixture::{build_homebrew_rom, rom_sha256_hex};
 use crate::persistence::bps::{apply_bps, create_bps};
 use crate::persistence::store::{CheckpointKind, ProjectStore};
+use crate::practice_fixture::build_practice_game_for_authoring;
 use crate::runtime::entities::register_entity_commands;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::project::{register_project_commands_with_adapters, MAX_ROM_BYTES};
 use crate::runtime::registry::{register_core_commands, CallerKind, CommandContext};
-use crate::runtime::writer::ProjectWriter;
+use crate::runtime::writer::{ProjectWriter, ProposalDraft};
 
 /// One project `p1` holding the clean-room Gen 3 ROM, driven as the UI or as an MCP agent.
 struct Studio {
@@ -30,9 +32,11 @@ struct Studio {
 
 impl Studio {
     async fn new() -> Self {
-        let dir = tempfile::tempdir().expect("test directory");
+        Self::with_game(synthetic_emerald_fixture()).await
+    }
 
-        let (rom, adapter) = synthetic_emerald_fixture();
+    async fn with_game((rom, adapter): (Vec<u8>, Gen3Adapter)) -> Self {
+        let dir = tempfile::tempdir().expect("test directory");
         let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
         let catalog = AdapterCatalog::new(vec![Arc::new(adapter)]);
         let mut reg = CommandRegistry::new();
@@ -573,4 +577,70 @@ async fn patch_jobs_never_overlap() {
         })
     };
     assert_eq!(tokio::join!(job(), job()), (Ok(0), Ok(0)));
+}
+
+/// Only new bytes from an agent are kept off a map's lists, not versions the person already had.
+#[tokio::test]
+async fn going_back_and_importing_still_bring_people_back() {
+    let s = Studio::with_game(build_practice_game_for_authoring()).await;
+    let mut more = s.rom.clone();
+    more.copy_within(0x1200..0x1230, 0x5020);
+    more.copy_within(0x1218..0x1230, 0x5050);
+    more[0x5050] = 3;
+    more[0x1060] = 3;
+    more[0x1064..0x1068].copy_from_slice(&[0x20, 0x50, 0x00, 0x08]);
+    let patches: Vec<_> = [0x1060..0x1068, 0x5020..0x5068]
+        .into_iter()
+        .map(|part| json!({"offset": part.start, "bytes": more[part]}))
+        .collect();
+    let added = ProposalDraft {
+        id: "add".into(),
+        project_id: "p1".into(),
+        request_id: "add".into(),
+        expected_revision: 0,
+        patch_json: json!({"kind": "byte_patches", "patches": patches}).to_string(),
+        replaces: None,
+    };
+    s.ui.writer.propose(added).await.expect("propose");
+    let with_more = s.commit("add").await.expect("commit")["blob_sha256"].clone();
+    assert_eq!(with_more, rom_sha256_hex(&more));
+    let pin = json!({"project_id": "p1", "rev": 1, "label": "Three people"});
+    let pin = s.ui("checkpoint_pin", pin).await.expect("pin");
+    s.mcp("patch_export", export_params(&s.rom, 1, "more.bps"))
+        .await
+        .expect("export");
+
+    let to = |id: &str, target: i64, latest: i64| {
+        json!({"id": id, "project_id": "p1", "request_id": id,
+            "target_revision": target, "expected_revision": latest})
+    };
+    let back = |id: &str, latest: i64| to(id, 0, latest);
+    let undo = s.mcp("changes_revert_propose", back("undo", 1)).await;
+    undo.expect("undo");
+    s.commit("undo").await.expect("undone");
+    let redo = s.mcp("changes_revert_propose", to("redo", 1, 2)).await;
+    redo.expect("back to more people");
+    let redone = s.commit("redo").await.expect("redone");
+    assert_eq!(redone["blob_sha256"], with_more);
+
+    let undo = s.mcp("changes_revert_propose", back("undo-again", 3)).await;
+    undo.expect("undo");
+    s.commit("undo-again").await.expect("undone");
+    let rewind = json!({"project_id": "p1", "checkpoint_id": pin["id"]});
+    let rewound = s.ui("checkpoint_rewind", rewind).await.expect("rewind");
+    assert_eq!(rewound["blob_sha256"], with_more, "{rewound}");
+
+    let undo = s
+        .mcp("changes_revert_propose", back("undo-rewind", 5))
+        .await;
+    undo.expect("undo");
+    s.commit("undo-rewind").await.expect("undone");
+    let import = s.mcp(
+        "patch_apply_propose",
+        import_params("import", 6, "more.bps"),
+    );
+    let import = import.await.expect("import");
+    assert!(edit_available(&import["capabilities"]));
+    let imported = s.commit("prop-import").await.expect("imported");
+    assert_eq!(imported["blob_sha256"], with_more);
 }

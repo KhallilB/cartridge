@@ -487,6 +487,12 @@ pub trait GameAdapter: Send + Sync {
         })
     }
 
+    /// Why bytes alone may not turn `before` into `after`, for what no record's values show.
+    fn why_not_as_bytes(&self, before: &[u8], after: &[u8]) -> Option<String> {
+        let _ = (before, after);
+        None
+    }
+
     /// Validate a typed authoring mutation; fails closed unless overridden.
     fn validate_mutation(
         &self,

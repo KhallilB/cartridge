@@ -1,8 +1,9 @@
 //! Which squares of a map are solid, and who and what stands on it.
 
+use crate::adapters::gen3::event_lists::{DOORS, DOOR_SIZE, OBJECT_EVENT_SIZE, SIGNS, SIGN_SIZE};
 use crate::adapters::gen3::events::{
     resolve_event_list, resolve_object_events, resolve_trainer_from_script, FixedBattle,
-    MapEventsConfig, DOORS, DOOR_SIZE, OBJECT_EVENT_SIZE, SIGNS, SIGN_SIZE,
+    MapEventsConfig,
 };
 use crate::adapters::gen3::map::*;
 use crate::adapters::gen3::map_names::MapNames;

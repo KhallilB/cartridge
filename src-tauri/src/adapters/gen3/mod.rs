@@ -1,4 +1,7 @@
 pub mod derived;
+pub(crate) mod event_lists;
+#[cfg(test)]
+mod event_lists_test;
 pub mod events;
 #[cfg(test)]
 mod facility_test;
@@ -15,6 +18,9 @@ pub mod pictures;
 #[cfg(test)]
 mod records_test;
 pub mod reverse_usage;
+pub(crate) mod script_spans;
+#[cfg(test)]
+mod script_spans_test;
 pub mod shape_check;
 pub mod sprite_import;
 pub(crate) mod upgrades;

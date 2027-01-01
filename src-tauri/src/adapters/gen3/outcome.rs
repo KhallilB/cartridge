@@ -645,7 +645,12 @@ pub(crate) fn member_limits(
         let limit = FieldLimit {
             min: Some(i64::from(size)),
             max: Some(i64::from(size)),
-            reason: Some(crate::adapters::gen3::members::SHARED_COPY_NO_FREE_SPACE.into()),
+            reason: Some(
+                session
+                    .blocked()
+                    .unwrap_or(crate::adapters::gen3::members::SHARED_COPY_NO_FREE_SPACE)
+                    .into(),
+            ),
         };
         return BTreeMap::from([(size_field.to_owned(), limit)]);
     }
@@ -660,8 +665,12 @@ pub(crate) fn member_limits(
             break;
         }
     }
-    let reason = (max_fit < members.max_count)
-        .then(|| "Not enough free space left in this game file".into());
+    let reason = (max_fit < members.max_count).then(|| {
+        let blocked = session.blocked();
+        blocked
+            .unwrap_or("Not enough free space left in this game file")
+            .into()
+    });
     let limit = FieldLimit {
         min,
         max: Some(i64::from(max_fit)),

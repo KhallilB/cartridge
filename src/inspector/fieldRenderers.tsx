@@ -3,6 +3,7 @@ import { type ReactElement, useEffect, useRef, useState } from "react";
 import type { FieldDescriptor, FieldType, ParseResult, RecordRef } from "../ipc/types";
 import { OrderedListField } from "../outcome/OrderedListField";
 import type { NameEntry } from "../outcome/model";
+import { EntityRefPicker } from "./EntityRefPicker";
 import {
   type FieldValue,
   formatBytes,
@@ -272,14 +273,7 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
       parse={parsePointerText}
     />
   ),
-  entity_ref: ({ field, value }) => (
-    <Input
-      label={field.label}
-      size="sm"
-      value={value.kind === "entity_ref" ? value.value : ""}
-      readOnly
-    />
-  ),
+  entity_ref: (p) => <EntityRefPicker {...p} />,
   enum: ({ field, value, error, readOnly, onChange, surfaceState }) => (
     <Select
       label={field.label}

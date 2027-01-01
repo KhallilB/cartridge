@@ -1,6 +1,8 @@
 import { Button, Input, NumberField, Select, Switch } from "@kb.ui/react";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { formatFieldValue } from "../approvals/model";
+import { EntityRefPicker } from "../inspector/EntityRefPicker";
+import { RefSourceContext, linkText } from "../inspector/RefSource";
 import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
 import {
   type FieldValue,
@@ -40,8 +42,9 @@ function moveItem<T>(items: readonly T[], from: number, to: number): T[] {
   return next;
 }
 
-function defaultNewItem(
-  spec: ListFieldSpec,
+/** A first value for an added item, or for a value that isn't set yet. */
+export function defaultNewItem(
+  spec: Omit<ListFieldSpec, "min_len" | "max_len">,
   existing: readonly FieldValue[],
   names?: readonly NameEntry[],
 ): FieldValue {
@@ -99,6 +102,9 @@ export function OrderedListField(p: OrderedListFieldProps) {
     onJump,
     linkableSchemas,
   } = p;
+  const links = useContext(RefSourceContext);
+  const show = (item: FieldValue | undefined) =>
+    linkText(links, field, item) ?? shownValue(item, names);
   const listRef = useRef<HTMLOListElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
   const nextRowKeyRef = useRef(0);
@@ -206,7 +212,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
     ) {
       return;
     }
-    const movedLabel = shownValue(items[from], names);
+    const movedLabel = show(items[from]);
     rowMetaRef.current = [...moveItem(rowMetaRef.current, from, to)];
     const next = moveItem(items, from, to);
     emit(next);
@@ -226,7 +232,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
     const target = items[index];
     if (!target) return;
     if (!isEmpty(target) && nonEmptyCount <= spec.min_len) return;
-    const removedLabel = shownValue(target, names);
+    const removedLabel = show(target);
     rowMetaRef.current = rowMetaRef.current.filter((_, i) => i !== index);
     const next = items.filter((_, i) => i !== index);
     emit(next);
@@ -243,7 +249,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
     rowMetaRef.current = [...rowMetaRef.current, { key: nextRowKeyRef.current++, base: undefined }];
     const next = [...items, created];
     emit(next);
-    const addedLabel = shownValue(created, names);
+    const addedLabel = show(created);
     setAnnouncement(`Added ${addedLabel} at position ${next.length}.`);
     focusRow(next.length - 1);
   };
@@ -376,6 +382,17 @@ export function OrderedListField(p: OrderedListFieldProps) {
         />
       );
     }
+    if (itemType.kind === "entity_ref" && links) {
+      const { item_constraints: constraints } = spec;
+      return (
+        <EntityRefPicker
+          field={{ name: field.name, label: itemLabel, field_type: itemType, constraints }}
+          value={item}
+          readOnly={itemReadOnly}
+          onChange={(next) => replaceAt(index, next)}
+        />
+      );
+    }
     if (itemType.kind === "entity_ref") {
       return (
         <Input
@@ -426,7 +443,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
         {items.map((item, index) => {
           const itemNum = numberIn(item);
           const itemEmpty = isEmpty(item);
-          const itemLabel = shownValue(item, names);
+          const itemLabel = show(item);
           const jumpId =
             !itemEmpty && itemNum !== null
               ? String(itemNum)

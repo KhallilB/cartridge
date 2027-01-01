@@ -1,5 +1,6 @@
 import { Button, Select, type SurfaceState } from "@kb.ui/react";
-import { Fragment, useMemo, useRef, useState } from "react";
+import { Fragment, useContext, useMemo, useRef, useState } from "react";
+import { RefSourceContext, linkText } from "../inspector/RefSource";
 import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
 import { type FieldValue, fieldValuesEqual, isNumberKind } from "../inspector/model";
 import type { FieldAvailability, FieldDescriptor, RecordRef } from "../ipc/types";
@@ -98,7 +99,10 @@ export function ValueRow(p: ValueRowProps) {
   const changed = base !== undefined && !fieldValuesEqual(base, value);
   const surfaceState = !changed ? "default" : p.source === "agent" ? "proposed" : "committed";
   const number = numberIn(value);
-  const old = shownValue(base, names, field);
+  const links = useContext(RefSourceContext);
+  const show = (it: FieldValue | undefined) =>
+    linkText(links, field, it) ?? shownValue(it, names, field);
+  const old = show(base);
   const pictureSet = field.display?.picture;
 
   const named = names &&
@@ -133,7 +137,7 @@ export function ValueRow(p: ValueRowProps) {
           ? value.value.trim()
           : null
       : null;
-  const jumpLabel = jumpId !== null ? shownValue(value, names, field) : null;
+  const jumpLabel = jumpId !== null ? show(value) : null;
 
   return (
     <div
@@ -192,7 +196,7 @@ export function ValueRow(p: ValueRowProps) {
         </ActionTooltip>
       )}
       {changed && base && !field.constraints.readonly && (
-        <span className="crt-value-undo" data-value={shownValue(value, names, field)}>
+        <span className="crt-value-undo" data-value={show(value)}>
           <ActionTooltip label={`Put back to ${old}`}>
             <button
               type="button"
@@ -202,7 +206,8 @@ export function ValueRow(p: ValueRowProps) {
               onClick={() => replace(base)}
             >
               <span aria-hidden="true">↺ </span>
-              {old}
+              {/* A linked name needs all the room; the tooltip says what it was. */}
+              {base.kind === "entity_ref" ? null : old}
             </button>
           </ActionTooltip>
         </span>

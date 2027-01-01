@@ -27,12 +27,15 @@ import {
   patrolNotes,
   patrolView,
 } from "./madeUpPatrols";
+import { VILLAGE_RECORDS, VILLAGE_SCHEMAS, villageRules } from "./madeUpVillage";
 import type { EntitySchema, FieldDisplay } from "./types";
 
 /** A made-up game for the browser preview. */
 export interface MadeUpGame {
   /** False for a game Cartridge doesn't know, which has only bytes. */
   readonly known: boolean;
+  /** True when its records can be made, linked and deleted. Their ids then name their kind. */
+  readonly isAuthored?: boolean;
   readonly schemas: readonly EntitySchema[];
   /** What the record list calls each record, by kind. */
   readonly items: Readonly<Record<string, readonly { id: string; label: string }[]>>;
@@ -213,7 +216,24 @@ const UNKNOWN: MadeUpGame = {
   suggestions: { "preview-bytes": PARTS_CHANGE },
 };
 
-const GAMES = { patrols: PATROLS, harbour: HARBOUR, guild: GUILD, unknown: UNKNOWN };
+const VILLAGE: MadeUpGame = {
+  known: true,
+  isAuthored: true,
+  schemas: VILLAGE_SCHEMAS,
+  items: {},
+  names: {},
+  records: VILLAGE_RECORDS,
+  rulesFor: villageRules,
+  suggestions: {},
+};
+
+const GAMES = {
+  village: VILLAGE,
+  patrols: PATROLS,
+  harbour: HARBOUR,
+  guild: GUILD,
+  unknown: UNKNOWN,
+};
 export type MadeUpGameName = keyof typeof GAMES;
 
 /** The patrols unless another is named, as in `?game=harbour`. */

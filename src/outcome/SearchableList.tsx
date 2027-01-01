@@ -33,6 +33,7 @@ const fixKeys = (
   name: string,
   baseLabels: ReadonlyMap<string, string>,
   dropSearch: () => void,
+  isSearching: boolean,
 ) => {
   const { target, currentTarget, key, repeat } = event;
   if (!(target instanceof HTMLInputElement)) return;
@@ -40,6 +41,8 @@ const fixKeys = (
   if (key === "Enter" && open && !target.getAttribute("aria-activedescendant")) {
     event.preventDefault();
     event.stopPropagation();
+    // A better match may be on its way.
+    if (isSearching) return;
     const list = document.getElementById(target.getAttribute("aria-controls") ?? "");
     const matches = [...(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
     const query = foldCase(target.value);
@@ -63,14 +66,29 @@ const fixKeys = (
   );
 };
 
-export type SearchableListProps = Pick<ComboboxProps, "label" | "error" | "readOnly"> & {
+export type SearchableListProps = Pick<
+  ComboboxProps,
+  "label" | "error" | "readOnly" | "placeholder" | "emptyMessage" | "description"
+> & {
   readonly options: readonly SearchableOption[];
   readonly value: string;
   readonly onPick: (value: string) => void;
+  /** Asks for the options that match. Empty when the list is reached or its box cleared. */
+  readonly onSearch?: (text: string) => void;
+  /** True while `options` may still miss some. */
+  readonly isSearching?: boolean;
 };
 
 /** One choice from a searchable list, showing optional secondary detail metadata per option. */
-export function SearchableList({ options, value, onPick, ...rest }: SearchableListProps) {
+export function SearchableList({
+  options,
+  value,
+  onPick,
+  onSearch,
+  isSearching = false,
+  ...rest
+}: SearchableListProps) {
+  /** `over` is the value it was typed over. Its name can still change. */
   const [search, setSearch] = useState<{ readonly over: string; readonly text: string } | null>(
     null,
   );
@@ -91,15 +109,22 @@ export function SearchableList({ options, value, onPick, ...rest }: SearchableLi
 
   const name = comboboxOptions.find((option) => option.value === value)?.label ?? "";
   // Leaving, or a new value, drops the search. Otherwise a cleared box would look like no value.
-  if (search && search.over !== name) setSearch(null);
+  if (search && search.over !== value) setSearch(null);
   const hasPicked = useRef(false);
+  const input = useRef<HTMLInputElement>(null);
+  const lastName = useRef(name);
+  // Another text in the box ends its selection, and typing would add to the name.
   useLayoutEffect(() => {
-    if (hasPicked.current) selectName(document.activeElement, name);
+    const isRenamed = lastName.current !== name && search === null;
+    const hasFocus = document.activeElement === input.current;
+    if (hasFocus && (hasPicked.current || isRenamed)) selectName(input.current, name);
     hasPicked.current = false;
+    lastName.current = name;
   });
   return (
     <Combobox
       {...rest}
+      ref={input}
       options={comboboxOptions}
       value={value}
       onValueChange={(next) => {
@@ -111,10 +136,19 @@ export function SearchableList({ options, value, onPick, ...rest }: SearchableLi
       container={document.body}
       size="sm"
       inputValue={search?.text ?? name}
-      onInputValueChange={(text) => setSearch({ over: name, text })}
-      onKeyDownCapture={(event) => fixKeys(event, name, baseLabels, () => setSearch(null))}
+      onInputValueChange={(text) => {
+        // The name itself is no search, and would stay when the name changes.
+        setSearch(text === name ? null : { over: value, text });
+        onSearch?.(text === name ? "" : text);
+      }}
+      onKeyDownCapture={(event) =>
+        fixKeys(event, name, baseLabels, () => setSearch(null), isSearching)
+      }
       onBlur={() => setSearch(null)}
-      onFocus={(event) => selectName(event.target, name)}
+      onFocus={(event) => {
+        selectName(event.target, name);
+        if (search === null) onSearch?.("");
+      }}
       onClick={(event) => selectName(event.target, name)}
     />
   );

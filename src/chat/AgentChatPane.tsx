@@ -547,6 +547,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             client={client}
             projectId={projectId}
             headRev={headRev}
+            loadedRev={props.loadedRev}
             romSize={props.romSize}
             proposal={row.proposal}
             proposals={proposals}

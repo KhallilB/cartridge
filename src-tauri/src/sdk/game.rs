@@ -493,6 +493,11 @@ pub trait GameAdapter: Send + Sync {
         None
     }
 
+    /// The id a kind of record is saved under, for a game that also takes another name for it.
+    fn canonical_schema_id<'a>(&self, schema_id: &'a str) -> &'a str {
+        schema_id
+    }
+
     /// The id a record has once `deleted` is gone, or `None` when it is that record.
     /// Each is a (schema id, record id). Override it where ids are positions in a list.
     fn id_after_delete(
@@ -501,6 +506,18 @@ pub trait GameAdapter: Send + Sync {
         record: (&str, &EntityId),
     ) -> Option<EntityId> {
         (deleted != record).then(|| record.1.clone())
+    }
+
+    /// Why `mutation` can't follow these deletes in one bundle. `rom` is the game after them, and
+    /// each is a (schema id, record id) as it was when its record went.
+    fn check_after_deletes(
+        &self,
+        rom: &[u8],
+        deleted: &[(String, EntityId)],
+        mutation: &AuthoringMutation,
+    ) -> Option<AuthoringDiagnostic> {
+        let _ = (rom, deleted, mutation);
+        None
     }
 
     /// Validate a typed authoring mutation; fails closed unless overridden.
@@ -600,6 +617,17 @@ pub trait GameAdapter: Send + Sync {
                 capability, schema_id,
             )),
         })
+    }
+
+    /// Warnings about what a script made in a bundle links to, once all of the bundle is in `rom`.
+    fn check_script_links(
+        &self,
+        rom: &[u8],
+        id: &EntityId,
+        program: &ScriptProgram,
+    ) -> Result<Vec<AuthoringDiagnostic>, AdapterError> {
+        let _ = (rom, id, program);
+        Ok(Vec::new())
     }
 
     /// Script verbs supported by this adapter; empty by default (fail-closed).

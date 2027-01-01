@@ -15,6 +15,7 @@ import { type AdjustmentStore, useAdjustmentStore } from "../approvals/adjustmen
 import { SaveFooter } from "../inspector/SaveFooter";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import { resolveEditCapability } from "../inspector/model";
+import type { Changes } from "../inspector/movedRecords";
 import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
@@ -38,7 +39,7 @@ import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { AgentNote, AgentStatus, SuggestedStatus } from "./AgentNote";
 import { MapContextMenu, type MapMenuTarget } from "./MapContextMenu";
-import { HeldNotice, MapEditor, countFields } from "./MapEditor";
+import { HeldNotice, MapEditor, SetAsideNotice, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
 import { MapReview, WaitingFor } from "./MapReview";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
@@ -67,11 +68,13 @@ import {
   reviewedIn,
   useMapSuggestions,
 } from "./useMapSuggestions";
+import { canMarkMove } from "./whoCanMove";
 import "./map.css";
 
 const MAX_MAP_PAGES = 20;
 const NO_ACTIVITY: readonly StudioEvent[] = [];
 const NO_PROPOSALS: readonly ProposalSummary[] = [];
+const NO_CHANGES: Changes = new Map();
 const NO_POINTS: readonly MapPoint[] = [];
 const never = () => () => {};
 const [ROW, MARK] = [".crt-map-event-item", ".crt-map-mark"];
@@ -177,6 +180,8 @@ export interface MapViewerProps {
   readonly activity?: readonly StudioEvent[];
   /** Every suggestion of the project, and what the person changed in each. */
   readonly proposals?: readonly ProposalSummary[];
+  /** What suggestions made in Records do. */
+  readonly changes?: Changes;
   readonly adjustments?: AdjustmentStore;
   /** Where what you point at goes. Without it there is no Point. */
   readonly points?: MapPoints;
@@ -213,6 +218,7 @@ export function MapViewer({
   isFollowed = false,
   activity = NO_ACTIVITY,
   proposals = NO_PROPOSALS,
+  changes = NO_CHANGES,
   adjustments: shared,
   points,
   pointsBack,
@@ -227,6 +233,7 @@ export function MapViewer({
   const view = useMapState(store, (state) => state.camera);
   const least = useMapState(store, (state) => state.least);
   const draft = useMapState(store, (state) => state.draft);
+  const setAside = useMapState(store, (state) => state.setAside);
   const discards = useMapState(store, (state) => state.discards);
   const saved = useMapState(store, (state) => state.saved);
   const place = useMapState(store, (state) => state.place);
@@ -309,6 +316,17 @@ export function MapViewer({
       active = false;
     };
   }, [client, headRev, projectId, store]);
+
+  // Before the editor can show or save your changes on whoever has that id in this version.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another pick or draft is read again.
+  useLayoutEffect(() => {
+    if (look.status !== "ready") return;
+    const { madeFor } = store.getSnapshot();
+    const canMove =
+      madeFor !== null && canMarkMove(madeFor.mark, [madeFor.rev, rev], proposals, changes);
+    const isChanged = draft.length > 0 || edits.hasOwn();
+    store.dispatch({ type: "read", look: look.value, rev, isChanged, canMove });
+  }, [look, rev, proposals, changes, pick, draft, edits, store]);
 
   const { onUnsavedChange } = edits;
   const unsaved = draft.length > 0;
@@ -932,6 +950,13 @@ export function MapViewer({
                 <SlimAlert tone="info" title="The review closed.">
                   {ended.why}
                 </SlimAlert>
+              )}
+              {setAside.length > 0 && (
+                <SetAsideNotice
+                  setAside={setAside}
+                  schemas={schemas}
+                  onSeen={() => store.dispatch({ type: "seenSetAside" })}
+                />
               )}
               {/* Always there, so that a pick made on the map is read out. */}
               <div className="crt-map-picked" aria-live="polite">

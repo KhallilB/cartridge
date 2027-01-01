@@ -477,8 +477,12 @@ async fn bytes_cant_add_anything_to_a_map() {
     ] {
         let why = studio.refusal(longer_list(&rom, events, list, more)).await;
         assert!(why.starts_with("This adds "), "{what}: {why}");
-        // Nothing can be added in another way yet.
-        assert!(!why.contains("authoring_reconcile"), "{what}: {why}");
+        let can_be_added = what != "sign";
+        assert_eq!(
+            why.contains("authoring_reconcile"),
+            can_be_added,
+            "{what}: {why}"
+        );
     }
     let stored = studio.ctx.writer.list_proposals("p1").await.expect("list");
     assert!(stored.is_empty());

@@ -52,7 +52,7 @@ const linkedIds = (value: FieldValue | undefined): readonly string[] => {
 export const isLinkField = ({ field_type: type }: FieldDescriptor): boolean =>
   type.kind === "entity_ref" || (type.kind === "list" && type.item_type.kind === "entity_ref");
 
-/** What a link's records are called, or undefined where nothing can look them up. */
+/** What a link's records are called, or undefined while that isn't known of each. */
 export function linkText(
   source: RefSourceValue | null,
   { field_type: type }: Pick<FieldDescriptor, "field_type">,
@@ -61,9 +61,10 @@ export function linkText(
   const link = type.kind === "list" ? type.item_type : type;
   if (!source || !value || link.kind !== "entity_ref") return undefined;
   if (value.kind === "entity_ref")
-    return source.nameOf(link.target_schema, value.value) ?? (value.value.trim() || "nothing");
+    return value.value.trim() ? source.nameOf(link.target_schema, value.value) : "nothing";
   if (value.kind !== "list") return undefined;
-  const items = value.value.map((item) => linkText(source, { field_type: link }, item) ?? "");
+  const items = value.value.map((item) => linkText(source, { field_type: link }, item));
+  if (items.includes(undefined)) return undefined;
   return items.join(", ") || "None";
 }
 
@@ -131,7 +132,7 @@ export function useRefSource({ client, projectId, rev, refs }: RefNamesProps) {
           const found = items.find((item) => item.id === id);
           if (lookup.current === mine && found) learn(schemaId, id, found.label);
         },
-        // It then goes by its id.
+        // It then has no known name.
         () => {},
       );
     }

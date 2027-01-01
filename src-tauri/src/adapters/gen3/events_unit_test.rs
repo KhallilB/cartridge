@@ -74,6 +74,7 @@ fn synthetic_events_rom() -> (Vec<u8>, MapTableConfig, MapEventsConfig) {
         sprite_names: None,
         place_notes: None,
         directions: Vec::new(),
+        last_movement_type: None,
         special_warp_maps: Vec::new(),
         special_warp_ids: Vec::new(),
     };

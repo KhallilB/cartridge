@@ -416,7 +416,7 @@ describe("AgentChatPane", () => {
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Hit Points" }).value).toBe("42");
   });
 
-  it("guards a restore through onBeforeCommit and hydrates saved checkpoints via checkpoint_list", async () => {
+  it("guards a restore through onBeforeRestore and hydrates saved checkpoints via checkpoint_list", async () => {
     const invoke = vi.fn<StudioClient["invokeCommand"]>(async (name) => {
       if (name === "checkpoint_list") {
         return {
@@ -450,7 +450,7 @@ describe("AgentChatPane", () => {
         headRev={3}
         activity={[]}
         proposals={[]}
-        onBeforeCommit={guard}
+        onBeforeRestore={guard}
       />,
     );
 
@@ -469,6 +469,30 @@ describe("AgentChatPane", () => {
         checkpoint_id: "chk-saved",
       }),
     );
+  });
+
+  it("asks before going back to a version, and says which one", async () => {
+    const invoke = vi.fn<StudioClient["invokeCommand"]>(async (name) =>
+      name === "changes_revert_propose" ? { id: "back" } : { rev: 4 },
+    );
+    const guard = vi.fn<(run: () => void, version?: number) => void>();
+    render(
+      <AgentChatPane
+        client={makeClient(makeAgent(), invoke)}
+        projectId="proj-1"
+        headRev={3}
+        activity={[ev(1, "revision.committed", { rev: 2 })]}
+        proposals={[]}
+        onBeforeRestore={guard}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Restore v2" }));
+    expect(guard.mock.calls.map(([, version]) => version)).toEqual([2]);
+    const reverts = () => invoke.mock.calls.filter(([n]) => n === "changes_revert_propose");
+    expect(reverts()).toEqual([]);
+    await act(async () => guard.mock.calls[0]?.[0]());
+    await waitFor(() => expect(reverts()).toHaveLength(1));
+    expect(reverts()[0]?.[1]).toMatchObject({ target_revision: 2 });
   });
 
   it("keeps a pending suggestion whose event has aged out, and names the model in use", () => {

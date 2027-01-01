@@ -285,6 +285,12 @@ describe("what a suggestion is called", () => {
     );
     expect(deleteWords(LAMPS, "Pier")).toBe("Delete Pier from Lamps");
   });
+  it("never says where an unnamed record is", () => {
+    const changes = { room: { kind: "entity_ref", value: "0x0012c0" } } as const;
+    expect(updateWords(LAMPS, "Pier", changes, links)).toBe("Change Pier: Room changed");
+    expect(updateWords(LAMPS, "Pier", changes, null)).toBe("Change Pier: Room changed");
+    expect(createWords(LAMPS, changes, links)).toBe("New record in Lamps");
+  });
   it("stays on one line, and not too long", () => {
     const words = createWords(LAMPS, { name: { kind: "text", value: "a\nb".repeat(200) } }, links);
     expect(words).not.toContain("\n");

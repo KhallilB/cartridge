@@ -13,7 +13,7 @@ import { NewRecord } from "../inspector/NewRecord";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import { diagnosticText } from "../inspector/reconcile";
 import type { MadeSuggestion, OnSending } from "../inspector/useSuggest";
-import type { EditGuard } from "../inspector/useUnsavedEdits";
+import type { BeforeRestore, EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import type {
   CapabilityDescriptor,
@@ -76,7 +76,7 @@ export interface ToolPanelsProps {
   readonly onSelectEntity: (selection: EntitySelection | null) => void;
   readonly onCommitted: (rev: number) => void | Promise<void>;
   /** Wraps every commit made here, since a new version resets the open record's draft. */
-  readonly onBeforeCommit: (run: () => void) => void;
+  readonly onBeforeRestore: BeforeRestore;
   readonly onNotify: (notice: InspectorNotice) => void;
   readonly adjustments?: AdjustmentStore;
   /** The last suggestion made in Records, which takes the focus once it is listed. */
@@ -92,7 +92,7 @@ export interface ToolPanelsProps {
 export function ToolPanels(props: ToolPanelsProps) {
   const { client, projectId, headRev, romSize, capabilities, schemas, proposals, scheme } = props;
   const { tool, views, onViews, onOpenTool, inspector, onSelectEntity } = props;
-  const { onCommitted, onBeforeCommit, onNotify } = props;
+  const { onCommitted, onBeforeRestore, onNotify } = props;
   const { suggested } = props;
   const [creating, setCreating] = useState<string | null>(null);
   // Opening a record has asked about the form already.
@@ -149,7 +149,7 @@ export function ToolPanels(props: ToolPanelsProps) {
               }))
             }
             onCommitted={onCommitted}
-            onBeforeRestore={onBeforeCommit}
+            onBeforeRestore={onBeforeRestore}
             onNotify={onNotify}
           />
         )}
@@ -180,7 +180,7 @@ export function ToolPanels(props: ToolPanelsProps) {
         names={names}
         activity={props.activity}
         onCommitted={onCommitted}
-        onBeforeCommit={onBeforeCommit}
+        onBeforeRestore={onBeforeRestore}
         onNotify={onNotify}
       />
     ),

@@ -15,7 +15,7 @@ use crate::persistence::store::{
     MAX_CHECKPOINT_LABEL_LEN, MAX_CHECKPOINT_LIST_LIMIT,
 };
 use crate::runtime::byte_suggestions::{register_byte_suggestions, Games};
-use crate::runtime::entities::AdapterCatalog;
+use crate::runtime::entities::{settle_kind, AdapterCatalog};
 use crate::runtime::events::{EventBus, StudioEvent, StudioEventKind};
 use crate::runtime::writer::{
     proposal_id as made_from, ProjectWriter, ProposalDraft, ProposalPayload,
@@ -431,8 +431,23 @@ pub fn register_core_commands_with_adapters(
     register_core(reg, Some((platform, catalog)))
 }
 
+/// The kind of record a request to show one names, as the game saves it.
+pub(super) async fn settle_kind_in(
+    ctx: &CommandContext,
+    games: Option<Games>,
+    project_id: &str,
+    kind: String,
+) -> String {
+    match games {
+        Some((platform, catalog)) => {
+            settle_kind(&ctx.writer, (&*platform, &catalog), project_id, kind).await
+        }
+        None => kind,
+    }
+}
+
 fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), RuntimeError> {
-    register_byte_suggestions(reg, games)?;
+    register_byte_suggestions(reg, games.clone())?;
     add(
         reg,
         "changes_commit",
@@ -521,6 +536,7 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
         },
     )?;
     let square = |about: &str| json!({"type": "integer", "minimum": 0, "maximum": u16::MAX, "description": about});
+    let shown_in = games.clone();
     add(
         reg,
         "agent_focus",
@@ -539,13 +555,16 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
                 "y": square("Which square of the map you mean, counted from 0 at the top edge. Give x and y together, or neither.")
             }
         }),
-        |p, c| async move {
+        move |p, c| {
+            let games = shown_in.clone();
+            async move {
             let r: FocusParams = parse(p)?;
             require_non_empty(&r.project_id, "project_id")?;
             require_non_empty(&r.entity_type, "entity_type")?;
             require_non_empty(&r.entity_id, "entity_id")?;
+            let entity_type = settle_kind_in(&c, games, &r.project_id, r.entity_type).await;
             let mut body = json!({
-                "entity_type": r.entity_type,
+                "entity_type": entity_type,
                 "entity_id": r.entity_id,
                 "summary": r.summary
             });
@@ -562,6 +581,7 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
                 .publish(&r.project_id, StudioEventKind::AgentFocus, body)
                 .ok_or(RuntimeError::WriterUnavailable)?;
             serde_json::to_value(&ev).map_err(|e| RuntimeError::Internal(e.to_string()))
+            }
         },
     )?;
     let s = json!({"type": "string", "minLength": 1});
@@ -617,7 +637,7 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
             to_json(&v)
         },
     )?;
-    crate::runtime::workspace::register_workspace_commands(reg)
+    crate::runtime::workspace::register_workspace_commands(reg, games)
 }
 
 fn obj_schema(required: &[&str], properties: Value) -> Value {

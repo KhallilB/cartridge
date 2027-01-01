@@ -36,6 +36,8 @@ pub struct MapEventsConfig {
     #[serde(default)]
     pub directions: Vec<LookConfig>,
     pub place_notes: Option<PlaceNotesConfig>,
+    /// The highest movement number. Without it, someone new can only look around.
+    pub last_movement_type: Option<u8>,
     /// (bank, map) numbers that mean a place the game picks while it runs.
     #[serde(default)]
     pub special_warp_maps: Vec<(u8, u8)>,
@@ -403,7 +405,7 @@ fn unknown_event(id: &EntityId) -> AdapterError {
 }
 
 /// One spelling per person, so callers can compare ids as text.
-pub(super) fn parse_map_event_id(
+pub(crate) fn parse_map_event_id(
     id: &EntityId,
     cfg: &MapTableConfig,
 ) -> Result<(usize, usize, usize), AdapterError> {

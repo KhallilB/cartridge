@@ -23,7 +23,7 @@ export interface RevisionTimelineProps {
   readonly scheme?: SchemeId;
   readonly onCompareRevision: (rev: number) => void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  readonly onBeforeRestore?: (run: () => void) => void;
+  readonly onBeforeRestore?: (run: () => void, version: number) => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
 }
 
@@ -108,7 +108,7 @@ export function RevisionTimeline({
                       aria-label={`Restore ${ver}`}
                       disabled={restoringRev !== null}
                       loading={restoringRev === rev}
-                      onClick={() => onBeforeRestore(() => void restore(rev))}
+                      onClick={() => onBeforeRestore(() => void restore(rev), rev)}
                     >
                       Restore
                     </Button>

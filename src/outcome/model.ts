@@ -39,6 +39,15 @@ export interface NameEntry {
   readonly detail?: string | null;
 }
 
+/** What a record calls one it links to. */
+export interface LinkName {
+  readonly value: string;
+  readonly name: string;
+}
+
+export type Named = NameEntry | LinkName;
+export const isNumbered = (entry: Named): entry is NameEntry => typeof entry.value === "number";
+
 export interface OutcomePart {
   readonly text: string;
   readonly field: string | null;
@@ -148,7 +157,7 @@ export const numberIn = (value: FieldValue | undefined): number | null =>
 /** The value in words: its name if it has one, and never a guess when its list lacks it. */
 export function shownValue(
   value: FieldValue | undefined,
-  names?: readonly NameEntry[],
+  names?: readonly Named[],
   field?: FieldDescriptor,
 ): string {
   if (value?.kind === "list") {
@@ -163,16 +172,28 @@ export function shownValue(
     return picked.length > 0 ? picked.join(", ") : "None";
   }
   const n = numberIn(value);
+  if (value?.kind === "entity_ref") {
+    const link = names?.find((entry) => entry.value === value.value);
+    return link?.name.trim() || formatFieldValue(value);
+  }
   if (n === null || !names) return formatFieldValue(value);
   return names.find((entry) => entry.value === n)?.name ?? `${n}, Unknown`;
 }
 
+/** What these records call the ones they link to in this field. */
+const linkNames = (name: string, records: readonly RecordDetail[]): readonly LinkName[] =>
+  records.flatMap(({ record, names }) => {
+    const [value, called] = [record.fields[name], names[name]];
+    return value?.kind === "entity_ref" && called ? [{ value: value.value, name: called }] : [];
+  });
+
 /** A value's list of names, with what these records call the ones they hold. The last one wins. */
 export function namesFor(
-  { name, display }: FieldDescriptor,
+  { name, display, field_type: type }: FieldDescriptor,
   lists: ReadonlyMap<string, readonly NameEntry[]> | null,
   records: readonly RecordDetail[],
-): readonly NameEntry[] | undefined {
+): readonly Named[] | undefined {
+  if (type.kind === "entity_ref") return linkNames(name, records);
   const list = lists?.get(display?.names ?? "");
   if (!list) return undefined;
   const own = records.flatMap(({ record, names }) => {

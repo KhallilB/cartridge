@@ -53,7 +53,7 @@ function setup(options: { fail?: string; ask?: boolean; older?: number; rewind?:
       names={NAMES}
       activity={activity}
       onCommitted={on.committed}
-      onBeforeCommit={(run) => (options.ask ? held.push(run) : run())}
+      onBeforeRestore={(run) => (options.ask ? held.push(run) : run())}
       onNotify={on.notify}
     />
   );

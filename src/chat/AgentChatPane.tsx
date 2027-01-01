@@ -14,7 +14,7 @@ import type { AdjustmentStore } from "../approvals/adjustments";
 import { evaluateProposal } from "../approvals/model";
 import { useCheckpoints } from "../approvals/useCheckpoints";
 import { restoreCheckpoint, restoreRevision, whyNotSaved } from "../approvals/versionActions";
-import type { EditGuard } from "../inspector/useUnsavedEdits";
+import type { BeforeRestore, EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type {
@@ -109,6 +109,7 @@ export interface AgentChatPaneProps {
   readonly onLoadLatest?: () => Promise<void> | void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
+  readonly onBeforeRestore?: BeforeRestore;
   readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
   readonly onNotify?: (n: {
     title: string;
@@ -226,6 +227,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     isChecking = false,
   } = props;
   const { onBeforeCommit = (run: () => void) => run() } = props;
+  const { onBeforeRestore = (run: () => void) => run() } = props;
   const agent = client.agent;
   const used = agentStatus?.cli ?? null;
   const usage = useUsage(props.cliAgents, used, activity);
@@ -453,14 +455,16 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     stop();
   };
 
-  const restore = (label: string, task: () => Promise<number>) =>
-    onBeforeCommit(
+  /** `version` is missing for a checkpoint, as its new version isn't told apart from any other. */
+  const restore = (label: string, task: () => Promise<number>, version?: number) =>
+    onBeforeRestore(
       () =>
         void attempt(async () => {
           const next = await task();
           await onCommitted?.(next);
           notify("Version restored", `${label} is now saved as ${formatVersionLabel(next)}.`);
         }),
+      version,
     );
 
   const saveCheckpoint = (rev: number) => (name: string) =>
@@ -574,7 +578,11 @@ export function AgentChatPane(props: AgentChatPaneProps) {
                 ? {
                     label: `Restore ${version}`,
                     run: () =>
-                      restore(version, () => restoreRevision(client, projectId, row.rev, headRev)),
+                      restore(
+                        version,
+                        () => restoreRevision(client, projectId, row.rev, headRev),
+                        row.rev,
+                      ),
                   }
                 : undefined
             }

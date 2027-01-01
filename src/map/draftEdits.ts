@@ -83,6 +83,19 @@ export const withoutSaved = (edits: Edits, saved: Edits): Edits =>
     fieldsFor(saved, { schema_id: schemaId, id: entityId }),
   );
 
+function labelOf(schemas: readonly EntitySchema[], schemaId: string, name: string): string {
+  const known = schemas.find(({ id }) => id === schemaId)?.fields;
+  const field = known?.find((each) => each.name === name);
+  const { member = null, group } = field?.display ?? {};
+  const label = field?.label ?? name;
+  return member === null ? label : `${memberName(group, member)} ${label}`;
+}
+
+export const labelsOf = (edits: Edits, schemas: readonly EntitySchema[]): readonly string[] =>
+  edits.flatMap(({ schemaId, fields }) =>
+    Object.keys(fields).map((name) => labelOf(schemas, schemaId, name)),
+  );
+
 /**
  * What approving would lose of `yours`, by name: changes to a value that is gone `after` it. Any
  * other change stays unsaved, on top of the new version.
@@ -96,13 +109,7 @@ export const lostOnApprove = (
     const gone = Object.keys(
       fieldsFor(yours, { schema_id: record.schema_id, id: record.entity_id }),
     );
-    const known = schemas.find(({ id }) => id === record.schema_id)?.fields;
     return gone
       .filter((name) => !isStillThere(record, name))
-      .map((name) => {
-        const field = known?.find((each) => each.name === name);
-        const { member = null, group } = field?.display ?? {};
-        const label = field?.label ?? name;
-        return member === null ? label : `${memberName(group, member)} ${label}`;
-      });
+      .map((name) => labelOf(schemas, record.schema_id, name));
   });

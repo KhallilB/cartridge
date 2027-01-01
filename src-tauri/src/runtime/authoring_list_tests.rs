@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::runtime::authoring::AuthoringReconcileResponse;
+use crate::sdk::ListFieldSpec;
 
 /// Each list is a count, then three bytes a record: glow, shade and a note no record shows.
 const LISTS: [(&str, usize); 2] = [("lamps", 0x200), ("bells", 0x240)];
@@ -196,6 +197,13 @@ impl GameAdapter for ListGame {
                 .collect(),
             diagnostics: Vec::new(),
         })
+    }
+
+    fn canonical_schema_id<'a>(&self, schema_id: &'a str) -> &'a str {
+        match schema_id {
+            "chimes" => "bells",
+            other => other,
+        }
     }
 
     /// A script's id is its own, not a place in a list.
@@ -583,4 +591,65 @@ async fn a_bundle_that_changes_nothing_says_so_and_is_not_suggested() {
         room.problems(bundle).await,
         one("a", "ENTITY_REF_MISSING", "/id")
     );
+}
+
+#[test]
+fn links_in_a_list_are_held_to_the_lists_kind() {
+    let mut game = ListGame::new();
+    let link = FieldType::EntityRef {
+        target_schema: "chimes".into(),
+    };
+    let list = |item_type: FieldType| {
+        FieldType::List(ListFieldSpec {
+            item_type: Box::new(item_type),
+            item_constraints: FieldConstraints::default(),
+            min_len: 0,
+            max_len: 4,
+            empty_value: None,
+            gapless: false,
+            unique: false,
+        })
+    };
+    game.0[0].fields[0].field_type = list(link.clone());
+    game.0[0].fields[1].field_type = list(list(link));
+    let planned =
+        [("lamp", "lamps"), ("bell", "bells")].map(|(name, schema_id)| PlannedOperation {
+            resource_ref: name.into(),
+            kind: "entity".into(),
+            schema_id: schema_id.into(),
+            resolved_op: "update".into(),
+            resolved_id: "0".into(),
+            patch_count: 1,
+            bytes_changed: 1,
+        });
+    let items = |items: Value| json!({"kind": "list", "value": items});
+    let tagged = |name: &str| json!({"kind": "entity_ref", "value": to(name)});
+    for (field, given, wrong) in [
+        ("glow", items(json!([to("bell"), tagged("bell")])), None),
+        (
+            "glow",
+            items(json!([to("bell"), to("lamp")])),
+            Some("/fields/glow/value/1"),
+        ),
+        (
+            "glow",
+            items(json!([tagged("lamp")])),
+            Some("/fields/glow/value/0/value"),
+        ),
+        (
+            "shade",
+            items(json!([items(json!([to("lamp")]))])),
+            Some("/fields/shade/value/0/value/0"),
+        ),
+        // It links to nothing, so there is no kind to hold it to.
+        ("note", to("lamp"), None),
+    ] {
+        let values = BTreeMap::from([(field.to_owned(), given)]);
+        let checked = check_field_refs(&planned, &game, "lamps", (&values, "/fields"));
+        let at = checked.err().map(|problem| {
+            assert_eq!(problem.code, "REF_WRONG_KIND");
+            problem.field_path.expect("where")
+        });
+        assert_eq!(at.as_deref(), wrong, "{values:?}");
+    }
 }

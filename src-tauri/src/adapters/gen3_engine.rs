@@ -14,22 +14,30 @@ use crate::adapters::gen3::derived::{
     declared_name_count, derive_bitset_divisions, validate_bitset_divisions, validate_derived,
     BitsetDivisionConfig, DerivedReader, LearnsetsReader, TableDerivedConfig,
 };
+use crate::adapters::gen3::event_edit::{
+    shifted_door, split_lists, EventChange, EventEditor, SharedMaps,
+};
 use crate::adapters::gen3::event_lists::{
-    live_event_space, problem, script_id, verify_event_lists, why_not_as_bytes, EventSpace,
-    MAP_SCRIPTS,
+    live_event_space, problem, script_id, sharing_block, verify_event_lists, why_not_as_bytes,
+    EventSpace, MAP_SCRIPTS,
+};
+use crate::adapters::gen3::event_records::{
+    added_schemas, is_in_place, list_events, list_scripts, list_sprites, lock_shared, open_people,
+    parse_sprite, read_event, read_script, script_ref, EventKind, LinkNames, CANT_MOVE_MAPS,
 };
 use crate::adapters::gen3::events::{
-    list_map_events, read_map_event, validate_map_configs, verify_map_groups, MapEventsConfig,
+    list_map_events, parse_map_event_id, read_map_event, validate_map_configs, verify_map_groups,
+    MapEventsConfig,
 };
 use crate::adapters::gen3::field_codec::{
     validate_writable_overlaps, FieldSpecRef, ProfileBitFlag,
 };
-use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
-use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
+use crate::adapters::gen3::locate::{locate_events, locate_map_fields, locate_record_fields};
+use crate::adapters::gen3::map::{list_maps, map_schema, parse_map_id, read_map, MapTableConfig};
 use crate::adapters::gen3::map_look::{map_look, People};
 use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3::map_people::{
-    map_events_schema, person_limits, stage_person, Fighters, MapPeople,
+    last_look, map_events_schema, person_limits, stage_person, Fighters, MapPeople,
 };
 use crate::adapters::gen3::members::{
     build_member_fields, build_member_schema, count_member_ptrs, member_availability,
@@ -46,6 +54,7 @@ use crate::adapters::gen3::reverse_usage::{
     derive_related_records, validate_related_records, validate_used_by, RelatedRecordConfig,
     ReverseUsageReader, UsedByConfig,
 };
+use crate::adapters::gen3::script_actors::{warn_of_other_maps, with_numbers};
 use crate::adapters::gen3::shape_check::{
     check_table_shape, validate_shape_check, TableShapeCheck,
 };
@@ -58,11 +67,12 @@ use crate::adapters::gen3::upgrades::{
 };
 use crate::adapters::gen3_script::{compile_script, gen3_script_verbs, Gen3ScriptConfig};
 use crate::sdk::{
-    AdapterError, AssetSpec, AuthoringDiagnostic, BaseProvenance, BytePatch, CapabilityDescriptor,
-    CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema, EntitySummary,
-    FieldConstraints, FieldDescriptor, FieldDisplay, FieldLocation, FieldValue, GameAdapter,
-    MapLook, NameEntry, OutcomeNote, Picture, ProfileMatch, RecordView, RomHeader, ScriptProgram,
-    ScriptVerbDescriptor, StagedAuthoring, StagedEdit, UNKNOWN_GAME,
+    AdapterError, AssetSpec, AuthoringDiagnostic, AuthoringMutation, BaseProvenance, BytePatch,
+    CapabilityDescriptor, CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema,
+    EntitySummary, FieldAvailability, FieldConstraints, FieldDescriptor, FieldDisplay,
+    FieldLocation, FieldValue, GameAdapter, MapLook, NameEntry, OutcomeNote, Picture, ProfileMatch,
+    RecordView, RomHeader, ScriptProgram, ScriptVerbDescriptor, StagedAuthoring, StagedEdit,
+    UNKNOWN_GAME,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -268,6 +278,13 @@ struct DecodedCheck {
 const DAMAGED: &str = "This game file is damaged";
 const MOVED: &str = "A change moved something Cartridge needs to read this game's records. Go back to an earlier version to see them again";
 
+#[derive(Clone, Copy)]
+enum AddedKind {
+    Event(EventKind),
+    Script,
+    Sprite,
+}
+
 /// Layer 2 data-driven Gen 3 adapter backed by a validated declarative TOML profile.
 pub struct Gen3Adapter {
     profile: Gen3Profile,
@@ -335,6 +352,162 @@ impl Gen3Adapter {
         self.map_events_ctx().is_ok() && !self.profile.free_space.is_empty()
     }
 
+    fn shared_maps<'a>(&'a self, rom: &'a [u8]) -> Option<SharedMaps<'a>> {
+        let maps = self.maps_cfg().ok()?;
+        SharedMaps::open(rom, maps, self.map_names(rom, maps)).ok()
+    }
+
+    fn last_look(&self) -> Option<u8> {
+        let people = self.profile.tables.map_events.as_ref()?;
+        last_look(people, &self.profile.picture_sets)
+    }
+
+    /// The kinds of record that only a game with room to add things has.
+    fn added_kind(&self, schema_id: &str) -> Option<AddedKind> {
+        if !self.can_author_maps() {
+            return None;
+        }
+        let people = self.profile.tables.map_events.as_ref()?;
+        match EventKind::of(schema_id) {
+            Some(EventKind::Person) => None,
+            Some(kind) => Some(AddedKind::Event(kind)),
+            None if schema_id == MAP_SCRIPTS => Some(AddedKind::Script),
+            None if people.sprite_picture.as_deref() == Some(schema_id) => Some(AddedKind::Sprite),
+            None => None,
+        }
+    }
+
+    fn list_added(&self, rom: &[u8], kind: AddedKind) -> Result<Vec<EntitySummary>, AdapterError> {
+        let (maps, people, _) = self.map_events_ctx()?;
+        let names = || self.map_names(rom, maps);
+        match kind {
+            AddedKind::Event(kind) => list_events(rom, maps, &names(), kind),
+            AddedKind::Script => list_scripts(rom, maps, &names()),
+            AddedKind::Sprite => {
+                let list = people.sprite_names.as_ref();
+                let list = list.and_then(|id| self.profile.name_lists.get(id));
+                let list = list.and_then(|list| NameReader::open(rom, list).ok());
+                let last = self.last_look();
+                Ok(last.map_or_else(Vec::new, |last| list_sprites(last, list.as_ref())))
+            }
+        }
+    }
+
+    fn read_added(
+        &self,
+        rom: &[u8],
+        kind: AddedKind,
+        schema_id: &str,
+        id: &EntityId,
+    ) -> Result<EntityRecord, AdapterError> {
+        let maps = self.maps_cfg()?;
+        match kind {
+            AddedKind::Event(kind) => read_event(rom, maps, kind, id),
+            AddedKind::Script => read_script(rom, maps, &self.map_names(rom, maps), id),
+            AddedKind::Sprite => {
+                let last = self.last_look();
+                let look = last.and_then(|last| parse_sprite(id.as_str(), last));
+                let look = look.ok_or_else(|| AdapterError::UnknownEntity {
+                    schema_id: schema_id.to_owned(),
+                    id: id.clone(),
+                })?;
+                Ok(EntityRecord {
+                    schema_id: schema_id.to_owned(),
+                    id: id.clone(),
+                    fields: BTreeMap::from([("look".into(), FieldValue::U8(look))]),
+                })
+            }
+        }
+    }
+
+    fn read_person(&self, rom: &[u8], id: &EntityId) -> Result<EntityRecord, AdapterError> {
+        let (maps, events, count) = self.map_events_ctx()?;
+        let mut person = read_map_event(rom, maps, events, count, id)?;
+        if !self.can_author_maps() {
+            return Ok(person);
+        }
+        if let Some(FieldValue::Text(map)) = person.fields.get("map_id") {
+            let map = FieldValue::EntityRef(map.clone());
+            person.fields.insert("map_id".into(), map);
+        }
+        if let (Some(FieldValue::U8(look)), true) =
+            (person.fields.get("graphics_id"), self.last_look().is_some())
+        {
+            let sprite = FieldValue::EntityRef(look.to_string());
+            person.fields.insert("sprite".into(), sprite);
+        }
+        if let Some(&FieldValue::Pointer(ptr)) = person.fields.get("script_ptr") {
+            let script = script_ref(rom, ptr).map(|script| ("script".into(), script));
+            person.fields.extend(script);
+        }
+        Ok(person)
+    }
+
+    /// Callers must have passed `verify_rom_bytes` for this ROM first.
+    fn plan_event(
+        &self,
+        rom: &[u8],
+        base: &[u8],
+        kind: EventKind,
+        change: &EventChange<'_>,
+        session: &mut AllocationSession<'_>,
+    ) -> Result<StagedAuthoring, AdapterError> {
+        let (maps, cfg, _) = self.map_events_ctx()?;
+        let editor = EventEditor {
+            rom,
+            base,
+            maps,
+            cfg,
+            last_look: self.last_look(),
+            free_space: &self.profile.free_space,
+            names: self.map_names(rom, maps),
+            blocked: self.blocked_free_space(rom, base),
+        };
+        let staged = editor.plan(kind, change, session)?;
+        for patch in &staged.patches {
+            reject_signature_overlap(&self.checks, "*", patch.offset, &patch.bytes)?;
+        }
+        Ok(staged)
+    }
+
+    fn plan_mutation(
+        &self,
+        rom: &[u8],
+        mutation: &AuthoringMutation,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<StagedAuthoring, AdapterError> {
+        let schema_id = mutation.schema_id();
+        let kind = EventKind::of(schema_id).filter(|_| self.can_author_maps());
+        let change = match mutation {
+            AuthoringMutation::Create {
+                id: None, fields, ..
+            } => EventChange::Add(fields),
+            AuthoringMutation::Update { id, changes, .. } => EventChange::Set(id, changes),
+            AuthoringMutation::Delete { id, .. } => EventChange::Remove(id),
+            AuthoringMutation::Create { id: Some(_), .. } if kind.is_some() => {
+                return Ok(StagedAuthoring {
+                    resolved_id: String::new(),
+                    patches: Vec::new(),
+                    diagnostics: vec![problem(
+                        "ENTITY_ID_NOT_ACCEPTED",
+                        "/id",
+                        "A new one gets its id from its place on the map".into(),
+                        "Leave id out.",
+                    )],
+                });
+            }
+            _ => return Err(unsupported(mutation.required_capability(), schema_id)),
+        };
+        let Some(kind) = kind else {
+            return Err(unsupported(mutation.required_capability(), schema_id));
+        };
+        self.verify_rom_bytes(rom, base)
+            .map_err(AdapterError::DowngradedToLayer1)?;
+        let base = base.map_or(rom, |base| base.rom);
+        let mut session = self.seeded_session(base, rom);
+        self.plan_event(rom, base, kind, &change, &mut session)
+    }
+
     fn script_config(&self) -> Gen3ScriptConfig {
         let tables = &self.profile.tables;
         let last = |count: usize| u16::try_from(count.saturating_sub(1)).ok();
@@ -357,6 +530,12 @@ impl Gen3Adapter {
         let people = tables.map_events.as_ref();
         let trainers = people.and_then(|p| tables.records.get(&p.linked_trainer_schema));
         MapNames::open(rom, maps, &self.profile.name_lists, trainers)
+    }
+
+    fn link_names(&self, rom: &[u8]) -> Option<LinkNames<'_>> {
+        let (maps, cfg, _) = self.map_events_ctx().ok()?;
+        let sprites = self.list_added(rom, AddedKind::Sprite).ok()?;
+        LinkNames::open(rom, maps, cfg, self.map_names(rom, maps), sprites).ok()
     }
 
     fn map_people<'a>(&'a self, rom: &'a [u8]) -> Option<MapPeople<'a>> {
@@ -617,6 +796,11 @@ impl Gen3Adapter {
         if !self.profile.picture_sets.is_empty() && !self.profile.free_space.is_empty() {
             capabilities.push(cap(CapabilityKind::AssetImport));
         }
+        if self.can_author_maps() {
+            capabilities.push(cap(CapabilityKind::EntityCreate));
+            capabilities.push(cap(CapabilityKind::EntityDelete));
+            capabilities.push(cap(CapabilityKind::ScriptEdit));
+        }
         ProfileMatch::Matched {
             profile_id: self.profile.id.clone(),
             title: self.profile.title.clone(),
@@ -786,7 +970,7 @@ impl GameAdapter for Gen3Adapter {
         let mut people = None;
         let for_change = |&(before, after): &(&EntityRecord, &EntityRecord)| {
             let schema_id = &after.schema_id;
-            if schema_id == "map_events" {
+            if is_people(schema_id) {
                 let people = people.get_or_insert_with(|| self.map_people(rom));
                 return Some(people.as_mut()?.notes((before, after), changes));
             }
@@ -825,7 +1009,11 @@ impl GameAdapter for Gen3Adapter {
         };
         let people = self.map_events_ctx().ok();
         let people = people.map(|(_, cfg, n)| People::open(rom, &self.profile, cfg, n));
-        map_look(rom, maps, people.as_ref(), &self.map_names(rom, maps), map)
+        let is_alone = parse_map_id(map, maps).and_then(|place| sharing_block(rom, maps, place));
+        let can_edit_doors =
+            self.can_author_maps() && is_alone.is_ok_and(|others| others.is_empty());
+        let names = self.map_names(rom, maps);
+        map_look(rom, maps, people.as_ref(), &names, can_edit_doors, map)
     }
 
     fn list_entities(
@@ -837,7 +1025,10 @@ impl GameAdapter for Gen3Adapter {
             let maps = self.maps_cfg()?;
             return list_maps(rom, maps, &self.map_names(rom, maps));
         }
-        if schema_id == "map_events" {
+        if let Some(kind) = self.added_kind(schema_id) {
+            return self.list_added(rom, kind);
+        }
+        if is_people(schema_id) {
             let (maps, events, count) = self.map_events_ctx()?;
             let names = self.map_names(rom, maps);
             return list_map_events(rom, maps, events, count, &names);
@@ -881,9 +1072,11 @@ impl GameAdapter for Gen3Adapter {
         if schema_id == "maps" {
             return read_map(rom, self.maps_cfg()?, id);
         }
-        if schema_id == "map_events" {
-            let (maps, events, count) = self.map_events_ctx()?;
-            return read_map_event(rom, maps, events, count, id);
+        if let Some(kind) = self.added_kind(schema_id) {
+            return self.read_added(rom, kind, schema_id, id);
+        }
+        if is_people(schema_id) {
+            return self.read_person(rom, id);
         }
         if !self.table_enabled(rom, schema_id) {
             return Err(AdapterError::UnknownSchema(schema_id.to_owned()));
@@ -914,6 +1107,11 @@ impl GameAdapter for Gen3Adapter {
             let events = self.map_events_ctx().ok().map(|(_, cfg, n)| (cfg, n));
             let names = self.map_names(rom, maps);
             locate_map_fields(rom, maps, events, &names, ranges, &mut out)?;
+            for kind in [EventKind::Door, EventKind::Trigger] {
+                if self.can_author_maps() {
+                    locate_events(rom, maps, &names, kind, ranges, &mut out)?;
+                }
+            }
         }
         Ok(out)
     }
@@ -945,11 +1143,86 @@ impl GameAdapter for Gen3Adapter {
             .map_err(AdapterError::DowngradedToLayer1)?;
         let mut session = base.map(|prov| self.seeded_session(prov.rom, rom));
         let ptr_counts = self.member_ptr_counts(rom);
+        let split = match self.map_events_ctx() {
+            Ok((maps, ..)) if self.can_author_maps() => split_lists(rom, maps, edits)?,
+            _ => BTreeSet::new(),
+        };
         let mut results = Vec::with_capacity(edits.len());
-        for edit in edits {
+        for (nth, edit) in edits.iter().enumerate() {
+            if split.contains(&nth) {
+                results.push(Err(AdapterError::ConstraintViolation {
+                    field: "*".into(),
+                    message: "Another map shares this list, so changes to it have to be made one at a time".into(),
+                }));
+                continue;
+            }
             results.push(self.stage_on_verified_rom(rom, edit, session.as_mut(), &ptr_counts));
         }
         Ok(results)
+    }
+
+    fn canonical_schema_id<'a>(&self, schema_id: &'a str) -> &'a str {
+        match EventKind::of(schema_id) {
+            Some(kind) => kind.schema_id(),
+            None => schema_id,
+        }
+    }
+
+    fn id_after_delete(
+        &self,
+        (deleted_in, deleted): (&str, &EntityId),
+        (schema_id, id): (&str, &EntityId),
+    ) -> Option<EntityId> {
+        let kind = EventKind::of(schema_id);
+        if kind.is_none() || EventKind::of(deleted_in) != kind {
+            return ((deleted_in, deleted) != (schema_id, id)).then(|| id.clone());
+        }
+        let place = |id| parse_map_event_id(id, self.maps_cfg().ok()?).ok();
+        match (place(deleted), place(id)) {
+            (Some((bank, index, gone)), Some((b, i, nth))) if (b, i) == (bank, index) => {
+                let now = nth.checked_sub(usize::from(nth > gone))?;
+                (nth != gone).then(|| format!("{bank}:{index}:{now}").into())
+            }
+            _ => Some(id.clone()),
+        }
+    }
+
+    fn check_after_deletes(
+        &self,
+        rom: &[u8],
+        deleted: &[(String, EntityId)],
+        mutation: &AuthoringMutation,
+    ) -> Option<AuthoringDiagnostic> {
+        let maps = self.maps_cfg().ok()?;
+        let cfg = self.map_events_ctx().ok()?.1;
+        let ((bank, index), door) = shifted_door((rom, maps, cfg), deleted, mutation)?;
+        let map = self.map_names(rom, maps).map_name(bank, index);
+        Some(problem(
+            "DOOR_NUMBER_UNCLEAR",
+            "/fields/dest_warp",
+            format!("An earlier part of this bundle removes a door from {map}, so door {door} there could mean two different doors"),
+            "Suggest removing that door first. Once the person approves it, set where this one arrives in a second suggestion.",
+        ))
+    }
+
+    fn validate_mutation(
+        &self,
+        rom: &[u8],
+        mutation: &AuthoringMutation,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<Vec<AuthoringDiagnostic>, AdapterError> {
+        let staged = self.plan_mutation(rom, mutation, base)?;
+        let is_error = |d: &AuthoringDiagnostic| d.severity == DiagnosticSeverity::Error;
+        Ok(staged.diagnostics.into_iter().filter(is_error).collect())
+    }
+
+    fn stage_authoring_mutation(
+        &self,
+        rom: &[u8],
+        mutation: &AuthoringMutation,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<StagedAuthoring, AdapterError> {
+        self.plan_mutation(rom, mutation, base)
     }
 
     fn script_verbs(&self) -> Vec<ScriptVerbDescriptor> {
@@ -989,15 +1262,19 @@ impl GameAdapter for Gen3Adapter {
                 "SCRIPT_ID_NOT_ACCEPTED",
                 "/id",
                 "A script is always added as a new one".into(),
-                "Leave id out.",
+                "Leave id out, then set the script value of whoever should run it to this resource's $ref.",
             )]));
         }
         let base = base.map_or(rom, |b| b.rom);
         if let Some(blocked) = self.blocked_free_space(rom, base) {
             return Ok(refused(vec![blocked]));
         }
+        let program = match with_numbers(rom, self.maps_cfg()?, program) {
+            Ok(program) => program,
+            Err(diagnostics) => return Ok(refused(diagnostics)),
+        };
         let mut session = self.seeded_session(base, rom);
-        let compiled = match compile_script(program, &mut session, &self.script_config()) {
+        let compiled = match compile_script(&program, &mut session, &self.script_config()) {
             Ok(compiled) => compiled,
             Err(diagnostics) => return Ok(refused(diagnostics)),
         };
@@ -1006,6 +1283,16 @@ impl GameAdapter for Gen3Adapter {
             patches: compiled.patches,
             diagnostics: Vec::new(),
         })
+    }
+
+    fn check_script_links(
+        &self,
+        rom: &[u8],
+        id: &EntityId,
+        program: &ScriptProgram,
+    ) -> Result<Vec<AuthoringDiagnostic>, AdapterError> {
+        let maps = self.maps_cfg()?;
+        warn_of_other_maps(rom, maps, &self.map_names(rom, maps), id, program)
     }
 
     fn stage_asset(
@@ -1076,6 +1363,9 @@ struct Links<'a> {
     people: Option<MapPeople<'a>>,
     /// Only for the records that those people link to.
     fighters: Option<Fighters>,
+    /// Only where people, doors and triggers can be changed.
+    shared_maps: Option<SharedMaps<'a>>,
+    link_names: Option<LinkNames<'a>>,
     reverse_usage: Option<ReverseUsageReader<'a>>,
     related_targets: BTreeSet<&'a str>,
     derived: Option<DerivedReader<'a>>,
@@ -1140,7 +1430,9 @@ impl Gen3Adapter {
         let Some(maps) = self.profile.tables.maps.as_ref() else {
             return EventSpace::default();
         };
-        live_event_space(rom, base, maps, &self.profile.free_space).unwrap_or_else(|_| EventSpace {
+        let name = |(bank, index)| self.map_names(rom, maps).map_name(bank, index);
+        let space = live_event_space(rom, base, maps, &self.profile.free_space, name);
+        space.unwrap_or_else(|_| EventSpace {
             unreadable: Some("Cartridge can't read this game's maps".into()),
             ..EventSpace::default()
         })
@@ -1173,9 +1465,10 @@ impl Gen3Adapter {
         schema_id: &str,
         base: Option<BaseProvenance<'a>>,
     ) -> Links<'a> {
+        let is_people = is_people(schema_id);
+        let schema_id = if is_people { "map_events" } else { schema_id };
         let schema = self.schemas.iter().find(|s| s.id == schema_id);
         let fields = schema.map_or(&[][..], |s| &s.fields);
-        let is_people = schema_id == "map_events";
         let derived = self.profile.tables.records.get(schema_id).and_then(|t| {
             let members = t.members.as_ref()?;
             let cfg = t.derived.as_ref()?;
@@ -1231,6 +1524,12 @@ impl Gen3Adapter {
             pictures: FieldPictures::open(rom, &self.profile.picture_sets, fields),
             people: is_people.then(|| self.map_people(rom)).flatten(),
             fighters: self.fighters(rom, schema_id),
+            shared_maps: (EventKind::of(schema_id).is_some() && self.can_author_maps())
+                .then(|| self.shared_maps(rom))
+                .flatten(),
+            link_names: (EventKind::of(schema_id).is_some() && self.can_author_maps())
+                .then(|| self.link_names(rom))
+                .flatten(),
             reverse_usage,
             related_targets,
             derived,
@@ -1327,21 +1626,27 @@ impl Gen3Adapter {
         schema_id: &str,
         id: &EntityId,
     ) -> Result<RecordView, AdapterError> {
-        let record = if schema_id == "maps" || schema_id == "map_events" {
+        let is_table = self.profile.tables.records.contains_key(schema_id);
+        let record = if !is_table {
             self.read_entity(rom, schema_id, id)?
         } else {
             self.read_entity_unchecked(rom, schema_id, id)?
         };
         let table = self.profile.tables.records.get(schema_id);
         let members = table.and_then(|t| t.members.as_ref());
-        let (limits, availability, derived, member_caps) = if schema_id == "map_events" {
+        let (limits, availability, derived, member_caps) = if EventKind::of(schema_id).is_some() {
             let (maps, events, _) = self.map_events_ctx()?;
-            (
-                person_limits(rom, maps, events, &record),
-                BTreeMap::new(),
-                Vec::new(),
-                None,
-            )
+            let mut limits = person_limits(rom, maps, events, &record);
+            // A link has no limits, so this is how a view locks one.
+            let mut locked = BTreeMap::new();
+            if self.can_author_maps() {
+                let reason = CANT_MOVE_MAPS.into();
+                locked.insert("map_id".into(), FieldAvailability::NotStored { reason });
+            }
+            if let Some(why) = links.shared_maps.as_ref().and_then(|maps| maps.why(id)) {
+                lock_shared(&record, &why, &mut limits, &mut locked);
+            }
+            (limits, locked, Vec::new(), None)
         } else if let Some(table) = table {
             let idx = parse_entity_index(schema_id, id, table.count)?;
             let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
@@ -1413,8 +1718,12 @@ impl Gen3Adapter {
                     .or_else(|| links.reverse_usage.as_ref().and_then(|u| u.shared(&record))),
             ),
         };
+        let mut names = links.names.of(&record);
+        if let Some(links) = &links.link_names {
+            links.add_to(&record, &mut names);
+        }
         Ok(RecordView {
-            names: links.names.of(&record),
+            names,
             limits,
             outcome,
             record,
@@ -1427,7 +1736,7 @@ impl Gen3Adapter {
 
     fn stage_person(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError> {
         let (maps, events, trainers) = self.map_events_ctx()?;
-        let schema = self.schemas.iter().find(|s| s.id == edit.schema_id);
+        let schema = self.schemas.iter().find(|s| s.id == "map_events");
         let schema = schema.ok_or_else(|| AdapterError::UnknownSchema(edit.schema_id.clone()))?;
         let checked = |(field, patch): (&str, BytePatch)| {
             reject_signature_overlap(&self.checks, field, patch.offset, &patch.bytes)?;
@@ -1435,6 +1744,34 @@ impl Gen3Adapter {
         };
         let patches = stage_person(rom, maps, events, schema, trainers, edit)?;
         patches.into_iter().map(checked).collect()
+    }
+
+    fn stage_event(
+        &self,
+        rom: &[u8],
+        kind: EventKind,
+        edit: &StagedEdit,
+        session: Option<&mut AllocationSession<'_>>,
+    ) -> Result<Vec<BytePatch>, AdapterError> {
+        require_changes(edit)?;
+        let change = EventChange::Set(&edit.id, &edit.changes);
+        let staged = match session {
+            Some(session) => self.plan_event(rom, session.base_rom(), kind, &change, session)?,
+            // Without the original to compare with, only the original itself gets this far.
+            None => {
+                let mut session = self.seeded_session(rom, rom);
+                self.plan_event(rom, rom, kind, &change, &mut session)?
+            }
+        };
+        let Some(problem) = staged.diagnostics.into_iter().next() else {
+            return Ok(staged.patches);
+        };
+        let field = problem.field_path.as_deref();
+        let field = field.and_then(|path| path.strip_prefix("/fields/"));
+        Err(AdapterError::ConstraintViolation {
+            field: field.unwrap_or("*").into(),
+            message: problem.message,
+        })
     }
 
     /// Callers must have passed `verify_rom_bytes` for this ROM first.
@@ -1445,8 +1782,14 @@ impl Gen3Adapter {
         session: Option<&mut AllocationSession<'_>>,
         ptr_counts: &BTreeMap<u32, usize>,
     ) -> Result<Vec<BytePatch>, AdapterError> {
-        if edit.schema_id == "map_events" {
-            return self.stage_person(rom, edit);
+        if let Some(kind) = EventKind::of(&edit.schema_id) {
+            let in_place = is_in_place(&edit.changes);
+            if kind == EventKind::Person && (in_place || !self.can_author_maps()) {
+                return self.stage_person(rom, edit);
+            }
+            if self.can_author_maps() {
+                return self.stage_event(rom, kind, edit, session);
+            }
         }
         if edit.schema_id == "maps" && self.profile.tables.maps.is_some() {
             return Err(AdapterError::ConstraintViolation {
@@ -1802,6 +2145,10 @@ impl Gen3Adapter {
     }
 }
 
+fn is_people(schema_id: &str) -> bool {
+    EventKind::of(schema_id) == Some(EventKind::Person)
+}
+
 fn unsupported(capability: CapabilityKind, schema_id: &str) -> AdapterError {
     let diagnostic = AuthoringDiagnostic::unsupported_capability(capability, schema_id);
     AdapterError::UnsupportedCapability {
@@ -2043,6 +2390,14 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
         )));
     }
     let table_names: BTreeSet<&str> = profile.tables.records.keys().map(String::as_str).collect();
+    let taken = |name: &&str| {
+        EventKind::of(name).is_some() || *name == MAP_SCRIPTS || sprites.is_some_and(|s| s == name)
+    };
+    if let Some(name) = table_names.iter().find(|name| taken(name)) {
+        return Err(ProfileLoadError(format!(
+            "table '{name}' uses a name that maps need"
+        )));
+    }
     validate_map_configs(
         profile.tables.maps.as_ref(),
         profile.tables.map_events.as_ref(),
@@ -2193,7 +2548,16 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
         schemas.push(map_schema(maps));
     }
     if let Some(ref events) = profile.tables.map_events {
-        schemas.push(map_events_schema(events, &profile.picture_sets));
+        let mut people = map_events_schema(events, &profile.picture_sets);
+        let can_add = profile.tables.maps.is_some() && !profile.free_space.is_empty();
+        if can_add {
+            open_people(&mut people, events);
+        }
+        schemas.push(people);
+        if can_add {
+            let last_look = last_look(events, &profile.picture_sets);
+            schemas.extend(added_schemas(events, last_look));
+        }
     }
     schemas
 }
@@ -2553,7 +2917,7 @@ pub(crate) mod tests {
         assert_eq!(adapter.profile().tables.records["trainers"].count, 855);
 
         let schemas = adapter.schemas();
-        assert_eq!(schemas.len(), 8);
+        assert_eq!(schemas.len(), 12);
         assert!(schemas.iter().any(|s| s.id == "facility_sets"));
         for id in ["species", "moves", "items", "learnsets"] {
             assert!(schemas.iter().any(|s| s.id == id), "missing schema {id}");
@@ -3410,7 +3774,7 @@ pub(crate) mod tests {
         let named: Vec<_> = fields
             .filter_map(|f| Some((f, f.display.names.as_ref()?)))
             .collect();
-        assert_eq!(named.len(), 57);
+        assert_eq!(named.len(), 58);
         for (field, list) in named {
             let list = &adapter.profile().name_lists[list];
             let in_game = list

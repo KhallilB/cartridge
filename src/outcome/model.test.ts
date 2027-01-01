@@ -176,4 +176,22 @@ describe("parseRecordView for someone on a map", () => {
       ),
     ).toBe("Dash, Grapple");
   });
+
+  it("calls a link what its record does, and never by its id", () => {
+    const script: FieldDescriptor = {
+      name: "script",
+      label: "Script",
+      field_type: { kind: "entity_ref", target_schema: "scripts" },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    const link = (value: string) => ({ kind: "entity_ref", value }) as const;
+    const record = { schema_id: "levers", id: "7", fields: { script: link("0x001280") } };
+    const names = namesFor(script, null, [
+      { record, names: { script: "Opens the gate" }, limits: {} },
+    ]);
+    expect(shownValue(link("0x001280"), names)).toBe("Opens the gate");
+    expect(shownValue(link("0x0012c0"), names)).toBe("Record with no known name");
+    expect(shownValue({ kind: "list", value: [link("0x0012c0")] })).not.toContain("0x");
+    expect(shownValue(link(""))).toBe("Nothing");
+  });
 });

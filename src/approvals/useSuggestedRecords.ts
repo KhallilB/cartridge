@@ -202,7 +202,7 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
     const readOnlyChanges = changing.flatMap(([name, value]) => {
       const field = schema?.fields.find((f) => f.name === name);
       if (!field || !isReadOnly(edit, name)) return [];
-      const list = namesFor(field, names, [now.before]);
+      const list = namesFor(field, names, now.after ? [now.before, now.after] : [now.before]);
       const [before, after] = [record.fields[name], value].map((v) => shownValue(v, list, field));
       return [{ label: field.label, before: before ?? "", after: after ?? "" }];
     });

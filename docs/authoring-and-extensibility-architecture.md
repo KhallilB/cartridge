@@ -96,7 +96,7 @@ An agent submits one JSON bundle describing the **desired entities, scripts, and
       "kind": "entity",
       "op": "upsert",
       "schema_id": "map_npcs",
-      "match_key": { "map_id": "0:16", "local_id": "rival_101" },
+      "match_key": { "map_id": "0:16", "local_id": 9 },
       "fields": {
         "x": 12,
         "y": 8,
@@ -108,8 +108,9 @@ An agent submits one JSON bundle describing the **desired entities, scripts, and
 }
 ```
 
+- **Names:** On Gen 3, `map_npcs` is another name for `map_events`, the id people are saved under. Values are shortened here; send each as `entity_get` returns it.
 - **Topological resolution:** Runtime sorts `$ref` edges (`sprite` & `script` before `npc`), detects cycles, and rejects dangling refs before touching bytes or files.
-- **Idempotent `upsert`:** Re-running a refined bundle updates the same logical entity (`match_key`) instead of duplicating NPCs or leaking ROM space.
+- **Idempotent `upsert`:** Re-running a refined bundle updates the same logical entity (`match_key`) instead of duplicating NPCs or leaking ROM space. A key is looked up in the game as it was before the bundle. One that fits only what the bundle itself adds or changes is refused; use `$ref` there.
 - **Dry-run first (`mode: "dry_run"`):** Returns exact planned allocations/file diffs, capability checks, and diagnostics with zero side effects. Switching to `mode: "propose"` stages one atomic `ProposalDraft` for human approval (`CRT-011`).
 
 ### 4.2 Structured Remediation Diagnostics (`CRT-049`, `CRT-051`)

@@ -1250,6 +1250,159 @@ describe("A new version", () => {
     expect(questions()).toEqual([]);
   });
 
+  type Person = Mark & { name: string; record?: { schema_id: string; id: string } };
+  /** Version 1 is a saved suggestion for linked records, which isn't a change to values. */
+  const saveLinked = (change: (people: Person[]) => Person[]) =>
+    openMap(async (name, params, usual) => {
+      const reply = await usual();
+      if (name === "map_look" && params.rev !== 0) {
+        const { look, ...rest } = reply as { look: { marks: Person[] } };
+        return { ...rest, look: { ...look, marks: change(look.marks) } };
+      }
+      if (name !== "proposal_list") return reply;
+      const patches = [{ offset: 4, bytes: [1] }];
+      return (reply as { expected_revision: number }[]).map((each) =>
+        each.expected_revision === 0
+          ? { ...each, patch_json: JSON.stringify({ kind: "byte_patches", patches }) }
+          : each,
+      );
+    });
+  /** The first one is deleted, so the next one gets their id. */
+  const deleteFirst = ([first, next, ...rest]: Person[]) => [
+    { ...next, record: first?.record } as Person,
+    ...rest,
+  ];
+  const MOVED = "Not carried over.";
+
+  it("never puts your changes on whoever has their id now, and says whose they were", async () => {
+    const { saveElsewhere, names } = await saveLinked(deleteFirst);
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    await waitFor(() => expect(pickedName()).not.toBe("MOSS WARDEN"));
+    await pick(/Keeper/);
+    await waitFor(async () => expect((await box("On the map", "Sight")).readOnly).toBe(false));
+    expect((await box("On the map", "Sight")).value).not.toBe("6");
+    await says("No changes");
+    const said = (await screen.findByText(MOVED)).closest("[role=status]")?.textContent;
+    expect(said).toContain("Your 1 change to MOSS WARDEN (Sight)");
+    expect(names()).toEqual([]);
+    // It stays until you have seen it, also when you go on.
+    fireEvent.click(button("‹ On this map"));
+    expect(questions()).toEqual([]);
+    fireEvent.click(button("Got it"));
+    expect(screen.queryByText(MOVED)).toBeNull();
+    expect(document.querySelector(".crt-map-viewer")?.contains(document.activeElement)).toBe(true);
+  });
+
+  it("never leaves half-typed text for whoever has their id now", async () => {
+    const { saveElsewhere } = await saveLinked(deleteFirst);
+    await pick();
+    await type("On the map", "Badge", "0");
+    await says("1 change, not saved");
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    const said = (await screen.findByText(MOVED)).closest("[role=status]")?.textContent;
+    expect(said).toContain("What you were typing for MOSS WARDEN");
+    expect(pickedName()).toBeUndefined();
+  });
+
+  /** From version 1 on the first one is gone, and the start of the game is a checkpoint. */
+  const withCheckpoint = async () => {
+    const studio = await openMap(async (name, params, usual) => {
+      const reply = await usual();
+      if (name !== "map_look" || params.rev === 1) return reply;
+      const { look, ...rest } = reply as { look: { marks: Person[] } };
+      return params.rev === 0
+        ? reply
+        : { ...rest, look: { ...look, marks: deleteFirst(look.marks) } };
+    });
+    await studio.saveElsewhere("rooms", "0", { light: u8(9) });
+    const pin = { project_id: FAKE_PROJECT_ID, rev: 0, label: "The start" };
+    await act(async () => {
+      await studio.client.invokeCommand("checkpoint_pin", pin);
+    });
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    return studio;
+  };
+  const ASKS = /someone or something else in MOSS WARDEN's place/;
+
+  it("asks before a checkpoint is restored, and then puts nothing on someone else", async () => {
+    const { calls, headRev } = await withCheckpoint();
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    fireEvent.click(await screen.findByRole("button", { name: "Restore The start" }));
+    expect((await screen.findByRole("dialog")).textContent).toMatch(ASKS);
+    fireEvent.click(button("Keep editing"));
+    await noQuestion();
+    expect(calls.some(([name]) => name === "checkpoint_rewind")).toBe(false);
+    fireEvent.click(button("Restore The start"));
+    fireEvent.click(await screen.findByRole("button", { name: "Save anyway" }));
+    await waitFor(() => expect(headRev()).toBe(2));
+    const said = (await screen.findByText(MOVED)).closest("[role=status]")?.textContent;
+    expect(said).toContain("Your 1 change to MOSS WARDEN (Sight)");
+    expect(pickedName()).toBeUndefined();
+  });
+
+  it.each([
+    ["linked records", true],
+    ["values", false],
+  ])("asks before a suggestion for %s is approved in the chat: %s", async (_, isLinked) => {
+    const { client, headRev } = await openMap(async (name, _params, usual) => {
+      const reply = await usual();
+      if (name !== "proposal_list" || !isLinked) return reply;
+      const what_changes = "Authoring bundle (1 resource(s): Take away a lamp)";
+      const patches = [{ offset: 4, bytes: [1] }];
+      const patch_json = JSON.stringify({ kind: "byte_patches", patches, what_changes });
+      return (reply as object[]).map((each) => ({ ...each, patch_json }));
+    });
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    const target = { project_id: FAKE_PROJECT_ID, schema_id: "rooms", entity_id: "0" };
+    await act(async () => {
+      const params = { ...target, expected_revision: 0, fields: { light: u8(9) } };
+      await client.invokeCommand("entity_propose", params);
+    });
+    const chat = within(screen.getByRole("main", { name: "Agent chat" }));
+    const approve = await chat.findByRole<HTMLButtonElement>("button", { name: /^Approve/ });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
+    if (isLinked) {
+      expect((await screen.findByRole("dialog")).textContent).toMatch(ASKS);
+      expect(headRev()).toBe(0);
+      fireEvent.click(button("Save anyway"));
+    }
+    await waitFor(() => expect(headRev()).toBe(1));
+    expect(questions().filter((it) => !it.hasAttribute("data-closed"))).toEqual([]);
+    await says("1 change, not saved");
+  });
+
+  it("puts nothing on someone else after a version no suggestion explains", async () => {
+    const { client } = await withCheckpoint();
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    await act(async () => {
+      const params = { project_id: FAKE_PROJECT_ID, checkpoint_id: "chk-1" };
+      await client.invokeCommand("checkpoint_rewind", params);
+    });
+    expect(await screen.findByText(MOVED)).toBeTruthy();
+  });
+
+  it("keeps your changes when linked records are saved and nobody moved", async () => {
+    const { saveElsewhere } = await saveLinked((people) => people);
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await waitFor(async () => expect((await box("On the map", "Sight")).value).toBe("6"));
+    await says("1 change, not saved");
+    expect(screen.queryByText(MOVED)).toBeNull();
+  });
+
   it("keeps the focus on the map when whoever is picked is gone from it", async () => {
     const { saveElsewhere } = await openMap(async (name, params, usual) => {
       const reply = await usual();

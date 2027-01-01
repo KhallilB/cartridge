@@ -65,6 +65,8 @@ node scripts/shared-fixtures.mjs
 
 The iPhone's own actions (`fast`, `tray`, `loadVersion`) are decided in `controller-defaults.json`, and the script keeps them.
 
+`bundle-suggestion.json` is a suggestion for the practice game, as the runtime lists it for the app. A Rust test makes it again and prints the new one when it differs. A TypeScript test reads it as the app does.
+
 ## Zero-Binary & Copyright Policy
 
 Do not commit `.gba`, `.sav`, `.bps`, BIOS images, or any copyrighted game assets to git (`.gitignore` blocks binary ROM/save/patch extensions). Always generate test ROMs in memory or a temporary path via `build_homebrew_rom()`, `build_play_test_game()` or `write_homebrew_rom_to(&path)`.

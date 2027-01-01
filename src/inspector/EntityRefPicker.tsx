@@ -3,6 +3,7 @@ import { useContext, useEffect, useState } from "react";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { EntitySummary } from "../ipc/types";
 import { SearchableList } from "../outcome/SearchableList";
+import { shownValue } from "../outcome/model";
 import { RefSourceContext, type RefSourceValue, searchRecords } from "./RefSource";
 import type { FieldRendererProps } from "./fieldRenderers";
 
@@ -47,14 +48,15 @@ function useRecordSearch(source: RefSourceValue, schemaId: string, query: string
 }
 
 function Picker(p: FieldRendererProps & { readonly source: RefSourceValue }) {
-  const { field, value, error, readOnly, onChange, source } = p;
+  const { field, value, names, error, readOnly, onChange, source } = p;
   const schemaId = field.field_type.kind === "entity_ref" ? field.field_type.target_schema : "";
   const id = value.kind === "entity_ref" ? value.value : "";
   const [query, setQuery] = useState<string | null>(null);
   const { answer, pending } = useRecordSearch(source, schemaId, query);
   const { items = NO_ITEMS, total = 0 } = answer ?? {};
   const isListed = id === "" || items.some((item) => item.id === id);
-  const listed = isListed ? items : [{ id, label: source.nameOf(schemaId, id) ?? id }, ...items];
+  const name = source.nameOf(schemaId, id) ?? shownValue(value, names);
+  const listed = isListed ? items : [{ id, label: name }, ...items];
   const typed = query?.toLowerCase() ?? "";
   /** An id only tells records apart that share a name, or shows why one was found by it. */
   const needsId = ({ id: other, label }: EntitySummary) =>
@@ -90,10 +92,9 @@ function Picker(p: FieldRendererProps & { readonly source: RefSourceValue }) {
   );
 }
 
-/** Picks a linked record by name. Where nothing can look one up, its id can only be read. */
+/** Picks a linked record by name. Where nothing can look one up, it can only be read. */
 export function EntityRefPicker(p: FieldRendererProps) {
   const source = useContext(RefSourceContext);
   if (source) return <Picker {...p} source={source} />;
-  const id = p.value.kind === "entity_ref" ? p.value.value : "";
-  return <Input label={p.field.label} size="sm" value={id} readOnly />;
+  return <Input label={p.field.label} size="sm" value={shownValue(p.value, p.names)} readOnly />;
 }

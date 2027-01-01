@@ -24,9 +24,9 @@ import { latestRecords, usePreview } from "../outcome/usePreview";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { SharedPeople } from "./SharedPeople";
-import { fieldsFor } from "./draftEdits";
+import { fieldsFor, labelsOf } from "./draftEdits";
 import { type MapLook, refKey } from "./look";
-import { type MapStore, useMapState } from "./mapStore";
+import { type MapStore, type SetAside, useMapState } from "./mapStore";
 import { type Place, placeFields, readPlace, takenBack } from "./place";
 import { useMapLights } from "./useMapLights";
 
@@ -159,6 +159,36 @@ export const HeldNotice = ({ changes }: { readonly changes: number }) => (
     {count(changes, "change")} {changes === 1 ? "is" : "are"} to something the map no longer shows.
   </SlimAlert>
 );
+
+interface SetAsideNoticeProps {
+  readonly setAside: readonly SetAside[];
+  readonly schemas: readonly EntitySchema[];
+  readonly onSeen: () => void;
+}
+
+/** For changes that a new version left without a record they are sure to be for. */
+export function SetAsideNotice({ setAside, schemas, onSeen }: SetAsideNoticeProps) {
+  const inWords = ({ name, edits }: SetAside) => {
+    const labels = new Intl.ListFormat("en-GB").format(labelsOf(edits, schemas));
+    return edits.length > 0
+      ? `Your ${count(countFields(edits), "change")} to ${name} (${labels})`
+      : `What you were typing for ${name}`;
+  };
+  return (
+    <SlimAlert
+      tone="warning"
+      title="Not carried over."
+      actions={
+        <Button type="button" variant="secondary" size="sm" onClick={onSeen}>
+          Got it
+        </Button>
+      }
+    >
+      {setAside.map(inWords).join(". ")}. The new version can have someone or something else in that
+      place, so nothing was put there.
+    </SlimAlert>
+  );
+}
 
 /** Whoever is picked and the record behind them, before and after, saved together. */
 export function MapEditor(p: MapEditorProps) {

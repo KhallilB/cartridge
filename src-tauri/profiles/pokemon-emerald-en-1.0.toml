@@ -487,6 +487,7 @@ directions = [
 # A door to one of these goes wherever the game says while it runs.
 special_warp_maps = [[127, 127]]
 special_warp_ids = [126, 127]
+last_movement_type = 80
 
 [tables.map_events.place_notes]
 solid = "This square is solid."

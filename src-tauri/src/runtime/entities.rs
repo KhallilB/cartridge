@@ -424,7 +424,7 @@ pub fn register_entity_commands(
             let platform = Arc::clone(&p_search);
             let catalog = c_search.clone();
             async move {
-                let r: EntitySearchParams = parse(p)?;
+                let mut r: EntitySearchParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
                 require_non_empty(&r.schema_id, "schema_id")?;
                 validate_rev(r.rev)?;
@@ -434,6 +434,7 @@ pub fn register_entity_commands(
                 let game =
                     read_matched_revision(&c.writer, &*platform, &catalog, &r.project_id, r.rev)
                         .await?;
+                r.schema_id = game.adapter.canonical_schema_id(&r.schema_id).to_owned();
                 let all = game
                     .adapter
                     .list_entities(&game.rom, &r.schema_id)
@@ -506,7 +507,7 @@ pub fn register_entity_commands(
             let platform = Arc::clone(&p_get);
             let catalog = c_get.clone();
             async move {
-                let r: EntityGetParams = parse(p)?;
+                let mut r: EntityGetParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
                 require_non_empty(&r.schema_id, "schema_id")?;
                 require_non_empty(&r.entity_id, "entity_id")?;
@@ -514,6 +515,7 @@ pub fn register_entity_commands(
                 let game =
                     read_matched_revision(&c.writer, &*platform, &catalog, &r.project_id, r.rev)
                         .await?;
+                r.schema_id = game.adapter.canonical_schema_id(&r.schema_id).to_owned();
                 let view = game
                     .adapter
                     .view_entity_with_base(
@@ -562,7 +564,7 @@ pub fn register_entity_commands(
             let platform = Arc::clone(&p_reads);
             let catalog = c_reads.clone();
             async move {
-                let r: EntityGetBatchParams = parse(p)?;
+                let mut r: EntityGetBatchParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
                 require_non_empty(&r.schema_id, "schema_id")?;
                 validate_rev(r.rev)?;
@@ -574,6 +576,7 @@ pub fn register_entity_commands(
                 let game =
                     read_matched_revision(&c.writer, &*platform, &catalog, &r.project_id, r.rev)
                         .await?;
+                r.schema_id = game.adapter.canonical_schema_id(&r.schema_id).to_owned();
                 let ids: Vec<_> = r.entity_ids.into_iter().map(EntityId::from).collect();
                 let views = game.adapter.view_entities_with_base(
                     &game.rom,
@@ -752,11 +755,12 @@ pub fn register_entity_commands(
                 let version = (&*r.project_id, &*r.request_id, r.expected_revision);
                 let game =
                     read_for_suggesting(&c.writer, &*platform, &catalog, version).await?;
-                let asked = [EntityEditItem {
+                let asked = vec![EntityEditItem {
                     schema_id: r.schema_id,
                     entity_id: r.entity_id,
                     fields: r.fields,
                 }];
+                let asked = settle_kinds(&*game.adapter, asked)?;
                 let (edits, patches) =
                     check_for_suggesting(&game, &*platform, &catalog, &asked, |_, why| why)?;
                 let edit = edits.into_iter().next();
@@ -815,6 +819,7 @@ pub fn register_entity_commands(
                 let version = (&*r.project_id, &*r.request_id, r.expected_revision);
                 let game =
                     read_for_suggesting(&c.writer, &*platform, &catalog, version).await?;
+                let asked = settle_kinds(&*game.adapter, asked)?;
                 let (edits, patches) =
                     check_for_suggesting(&game, &*platform, &catalog, &asked, |nth, why| {
                         let names = edited_names(&*game.adapter, &game.rom, &asked);
@@ -915,6 +920,35 @@ pub(super) fn merge_edits(
         }
     }
     Ok(edits)
+}
+
+/// Names each kind as the game saves it, so two names for one record can't be set apart.
+pub(super) fn settle_kinds(
+    adapter: &dyn GameAdapter,
+    mut edits: Vec<EntityEditItem>,
+) -> Result<Vec<EntityEditItem>, RuntimeError> {
+    for edit in &mut edits {
+        edit.schema_id = adapter.canonical_schema_id(&edit.schema_id).to_owned();
+    }
+    merge_edits(edits, true)
+}
+
+/// The kind a request names, as the project's game saves it. Unchanged if the game isn't known.
+pub(super) async fn settle_kind(
+    writer: &ProjectWriter,
+    (platform, catalog): (&dyn PlatformAdapter, &AdapterCatalog),
+    project_id: &str,
+    schema_id: String,
+) -> String {
+    let mut adapters = catalog.adapters.iter();
+    // Only a second name is worth reading the game for.
+    if adapters.all(|adapter| adapter.canonical_schema_id(&schema_id) == schema_id) {
+        return schema_id;
+    }
+    match read_matched_revision(writer, platform, catalog, project_id, None).await {
+        Ok(game) => game.adapter.canonical_schema_id(&schema_id).to_owned(),
+        Err(_) => schema_id,
+    }
 }
 
 pub(super) fn reject_overlapping_patches(patches: &[BytePatch]) -> Result<(), RuntimeError> {

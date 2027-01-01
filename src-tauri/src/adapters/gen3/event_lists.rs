@@ -139,6 +139,22 @@ pub(super) fn events_blocks(
     Ok(blocks)
 }
 
+/// The other maps that use this one's block, and so share everything on it.
+pub(crate) fn sharing_block(
+    rom: &[u8],
+    maps: &MapTableConfig,
+    place: (usize, usize),
+) -> Result<Vec<(usize, usize)>, AdapterError> {
+    let own = events_block(rom, maps, place)?;
+    let mut others = Vec::new();
+    for other in maps.places().filter(|other| *other != place) {
+        if own.is_some() && events_block(rom, maps, other)? == own {
+            others.push(other);
+        }
+    }
+    Ok(others)
+}
+
 pub(super) fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
@@ -206,6 +222,7 @@ pub(crate) fn live_event_space(
     base: &[u8],
     maps: &MapTableConfig,
     free_space: &[FreeSpaceRange],
+    name: impl Fn((usize, usize)) -> String,
 ) -> Result<EventSpace, AdapterError> {
     let mut space = EventSpace::default();
     let in_free_space = |at: usize| free_space.iter().any(|r| r.span().contains(&at));
@@ -225,14 +242,14 @@ pub(crate) fn live_event_space(
     let mut walk = ScriptWalk::new(rom, base, free_space);
     let mut unread = |found: Result<(), Unread>, who: &dyn Fn() -> String| {
         if let Err(why) = found {
-            let why = why_unread(why, &who());
-            space.unreadable.get_or_insert(why);
+            let first = || why_unread(why, &who());
+            space.unreadable.get_or_insert_with(first);
         }
     };
     for user in script_uses(rom, maps)? {
-        let ((bank, index), nth) = (user.place, user.nth.saturating_add(1));
+        let nth = user.nth.saturating_add(1);
         if walk.target(user.site).is_some() {
-            let who = || format!("{} {nth} on map {bank}:{index}", user.list.one);
+            let who = || format!("{} {nth} on {}", user.list.one, name(user.place));
             unread(walk.follow(user.script), &who);
         }
     }
@@ -241,9 +258,7 @@ pub(crate) fn live_event_space(
         let header = resolve_map_header_offset(rom, maps, bank, index)?;
         let table = walk.target(add_off(header, MAP_SCRIPTS_AT)?);
         if let Some(table) = table.filter(|&table| seen.insert(table)) {
-            unread(walk.follow_map_scripts(table), &|| {
-                format!("Map {bank}:{index}")
-            });
+            unread(walk.follow_map_scripts(table), &|| name((bank, index)));
         }
     }
     space.scripts = walk.spans;
@@ -381,7 +396,8 @@ pub(crate) fn verify_event_lists(
             ledger.push(span);
         }
     }
-    let scripts = live_event_space(rom, base, maps, free_space)
+    // Only the places count here, not the words.
+    let scripts = live_event_space(rom, base, maps, free_space, |_| String::new())
         .map_err(text)?
         .scripts;
     let taken = |script: &Range<usize>| ledger.iter().any(|used| overlaps(used, script));

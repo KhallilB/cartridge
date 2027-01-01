@@ -82,7 +82,7 @@ fn talk(text: &str) -> ScriptProgram {
 }
 
 /// Each list's count and address on `0:1`, and an entry's size.
-const SECOND_LISTS: [((usize, usize), usize); 4] = [
+pub(super) const SECOND_LISTS: [((usize, usize), usize); 4] = [
     ((SECOND_EVENTS, SECOND_EVENTS + 4), 24),
     ((SECOND_EVENTS + 1, SECOND_EVENTS + 8), 8),
     ((SECOND_EVENTS + 2, SECOND_EVENTS + 12), 16),
@@ -265,7 +265,9 @@ fn a_script_that_cant_be_measured_stops_additions_but_not_the_game() {
         panic!("one reason, got {:?}", staged.diagnostics);
     };
     assert_eq!(diagnostic.code, "LIVE_SCRIPT_UNREADABLE");
-    assert!(diagnostic.message.contains("Person 1 on map 0:0"));
+    assert!(diagnostic
+        .message
+        .contains("Person 1 on Courtyard (0:0) runs"));
 
     let edit = StagedEdit {
         schema_id: "trainers".into(),
@@ -294,7 +296,7 @@ fn a_script_on_a_moved_table_is_refused() {
 }
 
 #[test]
-fn scripts_are_not_offered_while_nobody_can_run_one() {
+fn scripts_are_offered_with_how_to_get_one_run() {
     let game = Game::new();
     let header = GbaPlatformAdapter::new()
         .probe_header(&game.rom)
@@ -314,10 +316,8 @@ fn scripts_are_not_offered_while_nobody_can_run_one() {
         original,
     );
     let fix = &refused.expect("diagnostics").diagnostics[0].suggested_fix;
-    assert_eq!(
-        (capabilities.iter().any(is_offered), fix.as_deref()),
-        (false, Some("Leave id out."))
-    );
+    assert!(capabilities.iter().any(is_offered));
+    assert!(fix.as_ref().is_some_and(|fix| fix.contains("script value")));
 }
 
 #[test]
@@ -446,6 +446,62 @@ fn a_party_that_cant_grow_beside_an_unread_script_says_why() {
         .collect();
     let is_true = |why: &&str| why.contains("can't read to its end");
     assert!(reasons.iter().any(is_true), "{reasons:?}");
+}
+
+#[test]
+fn a_record_beside_an_unread_script_says_why_its_group_cant_be_copied() {
+    const SECOND_TRAINER: usize = 0x0400 + 40;
+    const THIRD_TRAINER: usize = SECOND_TRAINER + 40;
+    let mut game = person_runs(&[0xE0, 0x02]);
+    let view = |game: &Game| {
+        let adapter = &game.adapter;
+        adapter
+            .view_entity_with_base(&game.rom, "trainers", &"1".into(), Some(game.original()))
+            .expect("view")
+    };
+    let why = "runs a script Cartridge can't read to its end";
+    let moves = |view: &RecordView| match view.availability.get("party_0_moves") {
+        Some(FieldAvailability::CanBeStored {
+            reason,
+            enable_action: None,
+        }) => reason.clone(),
+        other => panic!("nothing to turn on, got {other:?}"),
+    };
+    let alone = view(&game);
+    assert!(moves(&alone).contains(why), "{}", moves(&alone));
+
+    // Another trainer uses the same party, so any change to it needs a copy.
+    let [flags, size] = [0, 32];
+    game.rom[THIRD_TRAINER + flags] = game.rom[SECOND_TRAINER + flags];
+    game.rom[THIRD_TRAINER + size] = game.rom[SECOND_TRAINER + size];
+    let party = SECOND_TRAINER + 36..SECOND_TRAINER + 40;
+    game.rom.copy_within(party, THIRD_TRAINER + 36);
+    let shared = view(&game);
+    let can = shared.member_capabilities.expect("a shared party is held");
+    assert!(!can.can_add && !can.can_remove && !can.can_reorder);
+    let reason = can.resize_reason.expect("a reason");
+    assert!(reason.contains(why), "{reason}");
+}
+
+#[test]
+fn nobody_new_fits_beside_an_unread_script_and_it_says_how_to_go_on() {
+    let game = person_runs(&[0xE0, 0x02]);
+    let add = AuthoringMutation::Create {
+        schema_id: "map_events".into(),
+        id: None,
+        fields: BTreeMap::from([
+            ("map_id".into(), FieldValue::EntityRef("0:0".into())),
+            ("x".into(), FieldValue::U16(1)),
+            ("y".into(), FieldValue::U16(1)),
+        ]),
+    };
+    let staged = game
+        .adapter
+        .stage_authoring_mutation(&game.rom, &add, Some(game.original()))
+        .expect("diagnostics");
+    assert!(staged.patches.is_empty());
+    let codes: Vec<_> = staged.diagnostics.iter().map(|d| &*d.code).collect();
+    assert_eq!(codes, ["LIVE_SCRIPT_UNREADABLE"]);
 }
 
 #[test]

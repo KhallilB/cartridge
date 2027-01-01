@@ -5,14 +5,17 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::budget::Budget;
+use super::c_macros::Reach;
+use super::c_scan::CSource;
 use super::c_uses::Texts;
 use super::json::Json;
 use super::layout::{unmatched, Layout, LAYOUTS, MAP_GROUPS};
 use super::macro_calls::Macros;
 use super::made_names::MadeNames;
-use super::problem::{keep, missing_file, problem, unreadable, Details};
+use super::problem::{keep, line_of, missing_file, problem, unreadable, Details};
 use super::script_files::ScriptFiles;
 use super::symbols::Symbols;
+use super::text::Charmap;
 use crate::sdk::{
     AuthoringDiagnostic, DiagnosticSeverity, FilePatch, StagedFiles, WorkspaceFiles,
     WorkspaceResult,
@@ -23,10 +26,13 @@ pub(super) struct Source<'f> {
     pub layout: Layout,
     maps: OnceCell<Vec<MapFile>>,
     symbols: OnceCell<Symbols>,
+    charmap: OnceCell<Charmap>,
     scripts: OnceCell<ScriptFiles>,
     texts: OnceCell<Texts>,
     macros: OnceCell<Macros>,
     made_names: OnceCell<MadeNames>,
+    /// What each C list can use, by its file.
+    reaches: RefCell<BTreeMap<String, Rc<Reach>>>,
     /// Shared by everything that writes macros out or works out what names stand for.
     pub budget: Rc<Budget>,
     /// What a check couldn't be sure of, for the person to look at.
@@ -77,10 +83,12 @@ impl<'f> Source<'f> {
             layout: Layout::detect(files).map_err(unmatched)?,
             maps: OnceCell::new(),
             symbols: OnceCell::new(),
+            charmap: OnceCell::new(),
             scripts: OnceCell::new(),
             texts: OnceCell::new(),
             macros: OnceCell::new(),
             made_names: OnceCell::new(),
+            reaches: RefCell::default(),
             budget: Rc::default(),
             notes: RefCell::default(),
         })
@@ -133,6 +141,10 @@ impl<'f> Source<'f> {
         staged
     }
 
+    pub fn charmap(&self) -> WorkspaceResult<&Charmap> {
+        once(&self.charmap, || Charmap::load(self))
+    }
+
     /// Everything the game is built from, read once: each question about a use asks this.
     pub fn texts(&self) -> WorkspaceResult<&Texts> {
         once(&self.texts, || Texts::load(self))
@@ -159,6 +171,20 @@ impl<'f> Source<'f> {
         once(&self.made_names, || {
             Ok(MadeNames::find(self.texts()?, self.macros()?))
         })
+    }
+
+    /// Every macro the list in this file can use.
+    pub fn reach(&self, path: &str) -> WorkspaceResult<Rc<Reach>> {
+        if let Some(known) = self.reaches.borrow().get(path) {
+            return Ok(Rc::clone(known));
+        }
+        let reach = Rc::new(Reach::of(self, path, self.texts()?));
+        if reach.may_miss_a_list() {
+            self.note(super::c_uses::list_not_found(path));
+        }
+        let mut reaches = self.reaches.borrow_mut();
+        reaches.insert(path.into(), Rc::clone(&reach));
+        Ok(reach)
     }
 
     /// The map scripts that can be read, to show them or to find one.
@@ -289,4 +315,8 @@ fn stopped() -> AuthoringDiagnostic {
         "Look for other uses yourself, and build the project before you go on.",
     )
     .severity(DiagnosticSeverity::Warning)
+}
+
+pub(super) fn scan<'a>(path: &'a str, text: &'a str) -> WorkspaceResult<CSource<'a>> {
+    CSource::scan(path, text).map_err(|(at, why)| vec![unreadable(path, line_of(text, at), why)])
 }

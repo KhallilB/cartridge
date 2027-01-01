@@ -4,7 +4,7 @@ use TokenKind::*;
 #[test]
 fn braces_in_comments_text_and_directives_are_not_code() {
     let text = "/* { */ a // {\n\"{\\\"{\" '{' '\\'' {\n#define B \\\n  {\n#error don't\n}";
-    let source = CSource::scan(text).expect("scan");
+    let source = CSource::scan("a.h", text).expect("scan");
     let kinds: Vec<_> = source.tokens.iter().map(|t| t.kind).collect();
     assert_eq!(
         kinds,
@@ -24,7 +24,7 @@ fn braces_in_comments_text_and_directives_are_not_code() {
 #[test]
 fn an_include_guard_is_not_a_condition_but_other_ifs_are() {
     let inside = |text: &str| {
-        let source = CSource::scan(text).expect("scan");
+        let source = CSource::scan("a.h", text).expect("scan");
         source
             .tokens
             .iter()
@@ -46,7 +46,7 @@ fn an_include_guard_is_not_a_condition_but_other_ifs_are() {
 #[test]
 fn unfinished_code_is_an_error() {
     for text in ["/* a", "\"a\n\"", "'a", "#if A\n", "#endif", "\"a\\"] {
-        assert!(CSource::scan(text).is_err(), "{text:?}");
+        assert!(CSource::scan("a.h", text).is_err(), "{text:?}");
     }
 }
 
@@ -54,7 +54,7 @@ fn unfinished_code_is_an_error() {
 fn conditions_inside_conditions_do_not_take_long() {
     let text = "#if A\n".repeat(40_000) + "x\n" + &"#endif\n".repeat(40_000);
     let started = std::time::Instant::now();
-    let source = CSource::scan(&text).expect("scan");
+    let source = CSource::scan("a.h", &text).expect("scan");
     assert!(source.tokens.iter().any(|t| t.built == Built::Maybe));
     let took = started.elapsed();
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
@@ -68,7 +68,7 @@ fn a_directive_ends_where_its_line_does() {
         ("#error \"oops /* a\nb */\nc", [Directive, Name]),
         ("#error \"a // b\" // c\nd", [Directive, Name]),
     ] {
-        let source = CSource::scan(text).expect("scan");
+        let source = CSource::scan("", text).expect("scan");
         let found: Vec<_> = source.tokens.iter().map(|t| t.kind).collect();
         assert_eq!(found, kinds, "{text:?}");
         let line = source.tokens.first().map(|t| source.str(t));

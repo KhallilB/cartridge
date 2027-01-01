@@ -1,8 +1,11 @@
 //! Reads and edits pokeemerald, pokeemerald-expansion and pokefirered source folders (ADR-0011).
 
 mod budget;
+mod c_macros;
 mod c_scan;
+mod c_table;
 mod c_uses;
+mod c_value;
 mod commands;
 mod edit;
 mod event_calls;
@@ -16,6 +19,7 @@ mod layout;
 mod macro_calls;
 mod macro_text;
 mod made_names;
+mod make_flags;
 mod map_scripts;
 mod maps;
 mod numbers;
@@ -26,6 +30,9 @@ mod script_order;
 mod source;
 mod symbols;
 mod talked_to;
+mod text;
+mod trainer_party;
+mod trainers;
 mod values;
 mod write_out;
 
@@ -75,6 +82,7 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
         let can_edit = source.layout.missing.is_empty();
         let mut all = vec![maps::schema(can_edit)];
         all.extend(events::LISTS.iter().map(|list| list.schema(can_edit)));
+        all.push(trainers::schema(&source, can_edit));
         Ok(all)
     }
 
@@ -130,7 +138,10 @@ fn stage_records(
         ("maps", AuthoringMutation::Update { id, changes, .. }) => {
             maps::update(source, id, changes)
         }
-        ("maps", _) => Err(vec![AuthoringDiagnostic::unsupported_capability(
+        ("trainers", AuthoringMutation::Update { id, changes, .. }) => {
+            trainers::update(source, id, changes)
+        }
+        ("maps" | "trainers", _) => Err(vec![AuthoringDiagnostic::unsupported_capability(
             mutation.required_capability(),
             schema_id,
         )]),
@@ -141,6 +152,7 @@ fn stage_records(
 fn list_records(source: &Source<'_>, schema_id: &str) -> WorkspaceResult<Vec<EntitySummary>> {
     match schema_id {
         "maps" => maps::list(source),
+        "trainers" => trainers::list(source),
         other => match events::list_for(other) {
             Some(list) => list.list(source),
             None => Err(unknown_schema(schema_id)),
@@ -155,6 +167,7 @@ fn read_record(
 ) -> WorkspaceResult<EntityRecord> {
     match schema_id {
         "maps" => maps::read(source, id),
+        "trainers" => trainers::read(source, id),
         other => match events::list_for(other) {
             Some(list) => list.read(source, id),
             None => Err(unknown_schema(schema_id)),

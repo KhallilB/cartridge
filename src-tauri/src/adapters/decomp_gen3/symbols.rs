@@ -66,7 +66,7 @@ impl Symbols {
             };
             let text = String::from_utf8_lossy(&bytes);
             // A header that can't be followed adds no names, so a use of one is refused.
-            if let Ok(source) = CSource::scan(&text) {
+            if let Ok(source) = CSource::scan(&path, &text) {
                 symbols.add(&source);
             } else {
                 symbols.unread.extend(words(&text).map(String::from));
@@ -279,7 +279,7 @@ pub(super) fn definition<'a>(source: &CSource<'a>, token: &Token) -> Option<(&'a
     }
     // A second scan drops the comments.
     let value = value.replace("\\\r\n", " ").replace("\\\n", " ");
-    let value = CSource::scan(&value).ok()?;
+    let value = CSource::scan("", &value).ok()?;
     let words: Vec<_> = value.tokens.iter().map(|t| value.str(t)).collect();
     (!words.is_empty() && !name.is_empty()).then(|| (name, words.join(" ")))
 }

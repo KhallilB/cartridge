@@ -1,6 +1,6 @@
 //! Everything the game is built from, and which files name something.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use super::c_scan::{is_word, Built, CSource};
@@ -27,20 +27,22 @@ pub(super) struct Texts {
     pub c: Vec<(String, Rc<str>)>,
     /// Some file is missing or can't be read, or there are too many.
     pub incomplete: bool,
+    /// Whether every C and data file was read, whatever became of the scripts.
+    pub all_c: bool,
 }
 
 impl Texts {
     pub fn load(source: &Source<'_>) -> WorkspaceResult<Self> {
         let mut texts = Self::default();
         let mut roots = Vec::new();
-        texts.incomplete = !each_file(source, |path, text| match text {
+        texts.all_c = each_file(source, |path, text| match text {
             Some(text) => texts.c.push((path.into(), text.into())),
             None => roots.push(path.to_string()),
         });
         // What the others include comes in its place there.
         roots.sort_by_key(|path| !path.ends_with(".s") && !path.ends_with(".S"));
         texts.scripts = source.known_scripts()?.and(source, &roots);
-        texts.incomplete |= !texts.scripts.unread.is_empty();
+        texts.incomplete = !texts.all_c || !texts.scripts.unread.is_empty();
         Ok(texts)
     }
 }
@@ -49,9 +51,10 @@ impl Texts {
 /// Says whether that was all of them.
 fn each_file(source: &Source<'_>, mut look: impl FnMut(&str, Option<String>)) -> bool {
     let mut all = true;
-    let mut folders = ["data", "asm", "include", "src"].map(String::from).to_vec();
+    // The headers a list needs are near the top, so those come before what is deep in a folder.
+    let mut folders = VecDeque::from(["include", "src", "data", "asm"].map(String::from));
     let (mut seen, mut files, mut bytes) = (0, 0, 0_usize);
-    while let Some(folder) = folders.pop() {
+    while let Some(folder) = folders.pop_front() {
         seen += 1;
         // A link to a folder above it would go down forever.
         let too_far = seen > MOST_FOLDERS || folder.matches('/').count() > DEEPEST_FOLDER;
@@ -70,7 +73,7 @@ fn each_file(source: &Source<'_>, mut look: impl FnMut(&str, Option<String>)) ->
             let is_c = ends(&[".c", ".h", ".json"]);
             if !is_c && !ends(&[".s", ".S", ".inc", ".pory"]) {
                 if !source.files.exists(&path) {
-                    folders.push(path);
+                    folders.push_back(path);
                 }
                 continue;
             }
@@ -184,7 +187,7 @@ fn in_code<'n>(
         return maybe;
     }
     // A file that can't be followed may well use it.
-    let Ok(c) = CSource::scan(text) else {
+    let Ok(c) = CSource::scan("", text) else {
         return maybe;
     };
     let built = c.tokens.iter().filter(|t| t.built != Built::Never);
@@ -242,6 +245,17 @@ fn in_asm(text: &str) -> String {
         rest = end.and_then(|(end, _)| after.get(end..)).unwrap_or("");
     }
     out
+}
+
+/// Said when a C file that wasn't searched may give this list macros of its own.
+pub(super) fn list_not_found(list: &str) -> AuthoringDiagnostic {
+    problem(
+        "C_SEARCH_INCOMPLETE",
+        None,
+        format!("Not every file could be searched, and none that was includes {list}."),
+        format!("Check that what includes {list} doesn't change what its macros mean."),
+    )
+    .severity(DiagnosticSeverity::Warning)
 }
 
 fn incomplete(what: &str) -> AuthoringDiagnostic {

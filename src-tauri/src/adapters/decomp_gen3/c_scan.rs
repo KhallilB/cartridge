@@ -35,6 +35,7 @@ pub(super) struct Token {
 
 #[derive(Debug)]
 pub(super) struct CSource<'a> {
+    pub path: &'a str,
     pub text: &'a str,
     pub tokens: Vec<Token>,
 }
@@ -43,7 +44,7 @@ pub(super) struct CSource<'a> {
 pub(super) type ScanError = (usize, &'static str);
 
 impl<'a> CSource<'a> {
-    pub fn scan(text: &'a str) -> Result<Self, ScanError> {
+    pub fn scan(path: &'a str, text: &'a str) -> Result<Self, ScanError> {
         let mut scan = Scan { text, at: 0 };
         let mut tokens = Vec::new();
         let mut line_has_token = false;
@@ -93,7 +94,7 @@ impl<'a> CSource<'a> {
                 built: Built::Always,
             });
         }
-        let mut source = Self { text, tokens };
+        let mut source = Self { path, text, tokens };
         source.count_conditions()?;
         source.mark_built();
         Ok(source)
@@ -123,7 +124,7 @@ impl<'a> CSource<'a> {
                     line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                         .collect()
                 };
-                CSource::scan(line).map_or_else(
+                CSource::scan("", line).map_or_else(
                     |_| words(line),
                     |c| c.tokens.iter().map(|t| c.str(t)).collect(),
                 )

@@ -2,7 +2,7 @@ use super::*;
 
 fn symbols(text: &str) -> Symbols {
     let mut all = Symbols::default();
-    all.add(&CSource::scan(text).expect("scan"));
+    all.add(&CSource::scan("a.h", text).expect("scan"));
     all
 }
 

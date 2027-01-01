@@ -30,6 +30,19 @@ pub(super) fn link(target_schema: &str) -> FieldType {
     }
 }
 
+/// A list of names, such as flags joined with `|`.
+pub(super) fn name_list(max_len: usize) -> FieldType {
+    FieldType::List(ListFieldSpec {
+        item_type: Box::new(names()),
+        item_constraints: FieldConstraints::default(),
+        min_len: 0,
+        max_len,
+        empty_value: None,
+        gapless: false,
+        unique: false,
+    })
+}
+
 pub(super) fn path(field: &str) -> String {
     format!("/fields/{field}")
 }
@@ -79,6 +92,13 @@ pub(super) fn as_int(field: &str, value: &FieldValue, min: i64, max: i64) -> Wor
     .with("min", min)
     .with("max", max)
     .with("actual", number)])
+}
+
+pub(super) fn as_names<'v>(field: &str, value: &'v FieldValue) -> WorkspaceResult<Vec<&'v str>> {
+    match value {
+        FieldValue::List(items) => items.iter().map(|item| as_text(field, item)).collect(),
+        _ => Err(wrong_type(field, "a list of names")),
+    }
 }
 
 /// A name the folder defines, as it is.

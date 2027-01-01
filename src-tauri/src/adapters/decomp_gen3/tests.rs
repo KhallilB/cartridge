@@ -14,8 +14,11 @@ mod folder;
 mod hidden_uses;
 mod in_use;
 mod included_uses;
+mod list_values;
 mod own_macros;
 mod people;
+mod trainer_lines;
+mod trainers;
 mod work;
 
 /// A folder held in memory, which also notes what was read.
@@ -221,10 +224,16 @@ pub(crate) fn emerald() -> Folder {
             "#define WEATHER_NONE 0\n#define WEATHER_MIST 1\n#define COORD_EVENT_WEATHER_MIST 1\n",
         ),
         (
+            "include/constants/trainers.h",
+            "#define TRAINER_NONE 0\n#define TRAINER_WREN 1\n#define TRAINER_CLASS_LAMPLIGHTER 1\n#define TRAINER_CLASS_DIVER 2\n#define TRAINER_PIC_LAMPLIGHTER 0\n#define TRAINER_ENCOUNTER_MUSIC_CALM 1\n#define F_TRAINER_FEMALE (1 << 7)\n",
+        ),
+        (
             "include/constants/battle_ai.h",
             "#define AI_SCRIPT_CHECK_BAD_MOVE (1 << 0)\n#define AI_SCRIPT_RISKY (1 << 4)\n",
         ),
         ("include/constants/items.h", "#define ITEM_NONE 0\n#define ITEM_LAMP_OIL 1\n"),
+        ("src/data/trainers.h", TRAINERS),
+        ("include/data.h", "#define NO_ITEM_DEFAULT_MOVES(party) { .NoItemDefaultMoves = party }\n"),
     ] {
         folder.put(path, text);
     }
@@ -238,6 +247,7 @@ pub(crate) fn expansion() -> Folder {
         "#define EXPANSION_VERSION_MAJOR 1\n",
     );
     folder.put("include/config/battle.h", "");
+    folder.files.remove("src/data/trainers.h");
     folder.edit(
         "include/constants/battle_ai.h",
         "AI_SCRIPT_CHECK_BAD_MOVE",
@@ -248,6 +258,7 @@ pub(crate) fn expansion() -> Folder {
         "AI_SCRIPT_RISKY",
         "AI_FLAG_RISKY",
     );
+    folder.put("src/data/trainers.party", TRAINER_PARTIES);
     folder
 }
 
@@ -265,6 +276,10 @@ const CHARMAP: &str = "@ made up\n' '         = 00\n'!'         = AB\n'?'       
 const EVENT_MACROS: &str = "\t.macro lock\n\t.endm\n\t.macro release\n\t.endm\n\t.macro faceplayer\n\t.endm\n\t.macro end\n\t.endm\n\t.macro return\n\t.endm\n\t.macro waitstate\n\t.endm\n\t.macro dowildbattle\n\t.endm\n\t.macro msgbox text:req, type=MSGBOX_DEFAULT\n\t.endm\n\t.macro call destination:req\n\t.endm\n\t.macro nop\n\t.endm\n\t.macro delay time:req\n\t.endm\n\t.macro playse song_id:req\n\t.endm\n\t.macro playbgm song_id:req, save_song:req\n\t.endm\n\t.macro setflag flag:req\n\t.endm\n\t.macro goto destination:req\n\t.endm\n\t.macro goto_if_set flag:req, dest:req\n\t.endm\n\t.macro goto_if_eq var:req, value:req, dest:req\n\t.endm\n\t.macro applymovement localId:req, movements:req, map\n\t.endm\n\t.macro waitmovement localId:req, map\n\t.endm\n\t.macro warp map:req, a, b, c\n\t.endm\n\t.macro trainerbattle_no_intro trainer:req, lose_text:req\n\t.endm\n\t.macro setwildbattle species:req, level:req, item=ITEM_NONE\n\t.endm\n";
 
 const EVENT_OBJECTS: &str = "#ifndef GUARD_CONSTANTS_EVENT_OBJECTS_H\n#define GUARD_CONSTANTS_EVENT_OBJECTS_H\n\n#define OBJ_EVENT_GFX_MOTH_KEEPER 0\n#define OBJ_EVENT_GFX_LAMP_GIRL   1\n#define NUM_OBJ_EVENT_GFX         2\n\n#define OBJ_EVENT_GFX_VARS (NUM_OBJ_EVENT_GFX + 1)\n#define OBJ_EVENT_GFX_VAR_0 (OBJ_EVENT_GFX_VARS + 0x0)\n#define OBJ_EVENT_GFX_VAR_F (OBJ_EVENT_GFX_VARS + 0xF)\n\n#define MOVEMENT_TYPE_NONE 0\n#define MOVEMENT_TYPE_WANDER_AROUND 2\n#define MOVEMENT_TYPE_FACE_DOWN 8\n#define TRAINER_TYPE_NONE 0\n#define TRAINER_TYPE_NORMAL 1\n\n#endif // GUARD_CONSTANTS_EVENT_OBJECTS_H\n";
+
+const TRAINERS: &str = "const struct Trainer gTrainers[] = {\n    [TRAINER_NONE] =\n    {\n        .trainerName = _(\"\"),\n    },\n\n    // } a brace in a comment\n    [TRAINER_WREN] =\n    {\n        .partyFlags = 0,\n        .trainerClass = TRAINER_CLASS_LAMPLIGHTER, /* } and here */\n        .encounterMusic_gender = F_TRAINER_FEMALE | TRAINER_ENCOUNTER_MUSIC_CALM,\n        .trainerPic = TRAINER_PIC_LAMPLIGHTER,\n        .trainerName = _(\"WREN\"),\n        .items = {ITEM_LAMP_OIL, ITEM_NONE},\n        .doubleBattle = FALSE,\n        .aiFlags = AI_SCRIPT_CHECK_BAD_MOVE,\n        .party = NO_ITEM_DEFAULT_MOVES(sParty_Wren),\n    },\n};\n";
+
+const TRAINER_PARTIES: &str = "/*\n=== TRAINER_WREN ===\nName: NOT THIS ONE\n*/\n\n=== TRAINER_NONE ===\nName:\n\n=== TRAINER_WREN ===\nName: WREN\nClass: Lamplighter\nPic: Lamplighter\nGender: Female\nMusic: Calm\nItems: Lamp Oil\nDouble Battle: No\nAI: Check Bad Move\n\nMothling\nLevel: 5\n";
 
 pub(crate) fn text(value: &str) -> FieldValue {
     FieldValue::Text(value.into())

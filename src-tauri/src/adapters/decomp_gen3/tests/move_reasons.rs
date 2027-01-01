@@ -55,14 +55,14 @@ fn a_moves_other_values_do_not_stop_a_change() {
             "made by nothing",
             ".extra = MODE_SIX",
             list,
-            "MODE_SIX, which isn't defined",
+            "MODE_SIX, and Cartridge can't find what it stands for",
         ),
         ("a flag", ".extra = HARD_MODE", "", ""),
         (
             "no flag",
             ".extra = SOFT_MODE",
             "",
-            "SOFT_MODE, which isn't defined",
+            "SOFT_MODE, and Cartridge can't find what it stands for",
         ),
     ];
     let mut wrong = Vec::new();
@@ -90,7 +90,7 @@ fn a_move_can_use_any_name_a_header_declares() {
             for line in lines {
                 folder.put("include/modes.h", *line);
                 let said = said(&folder, &set("power", FieldValue::U8(70)));
-                if said.contains("MODE_LAMP, which isn't defined") != lost
+                if said.contains("MODE_LAMP, and Cartridge can't find what it stands for") != lost
                     || said.is_empty() == lost
                 {
                     wrong.push(format!("{path}, {line}: {said:?}"));

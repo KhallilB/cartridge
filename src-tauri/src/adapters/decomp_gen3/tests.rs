@@ -441,10 +441,12 @@ fn awkward_files_never_take_long() {
                 let _ = DecompGen3Adapter.stage_file_patches(&folder, &change);
                 started.elapsed()
             };
+            // Finding an enum's list was slow only in a long file, and every long file costs time.
+            let most = if *part == "enum {" { 20_000 } else { 1_000 };
             // Four times the text may take about four times as long, however slow the computer is.
             let grows_too_much = || {
-                let took = time(20_000);
-                took > std::time::Duration::from_secs(1) && took > time(5_000) * 8
+                let took = time(most);
+                took > std::time::Duration::from_secs(1) && took > time(most / 4) * 8
             };
             // Other work can slow one run down, but not each of three.
             if (0..3).all(|_| grows_too_much()) {

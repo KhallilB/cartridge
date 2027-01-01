@@ -250,7 +250,7 @@ impl Reach {
         if !self.declared().whole {
             return format!("uses {name}, and an enum here couldn't be written out in full");
         }
-        format!("uses {name}, which isn't defined in this folder")
+        format!("uses {name}, and Cartridge can't find what it stands for")
     }
 
     fn declared(&self) -> &Declared {

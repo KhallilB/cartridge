@@ -87,7 +87,12 @@ fn a_name_a_list_macro_makes_is_known() {
     let grows = (0..60).map(grows).collect::<String>();
     let forever = format!("#define G0(x) x, x\n{grows}enum {{ G60(MODE) }};\n");
     check(&[
-        ("nowhere", line, &[], "isn't defined in this folder"),
+        (
+            "nowhere",
+            line,
+            &[],
+            "Cartridge can't find what it stands for",
+        ),
         ("joined", line, &[("include/a.h", &joined)], ""),
         ("whole", line, &[("include/a.h", &plain)], ""),
         (
@@ -166,8 +171,10 @@ pub(super) const DECLARED: &[&str] = &[
     "static inline u8 MODE_LAMP(void) { return 1; }",
 ];
 
-/// Lines that use `MODE_LAMP` and don't say what it is, so it could be a macro.
+/// Lines with `MODE_LAMP` where it could be a macro.
 pub(super) const USED: &[&str] = &[
+    "extern u8 MODE_LAMP ALIGNED(4);",
+    "extern u8 MODE_LAMP PACKED;",
     "MODE_LAMP;",
     "MODE_LAMP(3);",
     "static MODE_LAMP(3);",
@@ -192,8 +199,55 @@ fn a_name_counts_as_declared_however_the_header_writes_it() {
         let rows = rows.map(|(files, line)| (*line, ".doubleBattle = MODE_LAMP", &files[..], want));
         check(&rows.collect::<Vec<_>>());
     };
-    rows(USED, "MODE_LAMP, which isn't defined in this folder");
+    rows(
+        USED,
+        "MODE_LAMP, and Cartridge can't find what it stands for",
+    );
     rows(DECLARED, "");
+}
+
+#[test]
+fn only_a_macro_that_uses_itself_is_said_to_lead_back() {
+    let again = "MODE, which leads back to itself";
+    let pick = "#define MODE(x) x\n#define BOTH(x) MODE(x)\n";
+    check(&[
+        (
+            "itself",
+            ".doubleBattle = MODE(1)",
+            &[("include/a.h", "#define MODE(x) MODE(x)\n")],
+            again,
+        ),
+        (
+            "through another",
+            ".doubleBattle = MODE(1)",
+            &[(
+                "include/a.h",
+                "#define MODE(x) BOTH(x)\n#define BOTH(x) MODE(x)\n",
+            )],
+            again,
+        ),
+        (
+            "given itself",
+            ".doubleBattle = MODE(MODE(1))",
+            &[("include/a.h", pick)],
+            "",
+        ),
+        (
+            "given another",
+            ".doubleBattle = MODE(BOTH(MODE(1)))",
+            &[("include/a.h", pick)],
+            "",
+        ),
+        (
+            "a macro in some builds",
+            ".doubleBattle = MODE(1)",
+            &[(
+                "include/a.h",
+                "#if ODD\n#define MODE(x) x\n#else\n#define MODE 3\n#endif\n",
+            )],
+            "",
+        ),
+    ]);
 }
 
 #[test]
@@ -223,13 +277,13 @@ fn a_flag_from_a_makefile_is_known() {
             "another name",
             line,
             &[("Makefile", "CPPFLAGS += -DHARD_MODES=1\n")],
-            "isn't defined in this folder",
+            "Cartridge can't find what it stands for",
         ),
         (
             "in a comment",
             line,
             &[("Makefile", "# CPPFLAGS += -DHARD_MODE=1\n")],
-            "isn't defined in this folder",
+            "Cartridge can't find what it stands for",
         ),
         (
             "a value nobody can tell",

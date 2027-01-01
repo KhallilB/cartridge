@@ -36,6 +36,7 @@ impl WorkspaceFiles for Changed<'_> {
 }
 
 pub(super) struct Added {
+    pub name: String,
     pub text: String,
     /// The highest it can be, if that depends on the build.
     pub number: i64,
@@ -69,6 +70,7 @@ pub(super) fn add(
     let highest = before.and_then(|n| n.highest());
     match highest.filter(|_| counted && grew) {
         Some(number) => Ok(Added {
+            name: name.into(),
             text: after,
             number,
             symbols,

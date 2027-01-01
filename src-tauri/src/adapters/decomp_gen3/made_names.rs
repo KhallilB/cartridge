@@ -68,6 +68,13 @@ impl MadeNames {
         })
     }
 
+    /// Each name like this that is put together somewhere.
+    pub fn starting_with<'m>(&'m self, prefix: &'m str) -> impl Iterator<Item = &'m str> {
+        let from = self.names.range(prefix.to_string()..);
+        from.map(|(name, _)| name.as_str())
+            .take_while(move |name| name.starts_with(prefix))
+    }
+
     fn add(&mut self, writer: Writer<'_>, text: String, unclear: bool, macros: &Macros) {
         // Without any work left the whole edit is said to be unclear.
         if unclear && !macros.budget.ran_out() {

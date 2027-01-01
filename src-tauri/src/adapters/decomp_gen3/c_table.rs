@@ -147,19 +147,49 @@ impl<'s, 'a> Table<'s, 'a> {
         }
     }
 
+    /// Refuses a new entry whose number another one here has. Gives one that may have it.
+    pub fn clash(&self, symbols: &Symbols, key: &str) -> WorkspaceResult<Option<&'a str>> {
+        let mut unsure = None;
+        let text = |at: usize| self.source.text.get(at..).unwrap_or_default();
+        // A range from 0 gives every entry something to start from.
+        let is_start = |at: usize| text(at).starts_with("[0 ");
+        for other in self.list.entries.iter().filter(|e| !is_start(e.start)) {
+            let Some(name) = other.key.as_deref() else {
+                continue;
+            };
+            match symbols.are_same(key, name) {
+                Some(false) => {}
+                Some(true) => {
+                    let why = format!("[{name}] already has the number {key} would get");
+                    return Err(self.unclear(other.start, &why));
+                }
+                None => unsure = unsure.or(Some(other.start)),
+            }
+        }
+        let macros = self.list.entries.iter();
+        let macros = macros.filter_map(|entry| self.extra(entry).map(|(at, _)| at));
+        let unclear = self.list.unclear.iter().copied().chain(macros);
+        let mut unclear = unclear.filter(|at| !is_start(*at));
+        let at = unsure.or_else(|| unclear.next());
+        Ok(at.map(|at| text(at).lines().next().unwrap_or_default().trim_end()))
+    }
+
     /// The `{ .field = value }` list an entry holds.
     pub fn fields(&self, entry: &Entry) -> WorkspaceResult<List> {
-        let start = entry.value.start;
-        let first = self.source.tokens.get(entry.tokens.start);
-        let list = first
-            .filter(|t| t.kind == TokenKind::Mark(b'{'))
-            .and_then(|_| read_list(self.source, entry.tokens.start))
-            .filter(|list| list.close.checked_add(1) == Some(entry.tokens.end))
-            .ok_or_else(|| self.unclear(start, "this isn't a plain { .field = value } list"));
-        let mut list = list?;
+        let why = "this isn't a plain { .field = value } list";
+        let list = self.as_written(entry);
+        let mut list = list.ok_or_else(|| self.unclear(entry.value.start, why))?;
         let extras = list.entries.iter().filter_map(|entry| self.extra(entry));
         list.extras = extras.collect();
         Ok(list)
+    }
+
+    /// The same, without looking up what its macros set.
+    pub fn as_written(&self, entry: &Entry) -> Option<List> {
+        let first = self.source.tokens.get(entry.tokens.start)?;
+        let list = (first.kind == TokenKind::Mark(b'{'))
+            .then(|| read_list(self.source, entry.tokens.start))??;
+        (list.close.checked_add(1) == Some(entry.tokens.end)).then_some(list)
     }
 
     pub fn unclear(&self, at: usize, why: &str) -> Vec<AuthoringDiagnostic> {

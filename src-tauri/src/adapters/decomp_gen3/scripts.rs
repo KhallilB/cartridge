@@ -74,6 +74,7 @@ pub(super) fn verbs(source: Option<&Source<'_>>) -> Vec<ScriptVerbDescriptor> {
         };
         param.description = Some(say.into());
     }
+    all.extend(super::battle_anims::verbs(source));
     all
 }
 
@@ -243,7 +244,7 @@ fn who_has<'s>(source: &'s Source<'_>, name: &str) -> WorkspaceResult<Option<&'s
 }
 
 /// Says when something uses a place inside a script, which moves when the script changes.
-fn by_offset(
+pub(super) fn by_offset(
     source: &Source<'_>,
     owned: &BTreeSet<String>,
 ) -> WorkspaceResult<Option<AuthoringDiagnostic>> {

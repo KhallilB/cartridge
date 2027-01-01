@@ -1,5 +1,6 @@
 //! Reads and edits pokeemerald, pokeemerald-expansion and pokefirered source folders (ADR-0011).
 
+mod battle_anims;
 mod budget;
 mod c_macros;
 mod c_scan;
@@ -24,6 +25,8 @@ mod made_names;
 mod make_flags;
 mod map_scripts;
 mod maps;
+mod moves;
+mod moves_old;
 mod numbers;
 mod offsets;
 mod old_blocks;
@@ -36,6 +39,7 @@ mod script_write;
 mod scripts;
 mod source;
 mod sprites;
+mod sums;
 mod symbols;
 mod talked_to;
 mod text;
@@ -102,6 +106,8 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
         all.push(trainers::schema(&source, can_edit));
         all.push(scripts::schema(can_edit));
         all.push(sprites::schema(can_edit));
+        all.push(moves::schema(&source, can_edit));
+        all.push(battle_anims::schema(can_edit));
         Ok(all)
     }
 
@@ -133,7 +139,10 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
     ) -> WorkspaceResult<Vec<EntityRecord>> {
         let source = Source::open(files)?;
         let schema_id = self.canonical_schema_id(schema_id);
-        let all = list_records(&source, schema_id)?.into_iter();
+        let all = match schema_id {
+            "moves" => return moves::records(&source, None),
+            other => list_records(&source, other)?.into_iter(),
+        };
         if schema_id == "trainers" {
             return trainers::records(&source, all.map(|summary| summary.id.0).collect());
         }
@@ -183,6 +192,7 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
         let source = Source::open_to_edit(files)?;
         match schema_id {
             "map_scripts" => scripts::stage(&source, id, program).map(|s| source.noting(s)),
+            "battle_anims" => battle_anims::stage(&source, id, program).map(|s| source.noting(s)),
             _ => Err(unknown_schema(schema_id)),
         }
     }
@@ -230,12 +240,19 @@ fn stage_records(
         ("trainers", AuthoringMutation::Update { id, changes, .. }) => {
             trainers::update(source, id, changes)
         }
-        ("maps" | "trainers" | "map_scripts" | "overworld_sprites", _) => {
-            Err(vec![AuthoringDiagnostic::unsupported_capability(
-                mutation.required_capability(),
-                schema_id,
-            )])
+        ("moves", AuthoringMutation::Update { id, changes, .. }) => {
+            moves::update(source, id, changes)
         }
+        ("moves", AuthoringMutation::Create { id, fields, .. }) => {
+            moves::create(source, id.as_ref(), fields)
+        }
+        (
+            "maps" | "trainers" | "map_scripts" | "overworld_sprites" | "moves" | "battle_anims",
+            _,
+        ) => Err(vec![AuthoringDiagnostic::unsupported_capability(
+            mutation.required_capability(),
+            schema_id,
+        )]),
         _ => Err(unknown_schema(schema_id)),
     }
 }
@@ -246,6 +263,8 @@ fn list_records(source: &Source<'_>, schema_id: &str) -> WorkspaceResult<Vec<Ent
         "trainers" => trainers::list(source),
         "map_scripts" => scripts::list(source),
         "overworld_sprites" => sprites::list(source),
+        "moves" => moves::list(source),
+        "battle_anims" => battle_anims::list(source),
         other => match events::list_for(other) {
             Some(list) => list.list(source),
             None => Err(unknown_schema(schema_id)),
@@ -263,6 +282,8 @@ fn read_record(
         "trainers" => trainers::read(source, id),
         "map_scripts" => scripts::read(source, id),
         "overworld_sprites" => sprites::read(source, id),
+        "moves" => moves::read(source, id),
+        "battle_anims" => battle_anims::read(source, id),
         other => match events::list_for(other) {
             Some(list) => list.read(source, id),
             None => Err(unknown_schema(schema_id)),

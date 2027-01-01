@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::*;
 use crate::adapters::decomp_gen3::tests::{
-    emerald, expansion, scripts, sprites, Folder as Memory, HOLLOW,
+    emerald, expansion, moves, scripts, sprites, Folder as Memory, HOLLOW,
 };
 use crate::adapters::decomp_gen3::DecompGen3Adapter;
 use crate::adapters::gba_platform::GbaPlatformAdapter;
@@ -1135,6 +1135,100 @@ async fn a_new_pictures_name_cannot_lead_out_of_the_folder() {
     let studio = Studio::with(sprites::with_pictures(emerald())).await;
     let look = json!([{"ref": "a", "kind": "asset", "schema_id": "overworld_sprites", "id": "OBJ_EVENT_GFX_../../X", "spec": sprites::picture(144, 32)}]);
     assert_eq!(studio.refusals(look).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_move_with_its_own_animation_is_one_bundle() {
+    let studio = Studio::with(moves::expansion_with_moves()).await;
+    let step = |name: &str, args: Value| json!({"op": "verb", "name": name, "args": args});
+    let named = |value: &str| json!({"kind": "text", "value": value});
+    let anim = json!({"entry": "main", "blocks": [{"label": "main", "ops": [
+        step("loadspritegfx", json!([named("ANIM_TAG_REEDS")])),
+        step("delay", json!([{"kind": "int", "value": 4}])),
+        {"op": "end"}
+    ]}]});
+    let answer = studio
+        .dry_run(json!([
+            {"ref": "dart", "kind": "entity", "op": "create", "schema_id": "moves", "id": "MOVE_FEN_DART", "fields": {
+                "name": named("Fen Dart"), "description": named("Darts."), "effect": named("EFFECT_HIT"),
+                "power": {"kind": "u8", "value": 70}, "accuracy": {"kind": "u8", "value": 90},
+                "pp": {"kind": "u8", "value": 10}, "move_type": named("TYPE_MARSH"),
+                "category": named("DAMAGE_CATEGORY_BODY"), "animation": {"$ref": "look"}
+            }},
+            {"ref": "look", "kind": "script", "schema_id": "battle_anims", "id": "gBattleAnimMove_FenDart", "program": anim}
+        ]))
+        .await;
+    assert_eq!(answer["ok"], true, "{answer:#}");
+    let files = answer["file_changes"].as_array().expect("files");
+    let paths: Vec<_> = files.iter().filter_map(|f| f["path"].as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "data/battle_anim_scripts.s",
+            "include/battle_anim_scripts.h",
+            "include/constants/moves.h",
+            "src/data/moves_info.h"
+        ]
+    );
+}
+
+/// Reads a real checkout and stages a change to it in memory. Nothing is written.
+
+#[test]
+#[ignore = "needs a source folder in CARTRIDGE_DECOMP_DIR"]
+fn a_real_checkout_can_be_read_and_edited_in_memory() {
+    let root = std::env::var("CARTRIDGE_DECOMP_DIR").expect("CARTRIDGE_DECOMP_DIR");
+    let root = std::path::PathBuf::from(root)
+        .canonicalize()
+        .expect("folder");
+    let files = FolderFiles::new(root);
+    let adapter = DecompGen3Adapter;
+    let found = adapter.detect(&files);
+    assert!(matches!(found, ProfileMatch::Matched { .. }), "{found:?}");
+    let mut failed = Vec::new();
+    for schema in adapter.schemas(&files).expect("schemas") {
+        let started = std::time::Instant::now();
+        match adapter.read_entities(&files, &schema.id) {
+            Ok(all) => println!("{}: {} in {:?}", schema.id, all.len(), started.elapsed()),
+            Err(problems) => failed.push((schema.id, problems)),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    for (schema, field, value) in [
+        ("map_events", "x", FieldValue::I16(1)),
+        ("moves", "accuracy", FieldValue::U8(77)),
+        ("trainers", "double_battle", FieldValue::Bool(true)),
+    ] {
+        let id = adapter.list_entities(&files, schema).expect("list")[1]
+            .id
+            .0
+            .clone();
+        let staged = adapter
+            .stage_file_patches(
+                &files,
+                &AuthoringMutation::Update {
+                    schema_id: schema.into(),
+                    id: id.clone().into(),
+                    changes: [(field.to_string(), value)].into(),
+                },
+            )
+            .unwrap_or_else(|problems| panic!("{schema} {id}: {problems:#?}"));
+        for patch in &staged.patches {
+            let old = files.read(&patch.rel_path).expect("read").expect("file");
+            let (old, new) = (
+                String::from_utf8_lossy(&old),
+                String::from_utf8_lossy(&patch.content),
+            );
+            assert_eq!(
+                old.lines().count(),
+                new.lines().count(),
+                "{}",
+                patch.rel_path
+            );
+            let changed = old.lines().zip(new.lines()).filter(|(a, b)| a != b).count();
+            assert!(changed <= 1, "{}", patch.rel_path);
+        }
+    }
 }
 
 fn walks(actor: &Value) -> Value {

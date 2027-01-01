@@ -17,6 +17,7 @@ fn numbers_follow_sums_and_enums_and_stay_unknown_otherwise() {
         ("A", 5),
         ("B", 21),
         ("C", 20),
+        ("D", 8),
         ("K0", 0),
         ("K1", 7),
         ("K2", 8),
@@ -25,13 +26,63 @@ fn numbers_follow_sums_and_enums_and_stay_unknown_otherwise() {
     ] {
         assert_eq!(all.number(name), Some(number), "{name}");
     }
-    for name in ["D", "H", "I"] {
+    for name in ["H", "I"] {
         assert!(all.has(name));
         assert_eq!(all.number(name), None, "{name}");
     }
     for name in ["F", "G", "K9", "Kind"] {
         assert!(!all.has(name), "{name}");
     }
+}
+
+#[test]
+fn a_number_is_worked_out_as_c_does() {
+    let all = symbols("#define A 5\n#define MIX 4 ^ 2\n#define MIXED MIX\n#define UP A + 1\nenum { WHOLE = MIX };\n#if X\n#define TWO 2\n#else\n#define TWO 3\n#endif\n");
+    for (text, number) in [
+        ("(2 | 1)", Some(3)),
+        ("(1 << 1 | 1)", Some(3)),
+        ("((u16)3)", Some(3)),
+        ("(u8)(300)", None),
+        ("(unsigned int)A + 1", Some(6)),
+        ("2 + 3 * 4 - 6 / 2", Some(11)),
+        ("2 * (3 + 4) % 5", Some(4)),
+        ("-(1 - 4)", Some(3)),
+        ("~0 & 0x0F", Some(15)),
+        ("6 ^ 5", Some(3)),
+        ("1 ? 3 : 4", Some(3)),
+        ("0 ? 3 : 1 ? 5 : 6", Some(5)),
+        ("NOBODY ? 3 : 3", Some(3)),
+        ("NOBODY ? 3 : 4", None),
+        ("A == 5 && A != 4 || NOBODY", None),
+        ("A > 4", Some(1)),
+        ("A <= 4", Some(0)),
+        ("!A", Some(0)),
+        ("TWO - TWO", None),
+        ("1 / 0", None),
+        ("MIXED", Some(6)),
+        ("-MIXED", None),
+        ("MIX - 3", None),
+        ("4 >= MIX", None),
+        ("1 + UP | MIX", Some(7)),
+        ("UP - 3", Some(3)),
+        ("9 - UP", None),
+        ("UP * 2", None),
+        ("WHOLE - 3", Some(3)),
+        ("3u > -1", None),
+        ("65536 * 65536 + 3", None),
+        ("1 << 99", None),
+        ("sizeof(A)", None),
+        ("(A) 3", None),
+        ("1 +", None),
+        ("(1", None),
+        ("1)", None),
+        ("1 2", None),
+        ("", None),
+    ] {
+        assert_eq!(all.written(text), number, "{text}");
+    }
+    let deep = format!("{}3{}", "(".repeat(200_000), ")".repeat(200_000));
+    assert_eq!(all.written(&deep), Some(3));
 }
 
 #[test]
@@ -56,6 +107,35 @@ fn names_that_multiply_are_worked_out_once() {
     assert_eq!(all.number("A3"), Some(512));
     assert_eq!(all.number("A8"), Some(1 << 24));
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn names_nobody_can_work_out_are_tried_once() {
+    // Far past what is followed, and just inside it.
+    for deep in [40, 14] {
+        let mut text = String::from("#define A0 NOBODY\n");
+        for n in 1..=deep {
+            let sum = vec![format!("A{}", n - 1); 8].join(" + ");
+            text.push_str(&format!("#define A{n} {sum}\n"));
+        }
+        let all = symbols(&text);
+        for n in (0..=deep).rev() {
+            assert_eq!(all.number(&format!("A{n}")), None);
+        }
+        let share = all.budget.used();
+        assert!(share < 0.001, "{deep} took {share}");
+    }
+}
+
+#[test]
+fn a_name_too_far_from_one_question_is_still_known_to_the_next() {
+    let mut text = String::from("#define A0 1\n");
+    for n in 1..=20 {
+        text.push_str(&format!("#define A{n} A{} * 1\n", n - 1));
+    }
+    let all = symbols(&text);
+    assert_eq!(all.number("A20"), None);
+    assert_eq!(all.written("A4 + 1"), Some(2));
 }
 
 #[test]
@@ -149,7 +229,7 @@ fn a_minus_before_a_negative_number_adds_it() {
         "#define A 5\n#define B A - -3\n#define C (A - - -3)\n#define D -A\n#define E (A) - (-3)\n",
     );
     let numbers = ["B", "C", "D", "E"].map(|name| all.number(name));
-    assert_eq!(numbers, [Some(8), Some(2), Some(-5), None]);
+    assert_eq!(numbers, [Some(8), Some(2), Some(-5), Some(8)]);
 }
 
 #[test]
@@ -171,7 +251,7 @@ fn asking_for_every_number_in_a_long_list_does_not_take_long() {
 #[test]
 fn numbers_with_nothing_or_too_much_between_them_are_unknown() {
     let all = symbols(
-        "#define A 5 6\n#define B 3\n#define C B B\n#define D 1 + + 2\n#define E 4 +\n\
+        "#define A 5 6\n#define B 3\n#define C B B\n#define D 1 + * 2\n#define E 4 +\n\
          #define F (5 + 1)\nenum { G = 4 2, H };\n",
     );
     for name in ["A", "C", "D", "E", "G", "H"] {

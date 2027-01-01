@@ -116,7 +116,11 @@ impl<'f> Source<'f> {
     }
 
     pub fn symbols(&self) -> WorkspaceResult<&Symbols> {
-        once(&self.symbols, || Symbols::load(self.files))
+        once(&self.symbols, || {
+            let mut symbols = Symbols::load(self.files)?;
+            symbols.budget = Rc::clone(&self.budget);
+            Ok(symbols)
+        })
     }
 
     pub fn note(&self, note: AuthoringDiagnostic) {

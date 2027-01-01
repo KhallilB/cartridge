@@ -48,7 +48,7 @@ fn numbers_other_files_give_count_too() {
     for path in ["src/fen.c", "include/fen.h", "include/constants/fen/a.h"] {
         let one = "#define OBJ_EVENT_PAL_TAG_FEN 0x1105\n";
         assert!(palette(&with(path, one)).ends_with("0x1106"), "{path}");
-        let unknown = "#define OBJ_EVENT_PAL_TAG_FEN (1 << 3)\n";
+        let unknown = "#define OBJ_EVENT_PAL_TAG_FEN sizeof(int)\n";
         let hidden = "#define OBJ_EVENT_PAL_TAG_FEN 0x1105\n/* open\n";
         for text in [unknown, hidden] {
             let found = codes(stage(&with(path, text)));

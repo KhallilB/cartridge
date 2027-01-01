@@ -9,15 +9,24 @@ use crate::sdk::*;
 
 mod event_macros;
 mod event_rules;
+mod every_move_use;
 mod every_picture_name;
 mod every_script_use;
 mod every_use;
 mod folder;
+mod hidden_moves;
 mod hidden_uses;
 mod in_use;
 mod included_scripts;
 mod included_uses;
+mod kept_values;
 mod list_values;
+mod many_moves;
+mod more_moves;
+mod move_reasons;
+mod move_rules;
+pub(crate) mod moves;
+mod moves_elsewhere;
 mod old_scripts;
 mod own_macros;
 mod people;
@@ -371,3 +380,79 @@ pub(crate) fn every_field_is_in_its_schema(folder: &Folder, kinds: &[&str]) {
 }
 
 pub(super) const MAP_TOOL: &str = "tools/mapjson/mapjson.cpp";
+
+/// Broken or hostile files must be refused quickly, never hang the request.
+#[test]
+fn awkward_files_never_take_long() {
+    const PARTS: &[&str] = &[
+        "{",
+        "}",
+        "[",
+        "(",
+        "\"",
+        "'",
+        "/*",
+        "//",
+        "\\",
+        "`",
+        "=",
+        ",",
+        ";",
+        ":",
+        "#if 1\n",
+        "#endif\n",
+        "#define A B\n",
+        "a:\n",
+        "a_b ",
+        ".x = {",
+        "[A] = {",
+        "enum {",
+        "script a {",
+        "\t.4byte A\n",
+        "\tcreatesprite a, b\n",
+        "gMovesInfo[] = {",
+    ];
+    let label = "HollowFen_EventScript_Keeper";
+    let speak = scripts::program(vec![ScriptOp::LockPlayer, ScriptOp::End]);
+    let change = update("moves", "MOVE_FEN_SLAP", [("power", FieldValue::U8(1))]);
+    let mut slow = Vec::new();
+    for path in [
+        "data/maps/HollowFen/scripts.inc",
+        "data/maps/HollowFen/scripts.pory",
+        "data/battle_anim_scripts.s",
+        "src/data/moves_info.h",
+        "include/constants/moves.h",
+        "include/battle_anim_scripts.h",
+        "charmap.txt",
+    ] {
+        for part in PARTS {
+            let time = |times: usize| {
+                let mut folder = moves::expansion_with_moves();
+                folder.put("tools/poryscript/README.md", "");
+                let before = folder.files.get(path).cloned().unwrap_or_default();
+                let mut text = String::from_utf8(before).expect("text");
+                text.push_str(&part.repeat(times));
+                folder.put(path, text);
+                let started = std::time::Instant::now();
+                let id = Some(&EntityId(label.into()));
+                let _ = DecompGen3Adapter.stage_script(&folder, "map_scripts", id, &speak);
+                let id = Some(&EntityId("gBattleAnimMove_FenSlap".into()));
+                let _ = DecompGen3Adapter.stage_script(&folder, "battle_anims", id, &speak);
+                let _ = DecompGen3Adapter.stage_file_patches(&folder, &change);
+                started.elapsed()
+            };
+            // Finding an enum's list was slow only in a long file, and every long file costs time.
+            let most = if *part == "enum {" { 20_000 } else { 1_000 };
+            // Four times the text may take about four times as long, however slow the computer is.
+            let grows_too_much = || {
+                let took = time(most);
+                took > std::time::Duration::from_secs(1) && took > time(most / 4) * 8
+            };
+            // Other work can slow one run down, but not each of three.
+            if (0..3).all(|_| grows_too_much()) {
+                slow.push(format!("{part:?} in {path}"));
+            }
+        }
+    }
+    assert!(slow.is_empty(), "{slow:#?}");
+}

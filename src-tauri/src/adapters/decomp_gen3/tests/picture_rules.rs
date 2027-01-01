@@ -257,7 +257,7 @@ fn a_new_palette_does_not_take_a_number_written_another_way_or_elsewhere() {
         let line = "#define OBJ_EVENT_PAL_TAG_FEN_WARDEN 0x1106\n";
         assert!(folder.text(MOVEMENT).contains(line));
     }
-    let unknown = format!("{}{MARSH}", third("(1 << 12)"));
+    let unknown = format!("{}{MARSH}", third("sizeof(int)"));
     let folder = edited(MOVEMENT, MARSH, &unknown);
     assert_eq!(codes(stage(&folder, NEW, 144)), [UNCLEAR]);
 }

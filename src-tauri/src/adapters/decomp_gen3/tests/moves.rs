@@ -664,7 +664,7 @@ fn a_list_of_animations_is_never_replaced_as_if_it_were_one() {
     for list in ["gBattleAnims_Moves", "gBattleAnims_General"] {
         assert_eq!(
             codes(animate(&mut folder, list, &dart())),
-            ["INVALID_SCRIPT_LABEL"]
+            ["NOT_AN_ANIMATION"]
         );
     }
 }

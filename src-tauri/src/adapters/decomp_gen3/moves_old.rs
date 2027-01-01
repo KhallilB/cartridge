@@ -1,6 +1,6 @@
 //! The older games' separate tables of move numbers, names, descriptions and animations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::battle_anims::{table, Anims, Row};
 use super::c_scan::{CSource, TokenKind};
@@ -9,6 +9,7 @@ use super::c_uses;
 use super::c_value;
 use super::edit::{line_start, newline, Edits};
 use super::moves::{number_unknown, text_call, text_function, Change, Checked, Kind, Patches};
+use super::numbers::Numbers;
 use super::problem::{keep, line_of, problem, unreadable, Details};
 use super::source::{scan, Source};
 use super::symbols::Symbols;
@@ -24,6 +25,8 @@ const DESCRIPTIONS: &[&str] = &[
     "src/move_descriptions.c",
 ];
 const POINTERS: &str = "gMoveDescriptionPointers";
+/// How many descriptions are tried to find one a new one can be written like.
+const MOST_TRIED: usize = 20;
 /// What a species learns stores the move in 9 bits.
 const MOST_MOVES: i64 = 0x1FF;
 
@@ -44,12 +47,15 @@ pub(super) fn read(
     let (path, text) = descriptions(source)?;
     let c = scan(path, &text)?;
     let pointers = Table::find(&c, POINTERS)?;
-    let count = source.symbols()?.number(super::moves::COUNT);
-    let rows = counted(&Anims::load(source)?, count).unwrap_or_default();
+    let less = counts_from_one(&pointers);
+    let anims = Anims::load(source)?;
+    let count = one_number(source, super::moves::COUNT);
+    let rows = count.and_then(|count| counted(&anims, count));
+    let rows = rows.unwrap_or_default();
     let mut all = BTreeMap::new();
     for id in ids {
         let description = || {
-            let entry = pointers.entry(&key(&pointers, id)).ok()??;
+            let entry = pointers.entry(&key(less, id)).ok()??;
             own_text(&c, pointers.text(entry)).ok()
         };
         let number = source.symbols()?.number(id);
@@ -80,16 +86,19 @@ fn descriptions(source: &Source<'_>) -> WorkspaceResult<(&'static str, String)> 
 }
 
 /// These pointers start at move 1, so a folder may index them by `MOVE_X - 1`.
-fn key(pointers: &Table<'_, '_>, id: &str) -> String {
+fn counts_from_one(pointers: &Table<'_, '_>) -> bool {
     let mut keys = pointers
         .list
         .entries
         .iter()
         .filter_map(|e| e.key.as_deref());
-    if keys.any(|key| key.ends_with(" - 1")) {
-        format!("{id} - 1")
-    } else {
-        id.into()
+    keys.any(|key| key.ends_with(" - 1"))
+}
+
+fn key(from_one: bool, id: &str) -> String {
+    match from_one {
+        true => format!("{id} - 1"),
+        false => id.into(),
     }
 }
 
@@ -130,7 +139,7 @@ fn own_text<'a>(c: &CSource<'a>, name: &str) -> WorkspaceResult<OwnText<'a>> {
         vec![unreadable(
             c.path,
             line,
-            format!("{name} isn't written as plain text"),
+            format!("{name} isn't just text in quotes"),
         )]
     })
 }
@@ -204,7 +213,7 @@ fn rename(source: &Source<'_>, id: &str, name: &str, patches: &mut Patches) -> W
         .entry_to_edit(source.symbols()?, id)?
         .ok_or_else(|| names.unclear(0, &format!("{id} has no name here")))?;
     let function = text_function(&c, names.value_tokens(entry))
-        .ok_or_else(|| names.unclear(entry.start, "this name isn't written as plain text"))?;
+        .ok_or_else(|| names.unclear(entry.start, "this name isn't just text in quotes"))?;
     let mut edits = Edits::default();
     edits.replace(entry.value.clone(), text_call(function, name, false));
     patches.add(NAMES, &text, edits)
@@ -240,7 +249,7 @@ fn describe(
     let c = scan(path, &text)?;
     let pointers = Table::find_to_edit(source, &c, POINTERS)?;
     let entry = pointers
-        .entry_to_edit(source.symbols()?, &key(&pointers, id))?
+        .entry_to_edit(source.symbols()?, &key(counts_from_one(&pointers), id))?
         .ok_or_else(|| pointers.unclear(0, &format!("{id} has no description here")))?;
     let name = c_value::name(&c, pointers.value_tokens(entry))
         .ok_or_else(|| pointers.unclear(entry.start, "this description isn't one plain name"))?;
@@ -274,12 +283,13 @@ fn add_description(
     let (path, text) = descriptions(source)?;
     let c = scan(path, &text)?;
     let pointers = Table::find_to_edit(source, &c, POINTERS)?;
-    if let Some(other) = pointers.clash(symbols, &key(&pointers, id))? {
+    let key = key(counts_from_one(&pointers), id);
+    if let Some(other) = pointers.clash(symbols, &key)? {
         source.note(number_unknown(other, number));
     }
     let mut edits = Edits::default();
     let own = define(source, (&c, &pointers), id, new, &mut edits)?;
-    pointers.append(&mut edits, &format!("[{}] = {own}", key(&pointers, id)))?;
+    pointers.append(&mut edits, &format!("[{key}] = {own}"))?;
     patches.add(path, &text, edits)
 }
 
@@ -291,16 +301,28 @@ fn define(
     new: &str,
     edits: &mut Edits,
 ) -> WorkspaceResult<String> {
-    let used = pointers
-        .list
-        .entries
-        .iter()
-        .map(|entry| pointers.text(entry));
-    let last = used
-        .filter_map(|name| Some((name, own_text(c, name).ok()?)))
-        .max_by_key(|(_, t)| t.span.end);
-    let (like, text) =
-        last.ok_or_else(|| pointers.unclear(0, "no description here is written as plain text"))?;
+    let entries = &pointers.list.entries;
+    let used: BTreeSet<_> = entries.iter().map(|entry| pointers.text(entry)).collect();
+    let list = entries.first().map_or(0, |entry| entry.start);
+    let above = c.tokens.iter().rev().filter(|t| t.span.start < list);
+    let (mut seen, mut last) = (BTreeSet::new(), None);
+    let names = above.map(|t| c.str(t));
+    for name in names
+        .filter(|name| used.contains(name) && seen.insert(*name))
+        .take(MOST_TRIED)
+    {
+        let found = own_text(c, name).map(|text| (name, text));
+        let is_plain = found.is_ok();
+        // The last one's reason is the one to give.
+        if is_plain || last.is_none() {
+            last = Some(found);
+        }
+        if is_plain {
+            break;
+        }
+    }
+    let none = || Err(pointers.unclear(0, "no description in this list is defined above it"));
+    let (like, text) = last.unwrap_or_else(none)?;
     let title = super::sprites::title_case(id.strip_prefix("MOVE_").unwrap_or(id));
     let name = if like.starts_with("gMoveDescription_") {
         format!("gMoveDescription_{title}")
@@ -320,12 +342,9 @@ fn define(
 }
 
 fn animation(source: &Source<'_>, anims: &Anims, id: &str) -> WorkspaceResult<Row> {
-    let number = source
-        .symbols()?
-        .number(id)
-        .and_then(|n| usize::try_from(n).ok());
-    let rows = counted(anims, source.symbols()?.number(super::moves::COUNT))?;
-    let row = number.and_then(|n| rows.into_iter().nth(n));
+    let number = one_number(source, id)?;
+    let rows = counted(anims, one_number(source, super::moves::COUNT)?)?;
+    let row = rows.into_iter().nth(number);
     row.ok_or_else(|| {
         vec![unreadable(
             &anims.file.path,
@@ -335,12 +354,29 @@ fn animation(source: &Source<'_>, anims: &Anims, id: &str) -> WorkspaceResult<Ro
     })
 }
 
+/// The number a name has in every build.
+fn one_number(source: &Source<'_>, name: &str) -> WorkspaceResult<usize> {
+    let numbers = source.symbols()?.numbers(name);
+    let only = numbers.as_ref().and_then(Numbers::only);
+    only.and_then(|n| usize::try_from(n).ok()).ok_or_else(|| {
+        let why = match numbers {
+            Some(_) => "isn't one number in every build",
+            None => "can't be worked out",
+        };
+        vec![unreadable(
+            super::moves::NUMBERS,
+            1,
+            format!("{name} {why}"),
+        )]
+    })
+}
+
 /// The list goes by position, so its length must agree with the number of moves.
-fn counted(anims: &Anims, moves: Option<i64>) -> WorkspaceResult<Vec<Row>> {
+fn counted(anims: &Anims, moves: usize) -> WorkspaceResult<Vec<Row>> {
     let rows = table(&anims.file)?;
     let has_guard = rows.last().is_some_and(|row| row.label.ends_with("COUNT"));
     let listed = rows.len() - usize::from(has_guard);
-    if moves.and_then(|n| usize::try_from(n).ok()) == Some(listed) {
+    if moves == listed {
         return Ok(rows);
     }
     let why = "the list of animations isn't as long as the list of moves";
@@ -354,12 +390,9 @@ fn add_animation(
     patches: &mut Patches,
 ) -> WorkspaceResult<()> {
     let file = &anims.file;
-    let rows = counted(anims, Some(number))?;
-    let before = rows.get(
-        usize::try_from(number)
-            .unwrap_or(usize::MAX)
-            .wrapping_sub(1),
-    );
+    let number = usize::try_from(number).unwrap_or(usize::MAX);
+    let rows = counted(anims, number)?;
+    let before = rows.get(number.wrapping_sub(1));
     let before = before.ok_or_else(|| cannot_place(&file.path))?;
     let start = line_start(&file.text, before.span.start);
     let lead = file.text.get(start..before.span.start).unwrap_or_default();

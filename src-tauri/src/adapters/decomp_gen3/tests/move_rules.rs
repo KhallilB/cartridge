@@ -326,9 +326,7 @@ fn a_new_move_needs_a_folder_whose_moves_show_how_they_are_written() {
         .text(INFO)
         .replace(".name = COMPOUND_STRING(", ".name = NAMED(1, ");
     no_names.put(INFO, info);
-    // Its name and its description.
-    let both = codes(no_names.stage(&make("MOVE_FEN_DART")));
-    assert_eq!(both, [REFUSED[0]; 2]);
+    assert_eq!(codes(no_names.stage(&make("MOVE_FEN_DART"))), REFUSED);
 
     let mut elsewhere = expansion_with_moves();
     let info = elsewhere.text(INFO).replace(".battleAnimScript", ".other");

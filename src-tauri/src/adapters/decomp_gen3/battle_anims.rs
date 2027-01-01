@@ -28,6 +28,8 @@ const SCRIPTS: &str = "data/battle_anim_scripts.s";
 const EXTERNS: &str = "include/battle_anim_scripts.h";
 const MACROS: &str = "asm/macros/battle_anim_script.inc";
 const TABLE: &str = "gBattleAnims_Moves";
+/// How many declarations are tried to find one a new one can be written like.
+const MOST_TRIED: usize = 20;
 /// `gBattleAnimArgs` holds this many.
 const MOST_VALUES: usize = 8;
 
@@ -247,14 +249,26 @@ impl Anims {
         // A label with nothing under it runs on into the next one.
         let mut bodies = below.map(|b| body(&masked, b));
         let runs = bodies.find(|text| !text.trim().is_empty());
-        let is_data = |line: &str| first_word(line).0.starts_with('.');
-        if runs.is_some_and(|text| !text.lines().any(is_data)) {
-            return Ok(());
+        match runs {
+            Some(text) if !text.lines().any(is_data) => Ok(()),
+            Some(_) => Err(not_steps(
+                field,
+                label,
+                &format!("is a list in {}", file.path),
+            )),
+            None => Err(not_steps(field, label, "has no steps under it")),
         }
-        let message = format!("{label} is a list in {}, not an animation.", file.path);
-        let fix = "Use a label with animation steps under it.";
-        Err(vec![problem("NOT_AN_ANIMATION", Some(field), message, fix)])
     }
+}
+
+fn is_data(line: &str) -> bool {
+    first_word(line).0.starts_with('.')
+}
+
+fn not_steps(field: &str, label: &str, why: &str) -> Vec<AuthoringDiagnostic> {
+    let message = format!("{label} {why}, so it isn't an animation.");
+    let fix = "Use a label with animation steps under it.";
+    vec![problem("NOT_AN_ANIMATION", Some(field), message, fix)]
 }
 
 pub(super) fn list(source: &Source<'_>) -> WorkspaceResult<Vec<EntitySummary>> {
@@ -366,9 +380,8 @@ pub(super) fn stage(
     let anims = Anims::load(source)?;
     let old = anims.file.blocks.iter().find(|b| b.label == label);
     let old = old.and_then(|b| anims.file.text.get(b.span.clone()));
-    let is_data = |line: &str| first_word(line).0.starts_with('.');
     if old.is_some_and(|old| mask_asm(old).lines().any(is_data)) {
-        return Err(vec![bad_label("/id", label)]);
+        return Err(not_steps("/id", label, &format!("is a list in {SCRIPTS}")));
     }
     // A use in a file that can't be read would be missed.
     if !anims.files.unread.is_empty() {
@@ -468,20 +481,16 @@ fn shared_by(
     let stacked = above.take_while(|b| body(&anims.masked, b).trim().is_empty());
     let mut names: BTreeSet<&str> = stacked.map(|b| b.label.as_str()).collect();
     names.insert(label);
-    let runs_on = |b: &Block| {
-        let mut into = run_ons.into.iter().filter(|(above, _)| *above == b.label);
-        !names.contains(b.label.as_str()) && into.any(|(_, into)| names.contains(into))
-    };
-    let mut moves = 0;
-    for name in &names {
-        moves += users(source, anims, name)?;
-    }
+    let into = run_ons.into.iter().filter(|(_, into)| names.contains(into));
+    let runs_on: BTreeSet<_> = into.map(|(above, _)| *above).collect();
+    let runs_on = |b: &Block| !names.contains(&*b.label) && runs_on.contains(&*b.label);
+    let moves = users(source, anims, &names)?;
     let named = |text: &str| words(text).any(|(_, word)| names.contains(word));
     let mut others = 0;
     let texts = source.texts()?;
     let near = |file: &&ScriptFile| {
         let own = anims.files.files.iter().any(|f| f.path == file.path);
-        own || names.iter().any(|name| file.text.contains(name))
+        own || named(&file.text)
     };
     for file in texts.scripts.files.iter().filter(near) {
         let (masked, uses) = (mask_asm(&file.text), &file.masked);
@@ -529,9 +538,8 @@ fn declare(source: &Source<'_>, label: &str, patches: &mut Patches) -> Workspace
         .tokens
         .iter()
         .filter(|t| c.str(t).starts_with("gBattleAnimMove_"));
-    let last = declared
-        .filter_map(|t| Some((c.str(t), statement(&c, c.str(t), false).ok()?)))
-        .next_back();
+    let mut last = declared.rev().take(MOST_TRIED);
+    let last = last.find_map(|t| Some((c.str(t), statement(&c, c.str(t), false).ok()?)));
     let plain = |name: &str| format!("extern const u8 {name}[];");
     let Some((_, span)) =
         last.filter(|(name, span)| text.get(span.clone()) == Some(plain(name).as_str()))
@@ -539,7 +547,7 @@ fn declare(source: &Source<'_>, label: &str, patches: &mut Patches) -> Workspace
         return Err(vec![unreadable(
             EXTERNS,
             1,
-            "no move's animation is declared here in a way Cartridge knows",
+            "the last move's animation here isn't declared in a way Cartridge knows",
         )]);
     };
     let mut edits = Edits::default();

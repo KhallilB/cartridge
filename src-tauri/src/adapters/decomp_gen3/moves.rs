@@ -27,8 +27,6 @@ pub(super) const COUNT: &str = "MOVES_COUNT";
 pub(super) const INFO: &str = "src/data/moves_info.h";
 const NAME_LENGTH: i64 = 12;
 const LONGEST_DESCRIPTION: usize = 200;
-/// How many macros in a row are followed, whatever order they are in.
-const MOST_MACROS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -321,10 +319,7 @@ fn read_fields(
     for field in fields_of(source).iter().filter(|f| !f.key.is_empty()) {
         match find_entry(table.source, list, field.key) {
             Ok(None) => {}
-            Err(_) => {
-                let why = "depends on #if, or may be set again below";
-                decided.push(format!("{} {why}", field.name));
-            }
+            Err(why) => decided.extend(why.into_iter().map(|p| p.message)),
             Ok(Some(found)) => match read_value(table.source, table.value_tokens(found), field) {
                 Some(value) => drop(fields.insert(field.name.to_string(), value)),
                 None => decided.push(format!("{} = {}", field.name, table.text(found))),
@@ -394,7 +389,7 @@ fn switches(table: &Table<'_, '_>) -> BTreeSet<String> {
         .list
         .entries
         .iter()
-        .filter_map(|entry| table.fields(entry).ok());
+        .filter_map(|entry| table.as_written(entry));
     let on = lists
         .flat_map(|list| list.entries)
         .filter(|field| table.text(field) == "TRUE");
@@ -415,7 +410,7 @@ fn known_flags(source: &Source<'_>, table: &Table<'_, '_>) -> WorkspaceResult<BT
         return Ok(switches(table));
     }
     let entries = table.list.entries.iter();
-    let lists = entries.filter_map(|entry| table.fields(entry).ok());
+    let lists = entries.filter_map(|entry| table.as_written(entry));
     let values = lists.flat_map(|list| list.entries);
     let values: Vec<_> = values
         .filter(|field| field.key.as_deref() == Some("flags"))
@@ -434,15 +429,16 @@ fn known_flags(source: &Source<'_>, table: &Table<'_, '_>) -> WorkspaceResult<BT
             continue;
         };
         let beside = Symbols::of(&c);
-        if used.iter().any(|name| beside.has(name)) {
-            known.extend(beside.starting_with("FLAG_").map(String::from));
+        let flags = || beside.starting_with("FLAG_");
+        if flags().any(|name| used.contains(name)) {
+            known.extend(flags().map(String::from));
         }
     }
     Ok(known)
 }
 
 fn unknown_flags(at: &str, unknown: &[&str], known: &BTreeSet<String>) -> AuthoringDiagnostic {
-    let message = format!("No move here can have {}.", unknown.join(" or "));
+    let message = format!("No move here uses {}.", unknown.join(" or "));
     let all: Vec<_> = known.iter().map(String::as_str).collect();
     let fix = format!("Use any of: {}.", all.join(", "));
     problem("UNKNOWN_MOVE_FLAG", Some(at), message, fix)
@@ -532,7 +528,7 @@ fn animation_elsewhere(
         .list
         .entries
         .iter()
-        .filter_map(|e| table.fields(e).ok());
+        .filter_map(|e| table.as_written(e));
     let is_animation = |f: &super::c_table::Entry| f.key.as_deref() == Some("battleAnimScript");
     let why = "no move here names its animation in this list";
     (!lists.any(|list| list.entries.iter().any(is_animation))).then(|| unreadable(INFO, 1, why))
@@ -597,7 +593,7 @@ pub(super) fn update(
         checked.into_iter().partition(|(f, _)| in_table(source, f));
     let mut patches = Patches::default();
     let mut notes = Vec::new();
-    let edits = edit_fields(&table, &list, &here, &mut notes);
+    let edits = edit_fields(id.as_str(), &table, &list, &here, &mut notes);
     keep(
         &mut problems,
         edits.and_then(|edits| patches.add(path, &text, edits)),
@@ -628,6 +624,7 @@ fn in_table(source: &Source<'_>, field: &MoveField) -> bool {
 }
 
 fn edit_fields(
+    id: &str,
     table: &Table<'_, '_>,
     list: &List,
     changes: &[Change],
@@ -654,9 +651,12 @@ fn edit_fields(
                         "COMPOUND_STRING"
                     }
                     _ => {
-                        let line = line_of(c.text, old.map_or(0, |o| o.start));
-                        let why = format!("the {} isn't written as plain text", field.name);
-                        problems.push(unreadable(c.path, line, why));
+                        let why = match old {
+                            Some(_) => format!("the {} isn't just text in quotes", field.name),
+                            None => format!("{id} has no {} to change", field.name),
+                        };
+                        let at = old.or(list.entries.first()).map_or(0, |o| o.start);
+                        problems.push(unreadable(c.path, line_of(c.text, at), why));
                         continue;
                     }
                 };
@@ -705,7 +705,10 @@ fn edit_fields(
         // Flags written any other way than by name would be dropped without a word.
         let known = read_value(c, tokens, field).is_some();
         if c_value::whole(c, tokens).is_none() || (!known && field.kind == Kind::Flags) {
-            let why = format!("{} is more than a plain value", field.name);
+            let why = match field.kind {
+                Kind::Flags => "flags isn't just a list of names".into(),
+                _ => format!("{} has a comment inside its value", field.name),
+            };
             problems.push(unreadable(c.path, line_of(c.text, old.start), why));
             continue;
         }
@@ -788,24 +791,23 @@ pub(super) fn create(
         checked.into_iter().partition(|(f, _)| in_table(source, f));
 
     let function = table.list.entries.iter().find_map(|entry| {
-        let list = table.fields(entry).ok()?;
-        text_function(&c, table.value_tokens(find_entry(&c, &list, "name").ok()??))
+        let list = table.as_written(entry)?;
+        let mut fields = list.entries.iter();
+        let name = fields.find(|field| field.key.as_deref() == Some("name"))?;
+        text_function(&c, table.value_tokens(name))
     });
+    if is_expansion(source) && function.is_none() {
+        let why = "no move's name is written as plain text";
+        problems.push(unreadable(path, 1, why));
+    }
     let mut lines = String::new();
     for (field, value) in &here {
         match value {
             Checked::Code(code) => lines.push_str(&format!("    .{} = {code},\n", field.key)),
             Checked::Switches(on) => lines.extend(on.iter().map(|s| format!("    .{s} = TRUE,\n"))),
             Checked::Text(encoded) => {
-                let Some(function) = function else {
-                    problems.push(unreadable(
-                        path,
-                        1,
-                        "no move's name is written as plain text",
-                    ));
-                    continue;
-                };
-                let call = text_call(function, encoded, false).replace('\n', "\n    ");
+                let call =
+                    text_call(function.unwrap_or_default(), encoded, false).replace('\n', "\n    ");
                 lines.push_str(&format!("    .{} = {call},\n", field.key));
             }
         }
@@ -888,6 +890,7 @@ fn same_number(source: &Source<'_>, added: &constants::Added) -> WorkspaceResult
     let macros = source.macros()?;
     let not_known = |name: &str| !all.has(name) && name != added.name;
     for (name, _) in macros.values_with("MOVE_").filter(|(n, _)| not_known(n)) {
+        macros.budget.start();
         let numbers = macros.numbers(&own, all, name);
         let is_other = numbers.is_some_and(|all| !all.contains(&added.number));
         unsure.extend((!is_other).then(|| name.into()));
@@ -928,8 +931,12 @@ fn new_id(source: &Source<'_>, id: Option<&EntityId>) -> WorkspaceResult<String>
         let message = format!("{id:?} can't be a move's id.");
         return Err(vec![problem("INVALID_MOVE_ID", Some("/id"), message, fix)]);
     }
-    if source.symbols()?.may_have(id) {
-        let message = format!("{id} is already defined.");
+    let symbols = source.symbols()?;
+    if symbols.may_have(id) {
+        let message = match symbols.has(id) {
+            true => format!("{id} is already defined."),
+            false => format!("{id} may be defined already, in a file that can't be followed."),
+        };
         return Err(vec![problem("MOVE_NAME_TAKEN", Some("/id"), message, fix)]);
     }
     if let Some((_, path)) = c_uses::first_taken(source, &[id].into())? {
@@ -940,30 +947,34 @@ fn new_id(source: &Source<'_>, id: Option<&EntityId>) -> WorkspaceResult<String>
     Ok(id.into())
 }
 
-/// How many moves use an animation.
-pub(super) fn users(source: &Source<'_>, anims: &Anims, label: &str) -> WorkspaceResult<usize> {
+/// How many times moves use any of these animations.
+pub(super) fn users(
+    source: &Source<'_>,
+    anims: &Anims,
+    labels: &BTreeSet<&str>,
+) -> WorkspaceResult<usize> {
     if !is_expansion(source) {
-        return Ok(battle_anims::table(&anims.file)?
-            .iter()
-            .filter(|row| row.label == label)
-            .count());
+        let rows = battle_anims::table(&anims.file)?;
+        let used = rows.iter().filter(|row| labels.contains(&*row.label));
+        return Ok(used.count());
     }
     let Some(text) = source.read_if_any(INFO)? else {
         return Ok(0);
     };
     let c = scan(INFO, &text)?;
-    let mut names = BTreeSet::from([label]);
-    // A macro for the label, or for another such macro, stands for it too.
-    for _ in 0..MOST_MACROS {
-        let known = names.len();
-        for line in c.tokens.iter().filter(|t| t.kind == TokenKind::Directive) {
-            if let ["define", name, text @ ..] = c.names_in(line).as_slice() {
-                names.extend(text.iter().any(|t| names.contains(t)).then_some(*name));
+    // A macro for a label, or for another such macro, stands for it too.
+    let mut macros = BTreeMap::<&str, Vec<&str>>::new();
+    for line in c.tokens.iter().filter(|t| t.kind == TokenKind::Directive) {
+        if let ["define", name, text @ ..] = c.names_in(line).as_slice() {
+            for word in text {
+                macros.entry(word).or_default().push(name);
             }
         }
-        if names.len() == known {
-            break;
-        }
+    }
+    let (mut names, mut next) = (labels.clone(), labels.iter().copied().collect::<Vec<_>>());
+    while let Some(name) = next.pop() {
+        let more = macros.remove(name).into_iter().flatten();
+        next.extend(more.filter(|name| names.insert(name)));
     }
     let used = c.tokens.iter().filter(|t| names.contains(c.str(t)));
     Ok(used.count())

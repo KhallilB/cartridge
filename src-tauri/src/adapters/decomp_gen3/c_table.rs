@@ -176,17 +176,20 @@ impl<'s, 'a> Table<'s, 'a> {
 
     /// The `{ .field = value }` list an entry holds.
     pub fn fields(&self, entry: &Entry) -> WorkspaceResult<List> {
-        let start = entry.value.start;
-        let first = self.source.tokens.get(entry.tokens.start);
-        let list = first
-            .filter(|t| t.kind == TokenKind::Mark(b'{'))
-            .and_then(|_| read_list(self.source, entry.tokens.start))
-            .filter(|list| list.close.checked_add(1) == Some(entry.tokens.end))
-            .ok_or_else(|| self.unclear(start, "this isn't a plain { .field = value } list"));
-        let mut list = list?;
+        let why = "this isn't a plain { .field = value } list";
+        let list = self.as_written(entry);
+        let mut list = list.ok_or_else(|| self.unclear(entry.value.start, why))?;
         let extras = list.entries.iter().filter_map(|entry| self.extra(entry));
         list.extras = extras.collect();
         Ok(list)
+    }
+
+    /// The same, without looking up what its macros set.
+    pub fn as_written(&self, entry: &Entry) -> Option<List> {
+        let first = self.source.tokens.get(entry.tokens.start)?;
+        let list = (first.kind == TokenKind::Mark(b'{'))
+            .then(|| read_list(self.source, entry.tokens.start))??;
+        (list.close.checked_add(1) == Some(entry.tokens.end)).then_some(list)
     }
 
     pub fn unclear(&self, at: usize, why: &str) -> Vec<AuthoringDiagnostic> {

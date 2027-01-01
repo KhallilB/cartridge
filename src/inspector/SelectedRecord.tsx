@@ -10,12 +10,14 @@ import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
+import { searchRecords } from "./RefSource";
 import {
   type InspectorNotice,
   SchemaInspector,
   type SchemaInspectorProps,
 } from "./SchemaInspector";
 import { recordLabel } from "./model";
+import { type Changes, canBeAnother, wasDeleted } from "./movedRecords";
 import { readRecord } from "./readRecords";
 import type { RestoredDraft, ReturnFrame } from "./returnStack";
 import { useListedName } from "./useListedName";
@@ -31,6 +33,19 @@ type LoadState =
   | { readonly status: "error"; readonly entityKey: string; readonly message: string }
   | Loaded;
 
+/** Whether the record list still has it. True when that can't be told, as when too many match. */
+const isListed = (
+  target: Parameters<typeof searchRecords>[0],
+  schemaId: string,
+  id: string,
+): Promise<boolean> =>
+  searchRecords(target, schemaId, id, 100).then(
+    ({ items, truncated }) => truncated || items.some((item) => item.id === id),
+    () => true,
+  );
+
+const NO_CHANGES: Changes = new Map();
+
 /** Loads the selected record at the latest version and keeps its editor mounted across reloads. */
 export function SelectedRecord({
   ready,
@@ -43,6 +58,10 @@ export function SelectedRecord({
   onJumpedChange,
   resetToken,
   onNotify,
+  onSuggested,
+  onSending,
+  changes = NO_CHANGES,
+  onGone,
   onUnsavedChange,
   adjustments,
   agentFocus,
@@ -63,6 +82,12 @@ export function SelectedRecord({
   /** Incremented by the host when re-selecting the root record to clear any jump stack. */
   readonly resetToken?: number;
   readonly onNotify: (notice: InspectorNotice) => void;
+  readonly onSuggested?: SchemaInspectorProps["onSuggested"];
+  readonly onSending?: SchemaInspectorProps["onSending"];
+  /** What the suggestions made in Records do. */
+  readonly changes?: Changes;
+  /** The record is no longer in the game. */
+  readonly onGone?: () => void;
   readonly onUnsavedChange: EditGuard["onUnsavedChange"];
   readonly adjustments?: AdjustmentStore;
   readonly agentFocus: AgentFocus | null;
@@ -104,6 +129,10 @@ export function SelectedRecord({
   const activeTitle = jumpedTarget ? jumpedTarget.title : title;
   const entityKey = `${projectId}:${activeSchema.id}:${activeEntityId}`;
 
+  /** The version it was opened in. A delete from before that was of another record. */
+  const [opened, setOpened] = useState({ entityKey, rev });
+  if (opened.entityKey !== entityKey) setOpened({ entityKey, rev });
+
   const jumpedSchemaId = jumpedTarget?.schemaId ?? null;
   const jumpedEntityId = jumpedTarget?.entityId ?? null;
   useEffect(() => {
@@ -132,14 +161,27 @@ export function SelectedRecord({
     [onUnsavedChange],
   );
 
+  /** The last record that was read here, so that one that never was isn't called gone. */
+  const wasRead = useRef<string | null>(null);
+  const [isGone, setIsGone] = useState<string | null>(null);
   const [load, setLoad] = useState<LoadState>({ status: "loading", entityKey });
   useEffect(() => {
     let active = true;
     setLoad({ status: "loading", entityKey });
     void readRecord(client, projectId, activeSchema.id, activeEntityId, rev).then(
-      (view) => active && setLoad({ status: "ready", entityKey, rev, ...view }),
-      (e) =>
-        active && setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message }),
+      (view) => {
+        if (!active) return;
+        wasRead.current = entityKey;
+        setLoad({ status: "ready", entityKey, rev, ...view });
+      },
+      async (e) => {
+        const isMissing =
+          wasRead.current === entityKey &&
+          !(await isListed({ client, projectId, rev }, activeSchema.id, activeEntityId));
+        if (!active) return;
+        if (isMissing) setIsGone(entityKey);
+        else setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message });
+      },
     );
     return () => {
       active = false;
@@ -156,13 +198,41 @@ export function SelectedRecord({
     if (shown?.record !== load || shown.names !== names) setShown({ record: load, names });
   }
 
+  // What was set aside goes only onto the record it was made for.
+  const isSame = (it: { readonly schema_id: string; readonly rev: number }) =>
+    !canBeAnother(it.schema_id, it.rev, rev, ready.proposals, changes);
+  const [dropped, setDropped] = useState<readonly string[]>([]);
+  const frames = jumpStack.filter(isSame);
+  const isRestoreStale = restoredDraft !== null && !isSame(restoredDraft);
+  if (frames.length < jumpStack.length || isRestoreStale) {
+    const lost = jumpStack.filter((frame) => !isSame(frame) && frame.draft.dirtyFields.size > 0);
+    const titles = lost.map((frame) => frame.title);
+    // Once the record is on screen, its draft is on it and no longer waits here.
+    const isWaiting = shown?.record.entityKey !== entityKey;
+    if (isRestoreStale && isWaiting && restoredDraft.draft.dirtyFields.size > 0)
+      titles.push(activeTitle ?? activeSchema.label);
+    setJumpStack(frames);
+    if (isRestoreStale) setRestoredDraft(null);
+    if (titles.length > 0) setDropped((prev) => [...prev, ...titles]);
+  }
+  useEffect(() => {
+    if (dropped.length === 0) return;
+    setDropped([]);
+    for (const name of dropped)
+      onNotify({
+        title: `Unsaved changes to ${name} were dropped`,
+        description: "Records can have moved in the new version, so they may not belong there.",
+        type: "info",
+      });
+  }, [dropped, onNotify]);
+
   const topFrame = jumpStack.at(-1);
   const popBack = () => {
+    setPendingLeave(null);
     const top = jumpStack.at(-1);
     if (!top) return;
     const remaining = jumpStack.slice(0, -1);
     tokenRef.current += 1;
-    setPendingLeave(null);
     childDirtyRef.current.clear();
     setJumpStack(remaining);
     setJumpedTarget(
@@ -178,14 +248,34 @@ export function SelectedRecord({
       draft: top.draft,
     });
   };
+  // By the time a question is answered, a new version can have changed where Back goes.
+  const latestPop = useRef(popBack);
+  latestPop.current = popBack;
+  const isDeleted = wasDeleted(
+    { schema_id: activeSchema.id, id: activeEntityId },
+    opened.rev,
+    ready.proposals,
+    changes,
+  );
+  const hasToLeave = isDeleted || isGone === entityKey;
+  const leaveGone = useRef(() => {});
+  leaveGone.current = () => {
+    setIsGone(null);
+    wasRead.current = null;
+    if (topFrame) popBack();
+    else onGone?.();
+  };
+  useEffect(() => {
+    if (hasToLeave) leaveGone.current();
+  }, [hasToLeave]);
   const handleBack = () => {
     if (!topFrame) return;
     if (onLeaveCurrent) {
-      onLeaveCurrent(popBack);
+      onLeaveCurrent(() => latestPop.current());
     } else if (childDirtyRef.current.size > 0) {
       setPendingLeave({
         message: "Going back will drop unsaved changes to this record.",
-        run: popBack,
+        run: () => latestPop.current(),
       });
     } else {
       popBack();
@@ -322,6 +412,8 @@ export function SelectedRecord({
         onBeforeCommit={onBeforeCommit}
         onReload={onReload}
         onNotify={onNotify}
+        onSuggested={onSuggested}
+        onSending={onSending}
         onUnsavedChange={handleChildUnsaved}
       />
     </>

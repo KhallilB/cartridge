@@ -26,6 +26,8 @@ import { recordsRead } from "./emulator/controller/agentWork";
 import { rowStart } from "./hex/hexModel";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
 import { SelectedRecord } from "./inspector/SelectedRecord";
+import type { Changes } from "./inspector/movedRecords";
+import type { MadeSuggestion, OnSending } from "./inspector/useSuggest";
 import { useUnsavedEdits } from "./inspector/useUnsavedEdits";
 import {
   PREVIEW_PROJECT_ID,
@@ -378,6 +380,21 @@ export function App({
     setJumpedRecord(target);
   }, []);
 
+  const [suggested, setSuggested] = useState<MadeSuggestion | null>(null);
+  /** Every one that was sent, as any of them can be approved. */
+  const [changes, setChanges] = useState<Changes>(new Map());
+  const onSending = useCallback<OnSending>(
+    (requestId, change) => setChanges((prev) => new Map([...prev, [requestId, change]])),
+    [],
+  );
+  const onSuggested = useCallback(
+    (made: MadeSuggestion) => {
+      setSuggested(made);
+      void store.refresh();
+    },
+    [store],
+  );
+
   const openEntity = useCallback(
     (selection: EntitySelection, onShow?: () => void) => {
       const show = () => {
@@ -620,6 +637,10 @@ export function App({
         resetToken={jumpReset}
         adjustments={adjustments}
         onNotify={notify}
+        onSuggested={onSuggested}
+        onSending={onSending}
+        changes={changes}
+        onGone={() => store.selectEntity(null)}
         agentFocus={state.agentFocus}
         followAgent={state.followAgent}
         canFollow={canFollow}
@@ -732,6 +753,12 @@ export function App({
               onViews={setViews}
               onOpenTool={(tool) => openTool(tool, { focus: true })}
               inspector={inspector}
+              adjustments={adjustments}
+              suggested={suggested}
+              onSuggested={onSuggested}
+              onSending={onSending}
+              recordEdits={edits.record}
+              onLeaveRecord={edits.leaveRecord}
               map={
                 <TellingMap
                   shown={shownOnMap}

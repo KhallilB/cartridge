@@ -107,6 +107,32 @@ const SKILLS_SCHEMA: EntitySchema = {
 
 type Ready = Extract<ConnectionState, { status: "ready" }>;
 
+/** Saved in version 1. */
+const SAVED: Ready["proposals"][number] = {
+  id: "p",
+  project_id: "p-jump",
+  request_id: "r",
+  expected_revision: 1,
+  patch_json: JSON.stringify({ kind: "checkpoint_rewind", checkpoint_id: "k" }),
+  status: "committed",
+  reject_reason: null,
+  expires_at: 0,
+  created_at: 0,
+};
+/** Each version only changes values, unless a test says otherwise. */
+const edited = (expected_revision: number) => ({
+  ...SAVED,
+  id: `e${expected_revision}`,
+  request_id: `e${expected_revision}`,
+  expected_revision,
+  patch_json: JSON.stringify({
+    kind: "byte_patches",
+    patches: [{ offset: 0, bytes: [1] }],
+    schema_id: "roles",
+    entity_id: "1",
+    fields: { name: { kind: "text", value: "Mate" } },
+  }),
+});
 const readyAt = (head_rev = 1): Ready => ({
   status: "ready",
   project: {
@@ -126,7 +152,7 @@ const readyAt = (head_rev = 1): Ready => ({
   },
   profileId: "demo",
   schemas: [SQUADS_SCHEMA, ROLES_SCHEMA, SKILLS_SCHEMA],
-  proposals: [],
+  proposals: Array.from({ length: head_rev }, (_, at) => edited(at)),
   resyncing: false,
 });
 
@@ -431,6 +457,74 @@ describe("Cross-record jump with return stack", () => {
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Title" }).value).toBe(
       "Harbor Crew",
     );
+  });
+
+  it("opens the record that took over the id of a deleted one", async () => {
+    const onGone = vi.fn();
+    render(
+      <SelectedRecord
+        ready={{ ...readyAt(2), proposals: [SAVED] }}
+        schema={SQUADS_SCHEMA}
+        entityId="0"
+        client={makeClient()}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        changes={new Map([[SAVED.request_id, { op: "delete", schema_id: "squads", id: "0" }]])}
+        onGone={onGone}
+        agentFocus={null}
+        followAgent={false}
+        title="Harbor Crew"
+      />,
+    );
+    await settle();
+    expect(screen.getByRole("textbox", { name: "Title" })).toBeTruthy();
+    expect(onGone).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["while the record is on its way back", false],
+    ["while leaving the other one is asked about", true],
+  ])("drops a set aside draft when records move %s", async (_, asks) => {
+    const client = makeClient();
+    const onNotify = vi.fn();
+    const at = (rev: number, proposals = readyAt(rev).proposals) => (
+      <SelectedRecord
+        ready={{ ...readyAt(rev), proposals }}
+        schema={SQUADS_SCHEMA}
+        entityId="0"
+        client={client}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={onNotify}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Harbor Crew"
+      />
+    );
+    const { rerender } = render(at(1));
+    await settle();
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), {
+      target: { value: "Storm Crew" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Open Helmsman" }));
+    await settle();
+    if (asks)
+      fireEvent.change(screen.getByRole("textbox", { name: "Role name" }), {
+        target: { value: "First Mate" },
+      });
+    fireEvent.click(screen.getByRole("button", { name: /Back to Harbor Crew/ }));
+    // The record's own Discard comes after the question.
+    const discard = asks ? screen.getAllByRole("button", { name: "Discard" })[0] : undefined;
+    rerender(at(2, [SAVED]));
+    if (discard) fireEvent.click(discard);
+    await settle();
+    expect(screen.queryByDisplayValue("Storm Crew")).toBeNull();
+    expect(onNotify.mock.calls.map(([notice]) => notice.title)).toEqual([
+      "Unsaved changes to Harbor Crew were dropped",
+    ]);
   });
 
   it("supports multi-hop return stacks and guards child edits on Back without false save warnings", async () => {

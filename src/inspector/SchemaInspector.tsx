@@ -13,13 +13,14 @@ import type {
   ProposalSummary,
 } from "../ipc/types";
 import { RecordChange } from "../outcome/RecordChange";
-import type { ValueRowsProps } from "../outcome/ValueRows";
+import { type ValueRowsProps, hasRow } from "../outcome/ValueRows";
 import {
   type Outcome,
   type PreviewRecord,
   type RecordRef,
   type RecordView,
   isStillThere,
+  namesFor,
 } from "../outcome/model";
 import { scrollPaneTo } from "../outcome/showRow";
 import { latestRecords, usePreview } from "../outcome/usePreview";
@@ -27,8 +28,12 @@ import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import { useMakeRoom } from "../ui/useMakeRoom";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { DeleteRecord } from "./RecordActions";
+import { RefSourceContext, isLinkField, refsIn, useRefSource } from "./RefSource";
 import { SaveFooter } from "./SaveFooter";
+import { deleteWords, recordAction, updateWords } from "./reconcile";
 import { type RestoredDraft, type ReturnFrame, rebaseRestoredDraft } from "./returnStack";
+import { type MadeSuggestion, type OnSending, ProblemNotice, useSuggest } from "./useSuggest";
 import type { EditGuard } from "./useUnsavedEdits";
 import "./inspector.css";
 import {
@@ -50,13 +55,14 @@ import {
 export interface InspectorNotice {
   readonly title: string;
   readonly description: string;
-  readonly type: "success";
+  readonly type: "success" | "info";
 }
 
 /** What slides when a suggestion comes or goes. The footer stays at the pane's edge. */
 const PARTS = ":scope > :not(.crt-inspector-foot)";
 const NO_NAMES: ValueRowsProps["names"] = new Map();
 const NO_AVAILABILITY: Readonly<Record<string, FieldAvailability>> = {};
+const SUGGEST = { label: "Suggest changes", detail: "Suggest these changes for you to approve" };
 
 export interface SchemaInspectorProps {
   readonly projectId: string;
@@ -106,6 +112,9 @@ export interface SchemaInspectorProps {
     hasUnstashedText?: boolean,
   ) => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
+  /** A change to a link, or a delete, waits for approval as a suggestion. */
+  readonly onSuggested?: (made: MadeSuggestion) => void;
+  readonly onSending?: OnSending;
   /** Reports whether leaving this record would lose its own edits, or half-typed text on a suggestion. */
   readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
 }
@@ -177,7 +186,12 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const changedFields = buildChangedFields(p.schema, draft, availability);
   const schemas = useMemo(() => [p.schema], [p.schema]);
   const target = { schemaId: p.schema.id, entityId: p.record.id };
-  const edited = { ...savedFields, ...changedFields };
+  const isLink = (name: string) => p.schema.fields.some((f) => f.name === name && isLinkField(f));
+  const hasLinkChange = Object.keys(changedFields).some(isLink);
+  // A preview shows values, not links, which are checked when they are suggested.
+  const edited = Object.fromEntries(
+    Object.entries({ ...savedFields, ...changedFields }).filter(([name]) => !isLink(name)),
+  );
   const preview = usePreview(
     p.client,
     p.projectId,
@@ -236,8 +250,37 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const allChanges = [...new Set([...draft.dirtyFields, ...Object.keys(rawErrs)])];
   // While a member is on its way back, its edits are the only ones left, and still count.
   const changes = allChanges.filter(isKept).length || allChanges.length;
-  const saving = saveState.kind === "waiting" || saveState.kind === "saving";
-  const locked = saving || p.refreshing === true;
+  const links = useRefSource({
+    client: p.client,
+    projectId: p.projectId,
+    rev: p.rev,
+    refs: refsIn(p.schema.fields, draft.baseline, draft.values),
+  });
+  const title = p.title ?? p.schema.label;
+  const reset = () => {
+    setDraft((prev) => discardDraft(prev));
+    setRawErrs({});
+    setDiscardEpoch((n) => n + 1);
+    setSaveState({ kind: "idle" });
+  };
+  const suggestTo = p.client ? { client: p.client, projectId: p.projectId, rev: p.rev } : null;
+  const suggestion = useSuggest(
+    suggestTo,
+    idKey,
+    (made) => {
+      if (made.change.op !== "delete") reset();
+      p.onSuggested?.(made);
+    },
+    p.onSending,
+  );
+  const problems = suggestion.problems(
+    new Set(shownFields.filter((f) => hasRow(f, liveAvailability[f.name])).map((f) => f.name)),
+  );
+  const suggested = { schema_id: p.schema.id, id: p.record.id, kind: "entity" } as const;
+  const deletion = recordAction(p.schema, p.capabilities, "delete");
+  const saving =
+    saveState.kind === "waiting" || saveState.kind === "saving" || suggestion.busy === "update";
+  const locked = saving || suggestion.busy !== null || p.refreshing === true;
   const { onUnsavedChange, onBeforeCommit = (run: () => void) => run() } = p;
   const unsaved = changes > 0;
 
@@ -265,6 +308,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     const depClear = dependentFieldsToClear(availability, name, next, draft.baseline, p.schema);
     const memberClear = cleanMemberEditsOnOrderChange(p.schema, name, draft.values[name], next);
     setDraft((prev) => updateDraftField(prev, name, next, availability, p.schema));
+    suggestion.clearField(name);
     dropRawErrors([...depClear, ...memberClear]);
   };
 
@@ -284,6 +328,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       draft.baseline[name],
     );
     setDraft((prev) => clearDraftField(prev, name, availability, p.schema));
+    suggestion.clearField(name);
     dropRawErrors([name, ...depClear, ...memberClear]);
   };
 
@@ -301,6 +346,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!editCap.editable || !p.client || locked || hasErrs || changes === 0) return;
+    suggestion.reset();
+    // A suggestion makes no version yet, so no other edits can be lost.
+    if (hasLinkChange) return setSaveState({ kind: "waiting" });
     onBeforeCommit(() => setSaveState({ kind: "waiting" }), DRAFT, statusRef);
   };
 
@@ -345,8 +393,16 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   // Only what After shows is saved. If it can't be shown at all, every edit is.
   useEffect(() => {
     if (saveState.kind !== "waiting" || updating) return;
-    if (hasErrs || !p.client) setSaveState({ kind: "idle" });
-    else void save(p.client, preview.status === "ready" ? shown.edits : edited);
+    const values = preview.status === "ready" ? shown.edits : edited;
+    if (!hasErrs && p.client && !hasLinkChange) return void save(p.client, values);
+    setSaveState({ kind: "idle" });
+    if (hasErrs || !p.client) return;
+    // One suggestion holds the whole draft, so none of it is saved without the rest.
+    const linked = Object.entries(changedFields).filter(([name]) => isLink(name));
+    const fields = { ...values, ...Object.fromEntries(linked) };
+    const views = shown.after ? [shown.before, shown.after] : [shown.before];
+    const ref = updateWords(p.schema, title, fields, links, (f) => namesFor(f, names, views));
+    void suggestion.suggest({ ...suggested, ref, op: "update", fields });
   });
 
   const { onShowOnMap, onJumpRecord } = p;
@@ -387,6 +443,12 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       >
         {saveState.message}
       </SlimAlert>
+    ) : problems.title !== undefined ? (
+      <ProblemNotice
+        problems={problems}
+        conflict={CONFLICT}
+        onReload={p.onReload && (() => void p.onReload?.())}
+      />
     ) : null;
 
   return (
@@ -433,6 +495,19 @@ export function SchemaInspector(p: SchemaInspectorProps) {
             Show on map
           </Button>
         )}
+        {deletion && p.client && (
+          <DeleteRecord
+            key={idKey}
+            title={title}
+            action={saving ? { reason: "Wait until your changes are saved" } : deletion}
+            busy={suggestion.busy === "delete"}
+            onDelete={() => {
+              const ref = deleteWords(p.schema, title);
+              setSaveState({ kind: "idle" });
+              void suggestion.suggest({ ...suggested, ref, op: "delete" });
+            }}
+          />
+        )}
         {isAgentFocused && (
           <ActionTooltip label="The agent is working here" detail={p.agentFocus?.summary}>
             <Badge
@@ -473,62 +548,64 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           onRejected={() => p.onReload?.()}
         />
       ) : null}
-      <RecordChange
-        schema={shownSchema}
-        preview={shown}
-        failed={preview.status === "failed" ? preview.message : null}
-        updating={updating}
-        values={draft.values}
-        names={names}
-        pictures={{ client: p.client, projectId: p.projectId, rev: p.rev }}
-        errors={errors}
-        source="you"
-        locked={!editCap.editable || locked}
-        waiting={editCap.editable && locked}
-        saved={false}
-        savedAt={savedAt}
-        onChange={onFieldChange}
-        onClearField={onClearField}
-        onRawError={onRawError}
-        onJump={handleJump}
-        linkableSchemas={linkableSchemas}
-        others={
-          handleJump
-            ? (shared) => {
-                const filtered = shared.records.filter(
-                  (ref) =>
-                    !(ref.schema_id === p.schema.id && ref.id === p.record.id) &&
-                    (!linkableSchemas || linkableSchemas.has(ref.schema_id)),
-                );
-                const visible = filtered.slice(0, MAX_SHARED_LINKS);
-                const remaining = filtered.length - visible.length;
-                return (
-                  <>
-                    {visible.map((ref) => {
-                      const targetSchema = p.schemas?.find((s) => s.id === ref.schema_id);
-                      const label = targetSchema
-                        ? `${targetSchema.label} ${ref.id}`
-                        : `${ref.schema_id} ${ref.id}`;
-                      return (
-                        <Button
-                          key={`${ref.schema_id}:${ref.id}`}
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => handleJump(ref, label)}
-                        >
-                          {label}
-                        </Button>
-                      );
-                    })}
-                    {remaining > 0 && <span className="crt-voice-counts">+{remaining} more</span>}
-                  </>
-                );
-              }
-            : undefined
-        }
-        epoch={discardEpoch}
-      />
+      <RefSourceContext value={links}>
+        <RecordChange
+          schema={shownSchema}
+          preview={shown}
+          failed={preview.status === "failed" ? preview.message : null}
+          updating={updating}
+          values={draft.values}
+          names={names}
+          pictures={{ client: p.client, projectId: p.projectId, rev: p.rev }}
+          errors={{ ...problems.fields, ...errors }}
+          source="you"
+          locked={!editCap.editable || locked}
+          waiting={editCap.editable && locked}
+          saved={false}
+          savedAt={savedAt}
+          onChange={onFieldChange}
+          onClearField={onClearField}
+          onRawError={onRawError}
+          onJump={handleJump}
+          linkableSchemas={linkableSchemas}
+          others={
+            handleJump
+              ? (shared) => {
+                  const filtered = shared.records.filter(
+                    (ref) =>
+                      !(ref.schema_id === p.schema.id && ref.id === p.record.id) &&
+                      (!linkableSchemas || linkableSchemas.has(ref.schema_id)),
+                  );
+                  const visible = filtered.slice(0, MAX_SHARED_LINKS);
+                  const remaining = filtered.length - visible.length;
+                  return (
+                    <>
+                      {visible.map((ref) => {
+                        const targetSchema = p.schemas?.find((s) => s.id === ref.schema_id);
+                        const label = targetSchema
+                          ? `${targetSchema.label} ${ref.id}`
+                          : `${ref.schema_id} ${ref.id}`;
+                        return (
+                          <Button
+                            key={`${ref.schema_id}:${ref.id}`}
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleJump(ref, label)}
+                          >
+                            {label}
+                          </Button>
+                        );
+                      })}
+                      {remaining > 0 && <span className="crt-voice-counts">+{remaining} more</span>}
+                    </>
+                  );
+                }
+              : undefined
+          }
+          epoch={discardEpoch}
+        />
+      </RefSourceContext>
       {(editCap.editable || p.refreshing || notice) && (
         <SaveFooter
           notice={notice}
@@ -538,11 +615,10 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           locked={locked}
           canSave={p.client !== undefined && !hasErrs}
           statusRef={statusRef}
+          action={hasLinkChange ? SUGGEST : undefined}
           onDiscard={() => {
-            setDraft((prev) => discardDraft(prev));
-            setRawErrs({});
-            setDiscardEpoch((n) => n + 1);
-            setSaveState({ kind: "idle" });
+            reset();
+            suggestion.reset();
           }}
         />
       )}

@@ -12,6 +12,8 @@ import { whyNoRecords } from "../shell/capabilityCopy";
 import type { EntitySelection } from "../state/studioStore";
 import { Glide } from "../ui/Glide";
 import { SlimAlert } from "../ui/SlimAlert";
+import { RecordActionButton } from "./RecordActions";
+import { recordAction } from "./reconcile";
 
 const PAGE = 50;
 
@@ -30,6 +32,8 @@ export interface EntityExplorerProps {
   readonly view: ExplorerView;
   readonly onViewChange: (view: ExplorerView) => void;
   readonly onSelect: (selection: EntitySelection) => void;
+  /** Starts a new record of this kind. */
+  readonly onCreate?: (schemaId: string) => void;
 }
 
 interface Listing {
@@ -87,6 +91,7 @@ export function EntityExplorer(props: EntityExplorerProps) {
   }, [client, headRev, offset, projectId, query, schemaId, search]);
 
   if (!schema) return <p className="wb-empty">{whyNoRecords(props.capabilities)}</p>;
+  const creation = props.onCreate && recordAction(schema, props.capabilities, "create");
   const change = (next: Partial<ExplorerView>) => onViewChange({ ...view, ...next });
 
   return (
@@ -107,6 +112,16 @@ export function EntityExplorer(props: EntityExplorerProps) {
         value={query}
         onChange={(e) => change({ query: e.target.value })}
       />
+      {creation && (
+        <div>
+          <RecordActionButton
+            label="Create record"
+            action={creation}
+            detail={`Create a new record in ${schema.label}`}
+            onPress={() => props.onCreate?.(schema.id)}
+          />
+        </div>
+      )}
       {error && (
         <SlimAlert tone="danger" title="These records can't be read.">
           {error}

@@ -415,7 +415,7 @@ fn awkward_files_never_take_long() {
     let label = "HollowFen_EventScript_Keeper";
     let speak = scripts::program(vec![ScriptOp::LockPlayer, ScriptOp::End]);
     let change = update("moves", "MOVE_FEN_SLAP", [("power", FieldValue::U8(1))]);
-    let mut slowest = (std::time::Duration::ZERO, String::new());
+    let mut slow = Vec::new();
     for path in [
         "data/maps/HollowFen/scripts.inc",
         "data/maps/HollowFen/scripts.pory",
@@ -426,24 +426,31 @@ fn awkward_files_never_take_long() {
         "charmap.txt",
     ] {
         for part in PARTS {
-            let mut folder = moves::expansion_with_moves();
-            folder.put("tools/poryscript/README.md", "");
-            let before = folder.files.get(path).cloned().unwrap_or_default();
-            let mut text = String::from_utf8(before).expect("text");
-            text.push_str(&part.repeat(20_000));
-            folder.put(path, text);
-            let started = std::time::Instant::now();
-            let id = Some(&EntityId(label.into()));
-            let _ = DecompGen3Adapter.stage_script(&folder, "map_scripts", id, &speak);
-            let id = Some(&EntityId("gBattleAnimMove_FenSlap".into()));
-            let _ = DecompGen3Adapter.stage_script(&folder, "battle_anims", id, &speak);
-            let _ = DecompGen3Adapter.stage_file_patches(&folder, &change);
-            let took = started.elapsed();
-            if took > slowest.0 {
-                slowest = (took, format!("{part:?} in {path}"));
+            let time = |times: usize| {
+                let mut folder = moves::expansion_with_moves();
+                folder.put("tools/poryscript/README.md", "");
+                let before = folder.files.get(path).cloned().unwrap_or_default();
+                let mut text = String::from_utf8(before).expect("text");
+                text.push_str(&part.repeat(times));
+                folder.put(path, text);
+                let started = std::time::Instant::now();
+                let id = Some(&EntityId(label.into()));
+                let _ = DecompGen3Adapter.stage_script(&folder, "map_scripts", id, &speak);
+                let id = Some(&EntityId("gBattleAnimMove_FenSlap".into()));
+                let _ = DecompGen3Adapter.stage_script(&folder, "battle_anims", id, &speak);
+                let _ = DecompGen3Adapter.stage_file_patches(&folder, &change);
+                started.elapsed()
+            };
+            // Four times the text may take about four times as long, however slow the computer is.
+            let grows_too_much = || {
+                let took = time(20_000);
+                took > std::time::Duration::from_secs(1) && took > time(5_000) * 8
+            };
+            // Other work can slow one run down, but not each of three.
+            if (0..3).all(|_| grows_too_much()) {
+                slow.push(format!("{part:?} in {path}"));
             }
         }
     }
-    let limit = std::time::Duration::from_secs(4);
-    assert!(slowest.0 < limit, "{slowest:?}");
+    assert!(slow.is_empty(), "{slow:#?}");
 }

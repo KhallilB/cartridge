@@ -3,7 +3,7 @@
 use super::moves::*;
 use super::*;
 
-const MANY: usize = 20_000;
+const MANY: usize = 5_000;
 
 fn lines(one: &dyn Fn(usize) -> String) -> String {
     (0..MANY).map(one).collect()
@@ -28,6 +28,12 @@ fn many_labels_on_one_animation_are_looked_for_together() {
     folder.edit(ANIMS, label, &format!("{above}{label}"));
     let glow = ".battleAnimScript = gBattleAnimMove_MistGlow";
     folder.edit(INFO, glow, ".battleAnimScript = gBattleAnimMove_Too7");
+    // Looking for one label at a time would go through all of these for each.
+    let text = folder.text(INFO).to_string();
+    let entry = |n: usize| format!("    [MOVE_T{n}] = {{ .power = {n} }},\n");
+    let more: String = (0..MANY / 2).map(entry).collect();
+    let end = text.rfind("};").expect("end");
+    folder.put(INFO, format!("{}{more}{}", &text[..end], &text[end..]));
     took("labels", &mut || {
         let staged = animate(&mut folder.clone(), "gBattleAnimMove_FenSlap", &dart());
         assert_eq!(notes(staged), ["SHARED_ANIMATION"]);

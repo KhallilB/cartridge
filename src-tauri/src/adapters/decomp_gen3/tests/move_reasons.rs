@@ -1,5 +1,6 @@
 //! What a move's entry may hold without stopping a change, and the real reason when one stops.
 
+use super::list_values::{DECLARED, USED};
 use super::moves::*;
 use super::*;
 
@@ -74,6 +75,26 @@ fn a_moves_other_values_do_not_stop_a_change() {
             let said = said(&folder, &set("power", FieldValue::U8(70)));
             if said.is_empty() != want.is_empty() || !said.contains(want) {
                 wrong.push(format!("{path}, {what}: {said:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_move_can_use_any_name_a_header_declares() {
+    let mut wrong = Vec::new();
+    for (mut folder, path) in both() {
+        folder.edit(path, ".power = 60,", ".power = 60,\n.extra = MODE_LAMP,");
+        for (lines, lost) in [(DECLARED, false), (USED, true)] {
+            for line in lines {
+                folder.put("include/modes.h", *line);
+                let said = said(&folder, &set("power", FieldValue::U8(70)));
+                if said.contains("MODE_LAMP, which isn't defined") != lost
+                    || said.is_empty() == lost
+                {
+                    wrong.push(format!("{path}, {line}: {said:?}"));
+                }
             }
         }
     }

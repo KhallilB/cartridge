@@ -1,18 +1,36 @@
 //! One look at a folder: each part is read at most once per request.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
+use super::budget::Budget;
+use super::c_uses::Texts;
 use super::json::Json;
-use super::layout::{unmatched, Layout, MAP_GROUPS};
-use super::problem::{keep, missing_file, unreadable};
+use super::layout::{unmatched, Layout, LAYOUTS, MAP_GROUPS};
+use super::macro_calls::Macros;
+use super::made_names::MadeNames;
+use super::problem::{keep, missing_file, problem, unreadable, Details};
+use super::script_files::ScriptFiles;
 use super::symbols::Symbols;
-use crate::sdk::{FilePatch, StagedFiles, WorkspaceFiles, WorkspaceResult};
+use crate::sdk::{
+    AuthoringDiagnostic, DiagnosticSeverity, FilePatch, StagedFiles, WorkspaceFiles,
+    WorkspaceResult,
+};
 
 pub(super) struct Source<'f> {
     pub files: &'f dyn WorkspaceFiles,
     pub layout: Layout,
     maps: OnceCell<Vec<MapFile>>,
     symbols: OnceCell<Symbols>,
+    scripts: OnceCell<ScriptFiles>,
+    texts: OnceCell<Texts>,
+    macros: OnceCell<Macros>,
+    made_names: OnceCell<MadeNames>,
+    /// Shared by everything that writes macros out or works out what names stand for.
+    pub budget: Rc<Budget>,
+    /// What a check couldn't be sure of, for the person to look at.
+    notes: RefCell<Vec<AuthoringDiagnostic>>,
 }
 
 /// One map's `map.json`.
@@ -23,10 +41,27 @@ pub(super) struct MapFile {
     pub text: String,
     /// The `MAP_` name.
     pub id: String,
+    /// Its group, and its place in it.
+    pub place: (i64, i64),
     pub layout: Option<String>,
+    /// The map whose people, doors and triggers this one uses.
+    pub shares: Option<String>,
+    /// The map whose scripts this one runs instead of its own.
+    pub scripts_from: Option<String>,
 }
 
 impl MapFile {
+    /// Whether another map's `shared_..._map` means this one.
+    pub fn is_called(&self, name: &str) -> bool {
+        self.folder == name || self.id == name
+    }
+
+    pub fn shares_with(&self, owner: &Self) -> bool {
+        self.shares
+            .as_ref()
+            .is_some_and(|name| owner.is_called(name))
+    }
+
     pub fn json(&self) -> Json<'_> {
         Json {
             path: &self.path,
@@ -42,6 +77,12 @@ impl<'f> Source<'f> {
             layout: Layout::detect(files).map_err(unmatched)?,
             maps: OnceCell::new(),
             symbols: OnceCell::new(),
+            scripts: OnceCell::new(),
+            texts: OnceCell::new(),
+            macros: OnceCell::new(),
+            made_names: OnceCell::new(),
+            budget: Rc::default(),
+            notes: RefCell::default(),
         })
     }
 
@@ -70,6 +111,13 @@ impl<'f> Source<'f> {
         once(&self.symbols, || Symbols::load(self.files))
     }
 
+    pub fn note(&self, note: AuthoringDiagnostic) {
+        let mut notes = self.notes.borrow_mut();
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+
     /// Adds what was found out about the names a change uses.
     pub fn noting(&self, mut staged: StagedFiles) -> StagedFiles {
         let known = self.symbols.get();
@@ -77,6 +125,45 @@ impl<'f> Source<'f> {
             .diagnostics
             .extend(known.map(Symbols::warnings).unwrap_or_default());
         staged
+            .diagnostics
+            .extend(self.notes.borrow().iter().cloned());
+        staged
+            .diagnostics
+            .extend(self.budget.ran_out().then(stopped));
+        staged
+    }
+
+    /// Everything the game is built from, read once: each question about a use asks this.
+    pub fn texts(&self) -> WorkspaceResult<&Texts> {
+        once(&self.texts, || Texts::load(self))
+    }
+
+    /// Every assembly and script file, refused when a map could run one that can't be read.
+    pub fn scripts(&self) -> WorkspaceResult<&ScriptFiles> {
+        let known = self.known_scripts()?;
+        if known.unread.is_empty() {
+            return Ok(&self.texts()?.scripts);
+        }
+        Err(known.unread.clone())
+    }
+
+    /// What every macro and name in the project stands for.
+    pub fn macros(&self) -> WorkspaceResult<&Macros> {
+        once(&self.macros, || {
+            Ok(Macros::of(self.texts()?, Rc::clone(&self.budget)))
+        })
+    }
+
+    /// Every name that macros put together out of parts.
+    pub fn made_names(&self) -> WorkspaceResult<&MadeNames> {
+        once(&self.made_names, || {
+            Ok(MadeNames::find(self.texts()?, self.macros()?))
+        })
+    }
+
+    /// The map scripts that can be read, to show them or to find one.
+    pub fn known_scripts(&self) -> WorkspaceResult<&ScriptFiles> {
+        once(&self.scripts, || ScriptFiles::load(self))
     }
 
     /// Every map the game includes, in its own order.
@@ -100,17 +187,23 @@ impl<'f> Source<'f> {
                 .map_err(|_| vec![unreadable(MAP_GROUPS, 1, "a list of names was expected")])
         };
         let mut folders = Vec::new();
-        for group in strings(groups.raw("group_order"))? {
-            folders.extend(strings(groups.raw(&group))?);
+        let by_name: BTreeMap<_, _> = groups
+            .members
+            .iter()
+            .map(|(k, v)| (&**k, v.get()))
+            .collect();
+        for (at, group) in (0..).zip(strings(groups.raw("group_order"))?) {
+            let here = (0..).zip(strings(by_name.get(&*group).copied())?);
+            folders.extend(here.map(|(n, folder)| (folder, (at, n))));
         }
         let (mut maps, mut problems) = (Vec::with_capacity(folders.len()), Vec::new());
-        for folder in folders {
-            maps.extend(keep(&mut problems, self.load_map(folder)));
+        for (folder, place) in folders {
+            maps.extend(keep(&mut problems, self.load_map(folder, place)));
         }
         problems.is_empty().then_some(maps).ok_or(problems)
     }
 
-    fn load_map(&self, folder: String) -> WorkspaceResult<MapFile> {
+    fn load_map(&self, folder: String, place: (i64, i64)) -> WorkspaceResult<MapFile> {
         if folder.is_empty() || !folder.bytes().all(super::c_scan::is_word) {
             let why = format!("{folder:?} isn't a map folder's name");
             return Err(vec![unreadable(MAP_GROUPS, 1, why)]);
@@ -129,14 +222,44 @@ impl<'f> Source<'f> {
             let why = format!("{id:?} isn't a name the game's code can use");
             return Err(vec![unreadable(&path, 1, why)]);
         }
-        let layout = root.text("layout");
+        let (layout, shares) = (root.text("layout"), root.text("shared_events_map"));
+        let scripts_from = root.text("shared_scripts_map");
         Ok(MapFile {
             folder,
             path,
             text,
             id,
+            place,
             layout,
+            shares,
+            scripts_from,
         })
+    }
+
+    /// How many squares across and down a map is.
+    pub fn map_size(&self, map: &MapFile) -> WorkspaceResult<(i64, i64)> {
+        let text = self.read(LAYOUTS)?;
+        let json = Json {
+            path: LAYOUTS,
+            text: &text,
+        };
+        for raw in json.array(json.root()?.raw("layouts").unwrap_or("[]"))? {
+            let layout = json.object(raw)?;
+            if map.layout.is_none() || layout.text("id") != map.layout {
+                continue;
+            }
+            let side = |key| {
+                layout
+                    .value(key)
+                    .and_then(|v| v.as_i64())
+                    .filter(|&n| n > 0)
+            };
+            if let (Some(width), Some(height)) = (side("width"), side("height")) {
+                return Ok((width, height));
+            }
+        }
+        let why = format!("the size of {} isn't in this file", map.id);
+        Err(vec![unreadable(LAYOUTS, 1, why)])
     }
 }
 
@@ -154,4 +277,16 @@ pub(super) fn whole_file(path: &str, text: String) -> FilePatch {
         expected_sha256: None,
         content: text.into_bytes(),
     }
+}
+
+/// Said once for the whole edit, since any answer after this may be missing something.
+fn stopped() -> AuthoringDiagnostic {
+    problem(
+        "MACROS_NOT_FOLLOWED",
+        None,
+        "This project's macros take too much work to write out. Cartridge stopped before it had \
+         looked at every use of what you changed.",
+        "Look for other uses yourself, and build the project before you go on.",
+    )
+    .severity(DiagnosticSeverity::Warning)
 }

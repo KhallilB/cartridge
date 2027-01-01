@@ -1,14 +1,33 @@
 //! Reads and edits pokeemerald, pokeemerald-expansion and pokefirered source folders (ADR-0011).
 
+mod budget;
 mod c_scan;
+mod c_uses;
+mod commands;
 mod edit;
+mod event_calls;
+mod event_edits;
+mod event_uses;
+mod event_words;
+mod events;
 mod json;
+mod labels;
 mod layout;
+mod macro_calls;
+mod macro_text;
+mod made_names;
+mod map_scripts;
 mod maps;
+mod numbers;
 mod problem;
+mod run_ons;
+mod script_files;
+mod script_order;
 mod source;
 mod symbols;
+mod talked_to;
 mod values;
+mod write_out;
 
 use crate::sdk::*;
 use layout::Layout;
@@ -46,16 +65,17 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
             available: reason.is_none(),
             reason: reason.clone(),
         };
-        vec![
-            descriptor(EntityRead, &readable),
-            descriptor(EntityEdit, &edits),
-        ]
+        let mut all = vec![descriptor(EntityRead, &readable)];
+        all.extend([EntityEdit, EntityCreate, EntityDelete].map(|kind| descriptor(kind, &edits)));
+        all
     }
 
     fn schemas(&self, files: &dyn WorkspaceFiles) -> WorkspaceResult<Vec<EntitySchema>> {
         let source = Source::open(files)?;
         let can_edit = source.layout.missing.is_empty();
-        Ok(vec![maps::schema(can_edit)])
+        let mut all = vec![maps::schema(can_edit)];
+        all.extend(events::LISTS.iter().map(|list| list.schema(can_edit)));
+        Ok(all)
     }
 
     fn list_entities(
@@ -63,7 +83,7 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
         files: &dyn WorkspaceFiles,
         schema_id: &str,
     ) -> WorkspaceResult<Vec<EntitySummary>> {
-        list_records(&Source::open(files)?, schema_id)
+        list_records(&Source::open(files)?, self.canonical_schema_id(schema_id))
     }
 
     fn read_entity(
@@ -72,7 +92,19 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
         schema_id: &str,
         id: &EntityId,
     ) -> WorkspaceResult<EntityRecord> {
-        read_record(&Source::open(files)?, schema_id, id)
+        read_record(
+            &Source::open(files)?,
+            self.canonical_schema_id(schema_id),
+            id,
+        )
+    }
+
+    fn canonical_schema_id<'a>(&self, schema_id: &'a str) -> &'a str {
+        if schema_id == "map_npcs" {
+            "map_events"
+        } else {
+            schema_id
+        }
     }
 
     fn stage_file_patches(
@@ -81,7 +113,8 @@ impl SourceWorkspaceAdapter for DecompGen3Adapter {
         mutation: &AuthoringMutation,
     ) -> WorkspaceResult<StagedFiles> {
         let source = Source::open_to_edit(files)?;
-        stage_records(&source, mutation.schema_id(), mutation).map(|staged| source.noting(staged))
+        let schema_id = self.canonical_schema_id(mutation.schema_id());
+        stage_records(&source, schema_id, mutation).map(|staged| source.noting(staged))
     }
 }
 
@@ -90,6 +123,9 @@ fn stage_records(
     schema_id: &str,
     mutation: &AuthoringMutation,
 ) -> WorkspaceResult<StagedFiles> {
+    if let Some(list) = events::list_for(schema_id) {
+        return event_edits::stage(source, list, mutation);
+    }
     match (schema_id, mutation) {
         ("maps", AuthoringMutation::Update { id, changes, .. }) => {
             maps::update(source, id, changes)
@@ -105,7 +141,10 @@ fn stage_records(
 fn list_records(source: &Source<'_>, schema_id: &str) -> WorkspaceResult<Vec<EntitySummary>> {
     match schema_id {
         "maps" => maps::list(source),
-        _ => Err(unknown_schema(schema_id)),
+        other => match events::list_for(other) {
+            Some(list) => list.list(source),
+            None => Err(unknown_schema(schema_id)),
+        },
     }
 }
 
@@ -116,7 +155,10 @@ fn read_record(
 ) -> WorkspaceResult<EntityRecord> {
     match schema_id {
         "maps" => maps::read(source, id),
-        _ => Err(unknown_schema(schema_id)),
+        other => match events::list_for(other) {
+            Some(list) => list.read(source, id),
+            None => Err(unknown_schema(schema_id)),
+        },
     }
 }
 

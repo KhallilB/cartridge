@@ -7,14 +7,14 @@ use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use serde_json::Value;
 
-use super::edit::Edits;
+use super::edit::{indent_at, newline, Edits};
 use super::problem::{problem, Details};
 use crate::sdk::WorkspaceResult;
 
 /// An object's members in file order.
 pub(super) struct Object<'a> {
     raw: &'a str,
-    members: Vec<(String, &'a RawValue)>,
+    pub members: Vec<(String, &'a RawValue)>,
 }
 
 struct Members<'a>(Vec<(String, &'a RawValue)>);
@@ -90,6 +90,12 @@ impl<'a> Json<'a> {
             .map_err(|e| vec![malformed(self.path, self.text, raw, &e)])
     }
 
+    pub fn array(self, raw: &'a str) -> WorkspaceResult<Vec<&'a str>> {
+        serde_json::from_str::<Vec<&'a RawValue>>(raw)
+            .map(|items| items.into_iter().map(RawValue::get).collect())
+            .map_err(|e| vec![malformed(self.path, self.text, raw, &e)])
+    }
+
     fn span(self, part: &str) -> Option<Range<usize>> {
         span_in(self.text, part)
     }
@@ -113,16 +119,89 @@ impl<'a> Json<'a> {
         Some(())
     }
 
+    /// Adds an object after the last item, laid out like the items already there.
+    pub fn append(
+        self,
+        edits: &mut Edits,
+        array: &'a str,
+        members: &[(&str, Value)],
+    ) -> Option<()> {
+        let span = self.span(array)?;
+        let items = self.array(array).ok()?;
+        let Some(last) = items.last() else {
+            let style = self.new_style(span.start);
+            let item = style.render(members);
+            let inside = span.start.checked_add(1)?..span.end.checked_sub(1)?;
+            edits.replace(
+                inside,
+                format!("{}{item}{}", style.item_gap, style.array_close),
+            );
+            return Some(());
+        };
+        let last_span = self.span(last)?;
+        let item_gap = gap_before(self.text, last_span.start);
+        let style = match self.object(last) {
+            Ok(object) if !object.members.is_empty() => self.object_style(&object)?,
+            _ => self.new_style(span.start),
+        };
+        edits.insert(
+            last_span.end,
+            format!(",{item_gap}{}", style.render(members)),
+        );
+        Some(())
+    }
+
+    pub fn remove(self, edits: &mut Edits, array: &'a str, index: usize) -> Option<()> {
+        let items = self.array(array).ok()?;
+        let item = self.span(items.get(index)?)?;
+        let next = items.get(index.checked_add(1)?);
+        let before = index.checked_sub(1).and_then(|i| items.get(i));
+        let span = match (next, before) {
+            (Some(next), _) => item.start..self.span(next)?.start,
+            (None, Some(before)) => self.span(before)?.end..item.end,
+            (None, None) => {
+                let array = self.span(array)?;
+                array.start.checked_add(1)?..array.end.checked_sub(1)?
+            }
+        };
+        edits.replace(span, "");
+        Some(())
+    }
+
     fn object_style(self, object: &Object<'a>) -> Option<Style> {
         let span = self.span(object.raw)?;
         let first = object.members.first()?;
         let value = self.span(first.1.get())?;
         let inside = self.text.get(span.start.checked_add(1)?..value.start)?;
         let key_at = inside.find('"')?;
+        let last = self.span(object.members.last()?.1.get())?;
         Some(Style {
+            item_gap: String::new(),
             member_gap: inside.get(..key_at)?.into(),
             colon: inside.get(inside.rfind('"')?.checked_add(1)?..)?.into(),
+            object_close: self.text.get(last.end..span.end.checked_sub(1)?)?.into(),
+            array_close: String::new(),
         })
+    }
+
+    /// The layout for the first item of an array that opens at `at`.
+    fn new_style(self, at: usize) -> Style {
+        if !self.text.trim_end().contains('\n') {
+            return Style {
+                colon: ":".into(),
+                ..Style::default()
+            };
+        }
+        let (nl, base) = (newline(self.text), indent_at(self.text, at));
+        let indents = self.text.lines().map(|l| indent_at(l, 0));
+        let unit = indents.into_iter().find(|i| !i.is_empty()).unwrap_or("  ");
+        Style {
+            item_gap: format!("{nl}{base}{unit}"),
+            member_gap: format!("{nl}{base}{unit}{unit}"),
+            colon: ": ".into(),
+            object_close: format!("{nl}{base}{unit}"),
+            array_close: format!("{nl}{base}"),
+        }
     }
 }
 
@@ -147,13 +226,34 @@ impl<'a> Object<'a> {
     }
 }
 
+#[derive(Default)]
 struct Style {
+    item_gap: String,
     member_gap: String,
     colon: String,
+    object_close: String,
+    array_close: String,
+}
+
+impl Style {
+    fn render(&self, members: &[(&str, Value)]) -> String {
+        let members = members
+            .iter()
+            .map(|(key, value)| format!("{}{}{}{value}", self.member_gap, quoted(key), self.colon));
+        let members: Vec<_> = members.collect();
+        format!("{{{}{}}}", members.join(","), self.object_close)
+    }
 }
 
 fn quoted(key: &str) -> String {
     Value::from(key).to_string()
+}
+
+/// The whitespace between an item and the `,` or `[` before it.
+fn gap_before(text: &str, at: usize) -> &str {
+    let before = text.get(..at).unwrap_or_default();
+    let kept = before.trim_end_matches([' ', '\t', '\r', '\n']).len();
+    before.get(kept..).unwrap_or_default()
 }
 
 #[cfg(test)]

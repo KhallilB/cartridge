@@ -77,7 +77,8 @@ fn kept(before: &str, after: &str) -> usize {
 fn an_edit_means_the_same_as_changing_the_parsed_value() {
     let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
     for _ in 0..20_000 {
-        let mut want = json!({"first": dice.object(2), "last": dice.value(2)});
+        let mut want = json!({"first": dice.value(2), "list": [], "last": dice.value(2)});
+        want["list"] = (0..dice.roll(4)).map(|_| dice.object(2)).collect();
         let mut text = String::new();
         dice.write(&want, &mut text);
         let json = Json {
@@ -85,16 +86,32 @@ fn an_edit_means_the_same_as_changing_the_parsed_value() {
             text: &text,
         };
         let root = json.root().expect("valid");
-        let first = root.raw("first").expect("first");
+        let list = root.raw("list").expect("list");
+        let items = json.array(list).expect("array");
         let mut edits = Edits::default();
         let new = dice.value(1);
-        if first.contains(':') && dice.roll(2) == 0 {
-            let first = json.object(first).expect("object");
-            json.set(&mut edits, &first, "x", &new).expect("set");
-            want["first"]["x"] = new;
-        } else {
-            json.set(&mut edits, &root, "last", &new).expect("set");
-            want["last"] = new;
+        match dice.roll(4) {
+            0 => {
+                json.append(&mut edits, list, &[("k", new.clone()), ("a\"b", json!(1))])
+                    .expect("append");
+                let items = want["list"].as_array_mut().expect("array");
+                items.push(json!({"k": new, "a\"b": 1}));
+            }
+            1 if !items.is_empty() => {
+                let n = dice.roll(items.len());
+                json.remove(&mut edits, list, n).expect("remove");
+                want["list"].as_array_mut().expect("array").remove(n);
+            }
+            2 if items.iter().any(|i| i.contains(':')) => {
+                let n = items.iter().position(|i| i.contains(':')).expect("item");
+                let item = json.object(items[n]).expect("object");
+                json.set(&mut edits, &item, "x", &new).expect("set");
+                want["list"][n]["x"] = new;
+            }
+            _ => {
+                json.set(&mut edits, &root, "last", &new).expect("set");
+                want["last"] = new;
+            }
         }
         let after = edits.apply(&text).expect("apply");
         let got: Value =
@@ -134,11 +151,38 @@ fn awkward_json_takes_time_in_step_with_its_size() {
             text,
         };
         let root = json.root().expect("valid");
-        let _ = json.set(&mut Edits::default(), &root, "new", &json!(1));
+        let list = root.raw("list").expect("list");
+        let _ = json.append(&mut Edits::default(), list, &[("a", json!(1))]);
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "{:?}",
             started.elapsed()
         );
+    }
+}
+
+#[test]
+fn a_new_item_is_laid_out_like_the_file_around_it() {
+    for (text, want) in [
+        ("{\"list\":[]}\n", "{\"list\":[{\"a\":1}]}\n"),
+        (
+            "{\r\n\t\"list\": []\r\n}",
+            "{\r\n\t\"list\": [\r\n\t\t{\r\n\t\t\t\"a\": 1\r\n\t\t}\r\n\t]\r\n}",
+        ),
+        (
+            "{\n  \"list\": [\n    { \"b\" : 2 }\n  ]\n}",
+            "{\n  \"list\": [\n    { \"b\" : 2 },\n    { \"a\" : 1 }\n  ]\n}",
+        ),
+    ] {
+        let json = Json {
+            path: "a.json",
+            text,
+        };
+        let root = json.root().expect("valid");
+        let mut edits = Edits::default();
+        let list = root.raw("list").expect("list");
+        json.append(&mut edits, list, &[("a", json!(1))])
+            .expect("append");
+        assert_eq!(edits.apply(text).as_deref(), Some(want));
     }
 }

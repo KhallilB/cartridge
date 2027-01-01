@@ -7,6 +7,8 @@ pub(super) const MAP_GROUPS: &str = "data/maps/map_groups.json";
 pub(super) const LAYOUTS: &str = "data/layouts/layouts.json";
 pub(super) const CHARMAP: &str = "charmap.txt";
 pub(super) const EVENT_MACROS: &str = "asm/macros/event.inc";
+/// Includes every script file, in the order the game has them.
+pub(super) const ALL_SCRIPTS: &str = "data/event_scripts.s";
 
 const EXPANSION: &[&str] = &["include/constants/expansion.h", "include/config/battle.h"];
 const EMERALD: &[&str] = &["src/battle_pyramid.c", "src/contest.c"];
@@ -16,6 +18,7 @@ const NEEDED_TO_EDIT: &[&str] = &[
     LAYOUTS,
     CHARMAP,
     EVENT_MACROS,
+    ALL_SCRIPTS,
     "include/constants/event_objects.h",
     "include/constants/flags.h",
     "include/constants/vars.h",

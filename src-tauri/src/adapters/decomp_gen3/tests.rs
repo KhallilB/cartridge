@@ -7,7 +7,16 @@ use std::sync::Arc;
 use super::DecompGen3Adapter;
 use crate::sdk::*;
 
+mod event_macros;
+mod event_rules;
+mod every_use;
 mod folder;
+mod hidden_uses;
+mod in_use;
+mod included_uses;
+mod own_macros;
+mod people;
+mod work;
 
 /// A folder held in memory, which also notes what was read.
 #[derive(Default, Clone)]
@@ -23,6 +32,7 @@ impl WorkspaceFiles for Folder {
     }
 
     fn list(&self, dir: &str) -> WorkspaceResult<Vec<String>> {
+        assert!(!self.exists(dir), "{dir} is a file, not a folder");
         let prefix = format!("{dir}/");
         let inside = self.files.keys().filter_map(|k| k.strip_prefix(&prefix));
         let names: BTreeSet<_> = inside.filter_map(|k| k.split('/').next()).collect();
@@ -181,6 +191,10 @@ pub(crate) fn emerald() -> Folder {
             "HollowFen_MapScripts::\n\t.byte 0\n\nHollowFen_EventScript_Keeper::\n\tlock\n\tend\n",
         ),
         ("data/maps/TidalTower/scripts.inc", "TidalTower_MapScripts::\n\t.byte 0\n"),
+        (
+            "data/event_scripts.s",
+            "\t.include \"asm/macros/event.inc\"\n\t.include \"data/maps/HollowFen/scripts.inc\"\n\t.include \"data/maps/TidalTower/scripts.inc\"\n",
+        ),
         ("Makefile", "all:\n"),
         (MAP_TOOL, "auto name = person[\"local_id\"];\n"),
         ("asm/macros/event.inc", EVENT_MACROS),
@@ -260,6 +274,17 @@ pub(crate) fn fields<const N: usize>(all: [(&str, FieldValue); N]) -> BTreeMap<S
     all.into_iter().map(|(k, v)| (k.into(), v)).collect()
 }
 
+pub(crate) fn create<const N: usize>(
+    schema: &str,
+    all: [(&str, FieldValue); N],
+) -> AuthoringMutation {
+    AuthoringMutation::Create {
+        schema_id: schema.into(),
+        id: None,
+        fields: fields(all),
+    }
+}
+
 pub(crate) fn update<const N: usize>(
     schema: &str,
     id: &str,
@@ -272,15 +297,23 @@ pub(crate) fn update<const N: usize>(
     }
 }
 
+pub(crate) fn delete(schema: &str, id: &str) -> AuthoringMutation {
+    AuthoringMutation::Delete {
+        schema_id: schema.into(),
+        id: id.into(),
+    }
+}
+
 pub(crate) fn codes<T>(result: WorkspaceResult<T>) -> Vec<String> {
     let problems = result.err().unwrap_or_default();
     problems.into_iter().map(|d| d.code).collect()
 }
 
-/// What an accepted edit warned about.
+/// What an accepted edit warned about, apart from the warning every delete of its kind has.
 pub(crate) fn notes(staged: WorkspaceResult<StagedFiles>) -> Vec<String> {
     let notes = staged.expect("stage").diagnostics;
-    notes.into_iter().map(|d| d.code).collect()
+    let codes = notes.into_iter().map(|d| d.code);
+    codes.filter(|code| code != "C_CODE_NOT_CHECKED").collect()
 }
 
 pub(crate) fn read(folder: &Folder, schema: &str, id: &str) -> BTreeMap<String, FieldValue> {

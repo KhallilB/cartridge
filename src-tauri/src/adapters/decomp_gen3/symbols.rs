@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::c_scan::{is_word, Built, CSource, Token, TokenKind};
+use super::labels::words;
+use super::numbers::Counted;
 use super::problem::{problem, Details};
 use crate::sdk::{AuthoringDiagnostic, DiagnosticSeverity, WorkspaceFiles, WorkspaceResult};
 
@@ -11,25 +13,44 @@ pub(super) const CONSTANTS_DIR: &str = "include/constants";
 
 #[derive(Debug, Default)]
 pub(super) struct Symbols {
-    all: BTreeMap<String, Defined>,
+    pub(super) all: BTreeMap<String, Defined>,
+    /// The members of each `enum`, in order.
+    pub(super) enums: Vec<Vec<Member>>,
+    /// Every word of the headers that can't be followed.
+    unread: BTreeSet<String>,
     /// Names that were used and that some builds don't have.
     unsure: RefCell<BTreeSet<String>>,
+    pub(super) counted: RefCell<Counted>,
 }
 
 #[derive(Debug)]
-struct Defined {
-    /// `None` when it has more than one value.
-    value: Option<String>,
+pub(super) struct Defined {
+    /// More than one when the build picks.
+    pub values: BTreeSet<Value>,
     built: Built,
 }
 
-impl Defined {
-    fn new(value: String, built: Built) -> Self {
-        Self {
-            value: Some(value),
-            built,
-        }
-    }
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Value {
+    Written(String),
+    /// Which `enum`, and its place in it.
+    Member(usize, usize),
+}
+
+#[derive(Debug)]
+pub(super) struct Member {
+    pub number: MemberNumber,
+    /// Some builds have the `enum` without it.
+    pub optional: bool,
+}
+
+#[derive(Debug)]
+pub(super) enum MemberNumber {
+    /// One more than the member before.
+    Next,
+    Set(String),
+    /// A macro or something else that can't be followed is here or just before.
+    Unknown,
 }
 
 impl Symbols {
@@ -47,47 +68,59 @@ impl Symbols {
             // A header that can't be followed adds no names, so a use of one is refused.
             if let Ok(source) = CSource::scan(&text) {
                 symbols.add(&source);
+            } else {
+                symbols.unread.extend(words(&text).map(String::from));
             }
         }
         Ok(symbols)
     }
 
-    fn add(&mut self, source: &CSource<'_>) {
+    pub(super) fn add(&mut self, source: &CSource<'_>) {
         let mut found = Vec::new();
         for (n, token) in source.tokens.iter().enumerate() {
             if token.kind == TokenKind::Directive {
                 if let Some((name, value)) = definition(source, token) {
-                    found.push((n, name, Defined::new(value, token.built)));
+                    found.push((n, name, Value::Written(value)));
                 }
             } else if token.kind == TokenKind::Name && source.str(token) == "enum" {
-                found.extend(enum_members(source, n));
+                let mut members = Vec::new();
+                for (n, name, member) in enum_members(source, n) {
+                    found.push((n, name, Value::Member(self.enums.len(), members.len())));
+                    members.push(member);
+                }
+                self.enums.push(members);
             }
         }
-        found.retain(|(.., defined)| defined.built != Built::Never);
+        let built = |n: usize| source.tokens.get(n).map_or(Built::Never, |t| t.built);
+        found.retain(|(n, ..)| built(*n) != Built::Never);
         found.sort_by_key(|(n, ..)| *n);
         let places: Vec<_> = found.iter().map(|(n, name, _)| (*n, *name)).collect();
         let sure = source.in_every_build(&places);
-        for (_, name, mut defined) in found {
-            if sure.contains(name) {
-                defined.built = Built::Always;
-            }
-            self.insert(name, defined);
+        for (n, name, value) in found {
+            let built = if sure.contains(name) {
+                Built::Always
+            } else {
+                built(n)
+            };
+            let known = self.all.entry(name.into()).or_insert(Defined {
+                values: BTreeSet::new(),
+                built,
+            });
+            known.values.insert(value);
+            known.built = known.built.min(built);
         }
     }
 
-    fn insert(&mut self, name: &str, new: Defined) {
-        let Some(known) = self.all.get_mut(name) else {
-            self.all.insert(name.into(), new);
-            return;
-        };
-        // Two different values mean the build picks one, so the number is unknown.
-        if known.value != new.value {
-            known.value = None;
-        }
-        known.built = known.built.min(new.built);
+    pub fn has(&self, name: &str) -> bool {
+        self.all.contains_key(name)
     }
 
-    /// Whether a name that will be written exists. One some builds lack is remembered.
+    /// Like `has`, for a name that must be new: one in a header that can't be followed counts.
+    pub fn may_have(&self, name: &str) -> bool {
+        self.has(name) || self.unread.contains(name)
+    }
+
+    /// Like `has`, for a name that will be written: one some builds lack is remembered.
     pub fn uses(&self, name: &str) -> bool {
         let known = self.all.get(name);
         known.inspect(|k| self.found(name, k.built)).is_some()
@@ -128,49 +161,80 @@ impl Symbols {
 }
 
 /// Each member of the `enum` at token `at`, with its token's number.
-fn enum_members<'a>(source: &CSource<'a>, at: usize) -> Vec<(usize, &'a str, Defined)> {
-    let mut members = Vec::new();
+fn enum_members<'a>(source: &CSource<'a>, at: usize) -> Vec<(usize, &'a str, Member)> {
+    let mut members: Vec<(usize, &str, Member)> = Vec::new();
     let mut rest = source.tokens.iter().enumerate().skip(at + 1).peekable();
     let opens = |t: &Token| t.kind == TokenKind::Mark(b'{');
     let stops = |t: &Token| opens(t) || t.kind == TokenKind::Mark(b';');
     let open = rest.find(|(_, t)| stops(t) || source.str(t) == "enum");
-    if !open.is_some_and(|(_, t)| opens(t)) {
+    let Some((_, open)) = open.filter(|(_, t)| opens(t)) else {
         return members;
-    }
-    let mut previous = None;
+    };
+    // `lost` once something other than a member has gone by, such as a macro that may add some.
+    let (mut depth, mut lost) = (0_usize, false);
     while let Some((n, token)) = rest.next() {
         match token.kind {
             TokenKind::Mark(b'}' | b'{' | b';') => break,
+            TokenKind::Mark(b',') | TokenKind::Directive => continue,
+            _ if token.built == Built::Never => continue,
             TokenKind::Name => {}
-            _ => continue,
-        }
-        let name = source.str(token);
-        let is_set = rest.next_if(|(_, t)| t.kind == TokenKind::Mark(b'='));
-        let value = if is_set.is_some() {
-            let (mut value, mut depth) = (String::new(), 0_i32);
-            while let Some((_, t)) = rest.next_if(|(_, t)| {
-                let ends = matches!(t.kind, TokenKind::Mark(b',' | b'}'));
-                !stops(t) && (depth > 0 || !ends)
-            }) {
-                match t.kind {
+            mark => {
+                match mark {
                     TokenKind::Mark(b'(') => depth += 1,
-                    TokenKind::Mark(b')') => depth -= 1,
+                    TokenKind::Mark(b')') => depth = depth.saturating_sub(1),
+                    // A condition came between the last member and its value.
+                    TokenKind::Mark(b'=') => {
+                        read_value(source, &mut rest);
+                        if let Some((.., last)) = members.last_mut() {
+                            last.number = MemberNumber::Unknown;
+                        }
+                    }
                     _ => {}
                 }
-                value.push_str(source.str(t));
-                value.push(' ');
+                lost = true;
+                continue;
             }
-            value
-        } else {
-            previous.map_or("0".into(), |p| format!("({p} + 1)"))
-        };
-        if token.built == Built::Never {
-            continue;
         }
-        members.push((n, name, Defined::new(value, token.built)));
-        previous = Some(name);
+        let set = rest.next_if(|(_, t)| t.kind == TokenKind::Mark(b'='));
+        let set = set.map(|_| read_value(source, &mut rest));
+        let ends =
+            |t: &Token| matches!(t.kind, TokenKind::Mark(b',' | b'}') | TokenKind::Directive);
+        lost |= depth > 0 || rest.peek().is_some_and(|(_, t)| !ends(t));
+        let number = match set {
+            Some(value) if depth == 0 => {
+                lost = false;
+                MemberNumber::Set(value)
+            }
+            _ if lost => MemberNumber::Unknown,
+            _ => MemberNumber::Next,
+        };
+        // Only a condition inside the list can shift what follows.
+        let optional = token.built == Built::Maybe && token.conditions > open.conditions;
+        members.push((n, source.str(token), Member { number, optional }));
     }
     members
+}
+
+/// The value after a member's `=`, up to the end of that member.
+fn read_value<'t>(
+    source: &CSource<'_>,
+    rest: &mut std::iter::Peekable<impl Iterator<Item = (usize, &'t Token)>>,
+) -> String {
+    let (mut value, mut depth) = (String::new(), 0_usize);
+    while let Some((_, t)) = rest.next_if(|(_, t)| match t.kind {
+        TokenKind::Mark(b'{' | b';') => false,
+        TokenKind::Mark(b',' | b'}' | b')') => depth > 0,
+        _ => true,
+    }) {
+        match t.kind {
+            TokenKind::Mark(b'(') => depth += 1,
+            TokenKind::Mark(b')') => depth -= 1,
+            _ => {}
+        }
+        value.push_str(source.str(t));
+        value.push(' ');
+    }
+    value
 }
 
 pub(super) fn unknown_symbol<'a>(

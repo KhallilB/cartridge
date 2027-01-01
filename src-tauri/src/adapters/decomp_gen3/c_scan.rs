@@ -113,6 +113,25 @@ impl<'a> CSource<'a> {
         line.split_at_checked(end)
     }
 
+    /// The names a token holds; a `#` line can hold several.
+    pub fn names_in(&self, token: &Token) -> Vec<&'a str> {
+        match token.kind {
+            TokenKind::Name => vec![self.str(token)],
+            TokenKind::Directive => {
+                let line = self.str(token).trim_start_matches('#');
+                let words = |line: &'a str| {
+                    line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .collect()
+                };
+                CSource::scan(line).map_or_else(
+                    |_| words(line),
+                    |c| c.tokens.iter().map(|t| c.str(t)).collect(),
+                )
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Which names every build has, such as one that both sides of an `#if` define.
     /// `found` gives each name with its token's number, in order.
     pub fn in_every_build(&self, found: &[(usize, &'a str)]) -> BTreeSet<&'a str> {
@@ -323,7 +342,7 @@ impl<'a> Sides<'a> {
         let mut known = self.outside;
         known.extend(self.default);
         if self.has_else || self.always_taken {
-            known.append(&mut self.shared.unwrap_or_default());
+            known.extend(self.shared.unwrap_or_default());
         }
         known
     }

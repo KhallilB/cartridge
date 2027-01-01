@@ -2,6 +2,7 @@
 
 use super::problem::{problem, Details};
 use super::source::Source;
+use super::symbols::unknown_symbol;
 use crate::sdk::*;
 
 pub(super) fn field(name: &str, label: &str, field_type: FieldType) -> FieldDescriptor {
@@ -21,6 +22,12 @@ pub(super) fn read_only(mut field: FieldDescriptor) -> FieldDescriptor {
 
 pub(super) fn names() -> FieldType {
     FieldType::Text { max_len: 64 }
+}
+
+pub(super) fn link(target_schema: &str) -> FieldType {
+    FieldType::EntityRef {
+        target_schema: target_schema.into(),
+    }
 }
 
 pub(super) fn path(field: &str) -> String {
@@ -50,6 +57,30 @@ pub(super) fn as_bool(field: &str, value: &FieldValue) -> WorkspaceResult<bool> 
     }
 }
 
+pub(super) fn as_int(field: &str, value: &FieldValue, min: i64, max: i64) -> WorkspaceResult<i64> {
+    let number = match *value {
+        FieldValue::U8(v) => v.into(),
+        FieldValue::U16(v) => v.into(),
+        FieldValue::U32(v) => v.into(),
+        FieldValue::I8(v) => v.into(),
+        FieldValue::I16(v) => v.into(),
+        FieldValue::I32(v) => v.into(),
+        _ => return Err(wrong_type(field, "a whole number")),
+    };
+    if (min..=max).contains(&number) {
+        return Ok(number);
+    }
+    Err(vec![problem(
+        "CONSTRAINT_VIOLATION",
+        Some(&path(field)),
+        format!("{field} must be from {min} to {max}, not {number}."),
+        format!("Use a number from {min} to {max}."),
+    )
+    .with("min", min)
+    .with("max", max)
+    .with("actual", number)])
+}
+
 /// A name the folder defines, as it is.
 pub(super) fn symbol(
     source: &Source<'_>,
@@ -61,6 +92,41 @@ pub(super) fn symbol(
     let symbols = source.symbols()?;
     symbols.check(&path(field), name, prefixes)?;
     Ok(name.into())
+}
+
+/// What a script field holds when nobody has a script.
+pub(super) const NO_SCRIPT: &[&str] = &["0x0", "NULL", "0"];
+
+pub(super) fn script(
+    source: &Source<'_>,
+    field: &str,
+    value: &FieldValue,
+) -> WorkspaceResult<String> {
+    let label = as_text(field, value)?;
+    let scripts = source.known_scripts()?;
+    if NO_SCRIPT.contains(&label) || scripts.find(label).is_some() {
+        return Ok(label.into());
+    }
+    let mut found = unknown_symbol(&path(field), label, &["a script label"], scripts.labels());
+    found.code = "SCRIPT_NOT_FOUND".into();
+    found.message = format!("No script file here has the label {label:?}.");
+    // It could be in a file that can't be read.
+    Err(std::iter::once(found)
+        .chain(scripts.unread.clone())
+        .collect())
+}
+
+pub(super) fn map_id(
+    source: &Source<'_>,
+    field: &str,
+    id: &str,
+) -> Result<(), Vec<AuthoringDiagnostic>> {
+    let maps = source.maps()?;
+    if maps.iter().any(|m| m.id == id) {
+        return Ok(());
+    }
+    let ids = maps.iter().map(|m| m.id.as_str());
+    Err(vec![unknown_symbol(&path(field), id, &["MAP_"], ids)])
 }
 
 pub(super) fn unknown_entity(schema_id: &str, id: &str) -> Vec<AuthoringDiagnostic> {

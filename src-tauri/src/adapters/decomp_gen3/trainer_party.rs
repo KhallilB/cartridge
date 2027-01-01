@@ -12,6 +12,8 @@ use super::trainers::{Checked, Kind, TrainerField};
 use crate::sdk::{FieldValue, WorkspaceResult};
 
 pub(super) const PATH: &str = "src/data/trainers.party";
+/// Another line that can say whether a battle is double.
+const OTHER_WAY: &str = "Battle Type";
 
 /// A trainer's own lines: from below its `===` line to the first blank line.
 struct Section {
@@ -170,7 +172,8 @@ pub(super) fn update(
     let refuse = |at: usize, why: String| unreadable(PATH, line_of(text, at), why);
     let (masked, open) = mask_comments(text);
     // The file's tool writes these in order, and C keeps the last one with a number.
-    let later = sections(text).into_iter().filter(|s| s.end > section.end);
+    let all = sections(text);
+    let later = all.iter().filter(|s| s.end > section.end);
     for other in later.filter(|s| s.id != id) {
         if symbols.are_same(id, &other.id) != Some(false) {
             let why = format!("{} may be {id} again, under another name", other.id);
@@ -187,11 +190,15 @@ pub(super) fn update(
         at += line.len();
     }
     let replaced = replaced(source, &masked)?;
-    let unknown = section.lines.iter().find(|line| {
-        let line = masked.get((*line).clone()).unwrap_or_default();
-        !line.contains(':') || words(line).any(&replaced)
+    let unknown = section.lines.iter().find_map(|line| {
+        let text = masked.get(line.clone()).unwrap_or_default();
+        let why = match text.contains(':') {
+            false => "this line has no \"Key: value\"",
+            true => "a macro may change what this line says",
+        };
+        let is_plain = text.contains(':') && !words(text).any(&replaced);
+        (!is_plain).then_some((line.start, why))
     });
-    let unknown = unknown.map(|line| (line.start, "a macro may change what this line says"));
     let open = open.map(|at| (at, "this comment never ends"));
     if let Some((at, why)) = open.or(section.unclear).or(unknown) {
         return Err(vec![refuse(at, why.into())]);
@@ -252,7 +259,17 @@ pub(super) fn update(
                 let why = format!("{} doesn't start its line", field.key);
                 problems.push(refuse(section.end, why));
             }
-            (None, _) if !may_add(text, &section, field.key) => {
+            (None, _)
+                if matches!(field.kind, Kind::Switch) && has_line(text, &section, OTHER_WAY) =>
+            {
+                let why = format!(
+                    "{id} has a {OTHER_WAY} line, which may set {} too",
+                    field.key
+                );
+                problems.push(refuse(section.end, why));
+            }
+            // The file's tool ignores a key it doesn't know, so only one in use is added.
+            (None, _) if !all.iter().any(|s| has_line(text, s, field.key)) => {
                 let why = format!("no trainer here says how this file writes {}", field.key);
                 problems.push(refuse(section.end, why));
             }
@@ -295,10 +312,9 @@ fn starts_with(masked: &str, line: &Range<usize>, key: &str) -> bool {
     rest.is_some_and(|rest| rest.starts_with(':'))
 }
 
-/// The file's tool ignores a key it doesn't know, so only one another trainer uses is added.
-fn may_add(text: &str, section: &Section, key: &str) -> bool {
-    let has = |s: &Section, key| s.lines.iter().any(|l| value_span(text, l, key).is_some());
-    !has(section, "Battle Type") && sections(text).iter().any(|s| has(s, key))
+fn has_line(text: &str, section: &Section, key: &str) -> bool {
+    let mut lines = section.lines.iter();
+    lines.any(|line| value_span(text, line, key).is_some())
 }
 
 /// `Check Bad Move` stands for `AI_FLAG_CHECK_BAD_MOVE`, when this folder has that name.

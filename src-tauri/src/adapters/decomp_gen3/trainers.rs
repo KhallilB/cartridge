@@ -349,7 +349,13 @@ fn update_c(
         let raw = text.get(old.value.clone()).unwrap_or_default();
         // An expression says more than its names, and writing over it would lose the rest.
         if read_c(&table, &list, field).is_none() {
-            let why = format!("{} of {id} is more than a plain value", field.name);
+            let only = match field.kind {
+                Kind::Name => "text in quotes",
+                Kind::Symbol(_) => "one name",
+                Kind::Switch => "TRUE or FALSE",
+                Kind::Symbols(..) | Kind::Shown => "a list of names",
+            };
+            let why = format!("{} of {id} isn't just {only}", field.name);
             problems.push(unreadable(TABLE, line_of(text, old.value.start), why));
             continue;
         }

@@ -195,6 +195,10 @@ fn a_party_file_line_is_added_only_where_the_file_shows_how() {
         REFUSED,
         "this one says it another way"
     );
+    let none = "=== TRAINER_NONE ===\n";
+    folder.edit(PARTIES, none, &format!("{none}Music: Calm\n"));
+    let music = change("encounter_music", text("TRAINER_ENCOUNTER_MUSIC_CALM"));
+    assert_eq!(refused(&folder, &music), None, "that is about battles only");
 }
 
 #[test]
@@ -253,7 +257,8 @@ fn a_c_value_that_something_below_may_set_again_is_not_changed() {
             below("\n#if DARK\nDEEP_DIVER\n#endif"),
             Some("DEEP_DIVER"),
         ),
-        (last, below(".items[0] = ITEM_NONE,"), Some(".items[0]")),
+        (last, below(".items[0] = ITEM_NONE,"), None),
+        (last, below(".trainerClass[0] = 1,"), Some("Class[0]")),
         (last, below(".extra = 1 DEEP_DIVER"), Some("DEEP_DIVER")),
         (last, below(".extra = F(1) DEEP_DIVER"), Some("DEEP_DIVER")),
         (last, below(".extra = (u8) DIVER | (u8) A,"), None),

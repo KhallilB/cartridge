@@ -1,9 +1,10 @@
 //! Finds one initializer in a C file, and the span of each value in it.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::c_macros::{Extra, Reach};
+use super::c_macros::{field_name, Extra, Names, Reach};
 use super::c_scan::{CSource, Token, TokenKind};
 use super::problem::{line_of, unreadable};
 use super::source::Source;
@@ -28,6 +29,10 @@ pub(super) struct Entry {
 #[derive(Debug)]
 pub(super) struct List {
     pub entries: Vec<Entry>,
+    /// Where the first part of each field starts that is set in parts.
+    parts: BTreeMap<String, usize>,
+    /// Which entries have each key.
+    places: BTreeMap<String, Vec<usize>>,
     close: usize,
     conditions: usize,
     /// Where something starts that may set any key: a macro, a range of keys, an `#include`.
@@ -40,7 +45,7 @@ pub(super) struct Table<'s, 'a> {
     pub source: &'s CSource<'a>,
     pub list: List,
     /// What its macros stand for, when it is read to be changed.
-    uses: Option<(Rc<Reach>, &'s Symbols)>,
+    uses: Option<(Rc<Reach>, Names<'s>)>,
 }
 
 impl<'s, 'a> Table<'s, 'a> {
@@ -58,10 +63,14 @@ impl<'s, 'a> Table<'s, 'a> {
                 _ => {}
             }
         }
+        let is_named = |t: &Token| t.kind == TokenKind::Name && source.str(t) == name;
         let refuse =
             |at: usize, why: String| vec![unreadable(source.path, line_of(source.text, at), why)];
         let &[open] = found.as_slice() else {
             let why = match found.len() {
+                0 if tokens.iter().any(is_named) => {
+                    format!("{name} isn't followed by a plain {{ }} list")
+                }
                 0 => format!("there is no list called {name}"),
                 n => format!("{name} is defined {n} times"),
             };
@@ -87,14 +96,18 @@ impl<'s, 'a> Table<'s, 'a> {
         name: &str,
     ) -> WorkspaceResult<Self> {
         let table = Self::find(source, name)?;
-        let uses = Some((folder.reach(source.path)?, folder.symbols()?));
+        let names = Names {
+            symbols: folder.symbols()?,
+            is_made: Box::new(|name| folder.made_names().is_ok_and(|made| made.has(name))),
+        };
+        let uses = Some((folder.reach(source.path)?, names));
         Ok(Self { uses, ..table })
     }
 
     fn extra(&self, entry: &Entry) -> Option<(usize, Extra)> {
-        let (reach, symbols) = self.uses.as_ref()?;
+        let (reach, names) = self.uses.as_ref()?;
         let item = self.source.tokens.get(entry.first..entry.tokens.end)?;
-        let extra = reach.extra(symbols, self.source, item)?;
+        let extra = reach.extra(names, self.source, item)?;
         Some((entry.value.start, extra))
     }
 
@@ -167,9 +180,30 @@ pub(super) fn find_entry<'l>(
     list: &'l List,
     key: &str,
 ) -> WorkspaceResult<Option<&'l Entry>> {
+    if let Some(part) = list.parts.get(key).copied() {
+        let found = find_one(source, list, key)?;
+        // One set whole before its parts is told about like any other that is set again.
+        if found.is_none_or(|whole| whole.key_at > part) {
+            let why = format!("{key} is set in parts");
+            let line = line_of(source.text, part);
+            return Err(vec![unreadable(source.path, line, why)]);
+        }
+        return Err(set_again(source, part, key, None));
+    }
     let found = find_one(source, list, key)?;
     match found.filter(|entry| !entry.plain) {
-        Some(entry) => Err(conditional(source, entry, key)),
+        Some(entry) => {
+            let item = source.tokens.get(entry.tokens.clone()).into_iter();
+            let word = item.flatten().find_map(|t| Some(source.directive(t)?.0));
+            match word.filter(|word| !word.starts_with("if")) {
+                Some(word) => {
+                    let why = format!("{key} has a #{word} line inside");
+                    let line = line_of(source.text, entry.value.start);
+                    Err(vec![unreadable(source.path, line, why)])
+                }
+                None => Err(conditional(source, entry, key)),
+            }
+        }
         None => {
             found.map_or(Ok(()), |entry| set_last(source, list, entry, key))?;
             Ok(found)
@@ -231,14 +265,11 @@ fn find_one<'l>(
     list: &'l List,
     key: &str,
 ) -> WorkspaceResult<Option<&'l Entry>> {
-    let mut found = list
-        .entries
-        .iter()
-        .filter(|e| e.key.as_deref() == Some(key));
-    let Some(entry) = found.next() else {
+    let places = list.places.get(key).map_or(&[][..], Vec::as_slice);
+    let Some(entry) = places.first().and_then(|n| list.entries.get(*n)) else {
         return Ok(None);
     };
-    if found.next().is_some() {
+    if places.len() > 1 {
         let line = line_of(source.text, entry.value.start);
         let why = format!("{key} is set more than once");
         return Err(vec![unreadable(source.path, line, why)]);
@@ -256,6 +287,10 @@ fn opening_brace(tokens: &[Token], name: usize) -> Option<usize> {
         match token.kind {
             TokenKind::Mark(b'[') => depth += 1,
             TokenKind::Mark(b']') => depth = depth.checked_sub(1)?,
+            // `__attribute__((aligned(4)))`, or a macro for it.
+            TokenKind::Name => {}
+            TokenKind::Mark(b'(') => depth += 1,
+            TokenKind::Mark(b')') => depth = depth.checked_sub(1)?,
             _ if depth > 0 => {}
             TokenKind::Mark(b'=') => {
                 let next = tokens.get(n + 1)?;
@@ -271,6 +306,8 @@ fn read_list(source: &CSource<'_>, open: usize) -> Option<List> {
     let tokens = &source.tokens;
     let conditions = tokens.get(open)?.conditions;
     let (mut entries, mut unclear) = (Vec::new(), Vec::new());
+    let mut places = BTreeMap::<String, Vec<usize>>::new();
+    let mut parts = BTreeMap::new();
     let mut at = open.checked_add(1)?;
     loop {
         // `#` lines between entries belong to neither.
@@ -282,6 +319,8 @@ fn read_list(source: &CSource<'_>, open: usize) -> Option<List> {
         if tokens.get(at)?.kind == TokenKind::Mark(b'}') {
             return (tokens.get(at)?.conditions == conditions).then_some(List {
                 entries,
+                places,
+                parts,
                 close: at,
                 conditions,
                 unclear,
@@ -289,13 +328,19 @@ fn read_list(source: &CSource<'_>, open: usize) -> Option<List> {
             });
         }
         let end = end_of_value(tokens, at)?;
-        let (key, value) = read_key(source, at, end);
+        let (key, part_of, value) = read_key(source, at, end);
         let part = tokens.get(at..end)?;
         let depth = tokens.get(at)?.conditions;
         let is_clear = key.as_ref().is_some_and(|key| !key.contains(". ."));
-        let whole = (!is_clear).then_some(at);
+        let whole = (!is_clear && part_of.is_none()).then_some(at);
         let unsure = whole.or_else(|| Some(value + second_word(tokens.get(value..end)?)?));
         unclear.extend(unsure.and_then(|n| tokens.get(n)).map(|t| t.span.start));
+        if let Some(key) = &key {
+            places.entry(key.clone()).or_default().push(entries.len());
+        }
+        if let Some(field) = part_of {
+            parts.entry(field).or_insert(tokens.get(at)?.span.start);
+        }
         entries.push(Entry {
             key,
             key_at: tokens.get(at)?.span.start,
@@ -351,8 +396,13 @@ fn second_word(value: &[Token]) -> Option<usize> {
     None
 }
 
-/// An entry's key, and where its value starts. An unusual one has no key, so nothing edits it.
-fn read_key(source: &CSource<'_>, at: usize, end: usize) -> (Option<String>, usize) {
+/// An entry's key or the field it sets a part of, and where its value starts. An unusual one
+/// has neither, so nothing edits it.
+fn read_key(
+    source: &CSource<'_>,
+    at: usize,
+    end: usize,
+) -> (Option<String>, Option<String>, usize) {
     let part = source.tokens.get(at..end).unwrap_or_default();
     let is = |n: usize, mark: u8| part.get(n).is_some_and(|t| t.kind == TokenKind::Mark(mark));
     let key_end = if is(0, b'[') {
@@ -363,12 +413,15 @@ fn read_key(source: &CSource<'_>, at: usize, end: usize) -> (Option<String>, usi
         None
     };
     let Some(key_end) = key_end.filter(|&n| is(n + 1, b'=') && n + 2 < part.len()) else {
-        return (None, at);
+        let (field, equals) = field_name(source, part).unwrap_or_default();
+        let is_part = equals > 0 && equals + 1 < part.len();
+        let at = if is_part { at + equals + 1 } else { at };
+        return (None, is_part.then(|| field.into()), at);
     };
     let key_tokens = if is(0, b'[') { 1..key_end } else { 1..2 };
     let key = part.get(key_tokens).unwrap_or_default();
     let words: Vec<_> = key.iter().map(|t| source.str(t)).collect();
-    (Some(words.join(" ")), at + key_end + 2)
+    (Some(words.join(" ")), None, at + key_end + 2)
 }
 
 #[cfg(test)]

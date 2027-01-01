@@ -19,6 +19,7 @@ mod layout;
 mod macro_calls;
 mod macro_text;
 mod made_names;
+mod make_flags;
 mod map_scripts;
 mod maps;
 mod numbers;

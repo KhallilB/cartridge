@@ -6,11 +6,15 @@ use std::rc::Rc;
 
 use super::c_scan::{Built, CSource, Token, TokenKind};
 use super::c_uses::Texts;
-use super::labels::join_lines;
+use super::labels::{join_lines, words};
 use super::macro_calls::Macros;
+use super::make_flags;
 use super::source::Source;
 use super::symbols::Symbols;
 use super::write_out::Writer;
+
+/// What looking for a file costs, next to reading a letter.
+const LOOK: usize = 10_000;
 
 /// What an item sets besides its own field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,6 +37,20 @@ impl Extra {
     }
 }
 
+/// What the whole project says about a name.
+pub(super) struct Names<'s> {
+    pub symbols: &'s Symbols,
+    /// Whether some macro puts the name together out of parts.
+    pub is_made: Box<dyn Fn(&str) -> bool + 's>,
+}
+
+/// Each name that isn't a macro's, and whether every `enum` could be written out.
+#[derive(Debug)]
+struct Declared {
+    names: BTreeSet<String>,
+    whole: bool,
+}
+
 /// Every macro one C list can use: those of any header, and of each C file that includes the list.
 #[derive(Debug)]
 pub(super) struct Reach {
@@ -40,8 +58,10 @@ pub(super) struct Reach {
     /// The macros that open or close a bracket without its other half.
     uneven: BTreeSet<String>,
     files: BTreeMap<String, Rc<str>>,
+    /// Those files by each way an `#include` can name them.
+    ends: BTreeMap<String, BTreeSet<String>>,
     /// Names that are variables or `enum` members, not macros.
-    declared: OnceCell<BTreeSet<String>>,
+    declared: OnceCell<Declared>,
     /// Whether some file wasn't searched.
     incomplete: bool,
     /// Whether a C file that includes the list was found.
@@ -55,36 +75,36 @@ impl Reach {
         let is_included = !includers.is_empty();
         let is_start =
             |path: &str| path.ends_with(".h") || path == list || includers.contains(path);
-        let mut next = Vec::new();
-        for (path, text) in texts.c.iter().filter(|(path, _)| is_start(path)) {
-            next.push(path.clone());
-            files.insert(path.clone(), Rc::clone(text));
-        }
-        let known = Known::of(texts);
+        let mut ends = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut add = |ends: &mut BTreeMap<_, BTreeSet<_>>, path: &str, text: Rc<str>| {
+            for end in endings(path) {
+                ends.entry(end.into()).or_default().insert(path.into());
+            }
+            files.insert(path.to_string(), Rc::clone(&text));
+            (path.to_string(), text)
+        };
+        let starts = texts.c.iter().filter(|(path, _)| is_start(path));
+        let starts = starts.map(|(path, text)| add(&mut ends, path, Rc::clone(text)));
+        let mut next: Vec<_> = starts.collect();
         let mut missing = BTreeSet::new();
-        while let Some(path) = next.pop() {
-            let text = files.get(&path).map_or("", |text| &**text);
-            let mut new = Vec::new();
-            for name in includes(text).flatten() {
-                if known.ending_with(name).any(|path| files.contains_key(path)) {
+        while let Some((path, text)) = next.pop() {
+            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+            for name in includes(&text).flatten() {
+                if ends.contains_key(without_dots(name))
+                    || !missing.insert((folder.to_string(), name.to_string()))
+                {
                     continue;
                 }
-                let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-                if !missing.contains(&(folder.to_string(), name.to_string())) {
-                    match read_included(source, folder, name) {
-                        Some(found) => new.push(found),
-                        None => _ = missing.insert((folder.into(), name.into())),
-                    }
+                source.budget.start();
+                let may_look = source.budget.spend(LOOK);
+                let found = may_look.then(|| read_included(source, folder, name));
+                if let Some((path, text)) = found.flatten() {
+                    next.push(add(&mut ends, &path, text));
                 }
-            }
-            for (path, text) in new {
-                files.entry(path).or_insert_with_key(|path| {
-                    next.push(path.clone());
-                    text
-                });
             }
         }
         let mut macros = Macros::with(Rc::clone(&source.budget));
+        macros.add_defines("Makefile", &make_flags::defines(source));
         for (path, text) in &files {
             add_defines(&mut macros, path, text);
         }
@@ -93,6 +113,7 @@ impl Reach {
             uneven: macros.leading_to(&|found| !is_even(&found.body)),
             macros,
             files,
+            ends,
             declared: OnceCell::new(),
             incomplete: !texts.all_c,
             is_included,
@@ -104,7 +125,7 @@ impl Reach {
     }
 
     /// What an item sets besides its first field, if anything.
-    pub fn extra(&self, symbols: &Symbols, c: &CSource<'_>, item: &[Token]) -> Option<Extra> {
+    pub fn extra(&self, names: &Names<'_>, c: &CSource<'_>, item: &[Token]) -> Option<Extra> {
         let (mut text, mut depth) = (String::new(), 0_usize);
         for token in item.iter().filter(|t| t.kind != TokenKind::Directive) {
             let word = c.str(token);
@@ -130,7 +151,7 @@ impl Reach {
         }
         let mut all = Extra::default();
         for way in ways {
-            let found = self.fields(symbols, &way);
+            let found = self.fields(names, &way);
             all.fields.extend(found.fields);
             all.unclear = all.unclear.or(found.unclear);
         }
@@ -138,7 +159,7 @@ impl Reach {
     }
 
     /// What an item with its macros written out sets, apart from its first field.
-    fn fields(&self, symbols: &Symbols, text: &str) -> Extra {
+    fn fields(&self, names: &Names<'_>, text: &str) -> Extra {
         const ODD: &str = "has something else after a comma";
         let Ok(c) = CSource::scan("", text) else {
             return Extra::unclear("can't be followed once its macros are written out");
@@ -153,13 +174,13 @@ impl Reach {
                 TokenKind::Mark(b')' | b']' | b'}') if depth == 0 => return Extra::unclear(ODD),
                 TokenKind::Mark(b')' | b']' | b'}') => depth -= 1,
                 TokenKind::Mark(b',') if depth == 0 && !after.is_empty() => {
-                    let Some(name) = field_name(&c, after) else {
+                    let Some((name, _)) = field_name(&c, after) else {
                         return Extra::unclear(ODD);
                     };
                     found.fields.extend(self.names_of(name));
                 }
                 TokenKind::Mark(b'.') if n == 0 => {
-                    let name = field_name(&c, &c.tokens).unwrap_or_default();
+                    let (name, _) = field_name(&c, &c.tokens).unwrap_or_default();
                     let names = self.names_of(name).into_iter();
                     found.fields.extend(names.filter(|new| new != name));
                 }
@@ -169,7 +190,7 @@ impl Reach {
                         .first()
                         .is_some_and(|t| t.kind == TokenKind::Mark(b'('));
                     let name = c.str(token);
-                    if !is_field && self.is_lost(symbols, name, calls) {
+                    if !is_field && self.is_lost(names, name, calls) {
                         return Extra::unclear(self.why_lost(name));
                     }
                 }
@@ -192,7 +213,7 @@ impl Reach {
     }
 
     /// Whether a name is a macro whose text nobody could find.
-    fn is_lost(&self, symbols: &Symbols, name: &str, calls: bool) -> bool {
+    fn is_lost(&self, names: &Names<'_>, name: &str, calls: bool) -> bool {
         use super::macro_text::Kind;
         const BUILT_IN: &[&str] = &[
             "_", "sizeof", "offsetof", "typeof", "defined", "TRUE", "FALSE", "NULL", "const",
@@ -211,7 +232,11 @@ impl Reach {
         match self.macros.in_c(name) {
             // One still here with its brackets leads back to itself.
             Some((_, all)) => calls && all.iter().any(|m| m.kind == Kind::Call),
-            None => !symbols.may_have(name) && !self.declared().contains(name),
+            None => {
+                !names.symbols.may_have(name)
+                    && !self.declared().names.contains(name)
+                    && !(names.is_made)(name)
+            }
         }
     }
 
@@ -222,31 +247,98 @@ impl Reach {
         if self.incomplete {
             return format!("uses {name}, and not every file could be searched for it");
         }
+        if !self.declared().whole {
+            return format!("uses {name}, and an enum here couldn't be written out in full");
+        }
         format!("uses {name}, which isn't defined in this folder")
     }
 
-    fn declared(&self) -> &BTreeSet<String> {
+    fn declared(&self) -> &Declared {
         self.declared.get_or_init(|| {
-            let mut all = BTreeSet::new();
+            let (mut names, mut whole) = (BTreeSet::new(), true);
             for (path, text) in &self.files {
-                if let Ok(c) = CSource::scan(path, text) {
-                    all.extend(declared(&c).map(String::from));
+                let Ok(c) = CSource::scan(path, text) else {
+                    continue;
+                };
+                names.extend(declared(&c).map(String::from));
+                for list in enums(&c) {
+                    let (ways, all) = self.members_written_out(&c, list);
+                    whole &= all;
+                    for way in ways {
+                        let made = CSource::scan("", &way);
+                        names.extend(made.iter().flat_map(|c| declared(c).map(String::from)));
+                    }
                 }
             }
-            all
+            Declared { names, whole }
         })
+    }
+
+    /// An `enum` that gets members from macros, each way a build may write it.
+    fn members_written_out(&self, c: &CSource<'_>, list: &[Token]) -> (Vec<String>, bool) {
+        let mut text = String::from("enum { ");
+        for token in list {
+            let word = c.str(token);
+            if token.kind != TokenKind::Directive {
+                text.push_str(word);
+                text.push(' ');
+            }
+            // A list macro's lines can be in a file of their own.
+            for name in includes(word).flatten() {
+                let paths = self.ends.get(without_dots(name)).into_iter().flatten();
+                let files = paths.filter_map(|path| self.files.get_key_value(path));
+                let scanned = files.filter_map(|(path, text)| CSource::scan(path, text).ok());
+                for c in scanned {
+                    let all = c.tokens.iter().filter(|t| t.kind != TokenKind::Directive);
+                    text.extend(all.flat_map(|t| [c.str(t), " "]));
+                }
+            }
+        }
+        if !words(&text).any(|word| self.macros.opens.contains(word)) {
+            return (Vec::new(), true);
+        }
+        text.push('}');
+        self.macros.budget.start();
+        let mut writer = Writer::new(&self.macros, "", false);
+        (writer.in_c(&text), !writer.unclear)
     }
 }
 
-/// The name in `.name =`.
-fn field_name<'a>(c: &CSource<'a>, tokens: &[Token]) -> Option<&'a str> {
-    let [dot, name, equals, ..] = tokens else {
-        return None;
-    };
-    let is_field = dot.kind == TokenKind::Mark(b'.')
-        && name.kind == TokenKind::Name
-        && equals.kind == TokenKind::Mark(b'=');
-    is_field.then(|| c.str(name))
+/// The name in `.name =` or `.name.part[0] =`, and the number of the `=`.
+pub(super) fn field_name<'a>(c: &CSource<'a>, tokens: &[Token]) -> Option<(&'a str, usize)> {
+    let equals = tokens
+        .iter()
+        .position(|t| t.kind == TokenKind::Mark(b'='))?;
+    let (mut depth, mut before) = (0_usize, None);
+    for token in tokens.get(..equals)? {
+        match token.kind {
+            TokenKind::Mark(b'[') if before.is_some() => depth += 1,
+            TokenKind::Mark(b']') => depth = depth.checked_sub(1)?,
+            _ if depth > 0 => {}
+            TokenKind::Mark(b'.') if before != Some(TokenKind::Mark(b'.')) => {}
+            TokenKind::Name if before == Some(TokenKind::Mark(b'.')) => {}
+            _ => return None,
+        }
+        before = Some(token.kind);
+    }
+    let name = tokens.get(1).filter(|t| t.kind == TokenKind::Name)?;
+    (depth == 0 && before != Some(TokenKind::Mark(b'.'))).then(|| (c.str(name), equals))
+}
+
+/// What is between the brackets of each `enum`.
+fn enums<'t>(c: &'t CSource<'_>) -> impl Iterator<Item = &'t [Token]> {
+    let at = c.tokens.iter().enumerate();
+    let at = at.filter(|(_, t)| t.kind == TokenKind::Name && c.str(t) == "enum");
+    at.filter_map(|(at, _)| {
+        let rest = c.tokens.get(at + 1..)?;
+        let stops = |t: &Token| matches!(t.kind, TokenKind::Mark(b'{' | b'}' | b';' | b'('));
+        let ends = |t: &Token| matches!(t.kind, TokenKind::Mark(b'}' | b';'));
+        let open = rest.iter().position(stops)?;
+        let inside = rest.get(open + 1..)?;
+        let end = inside.iter().position(ends)?;
+        let is_list = rest.get(open)?.kind == TokenKind::Mark(b'{');
+        inside.get(..end).filter(|_| is_list)
+    })
 }
 
 /// Each member of an `enum`, and each type, field and variable. One all in capitals may be
@@ -334,29 +426,12 @@ fn includes(text: &str) -> impl Iterator<Item = Option<&str>> {
     })
 }
 
-/// The files of a folder by the last part of their path.
-struct Known<'t>(BTreeMap<&'t str, Vec<&'t str>>);
-
-impl<'t> Known<'t> {
-    fn of(texts: &'t Texts) -> Self {
-        let mut all = BTreeMap::<_, Vec<_>>::new();
-        for (path, _) in &texts.c {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            all.entry(name).or_default().push(path.as_str());
-        }
-        Self(all)
-    }
-
-    /// Each file an `#include` of this could mean, whatever folders a build looks in.
-    fn ending_with<'s>(&'s self, name: &'s str) -> impl Iterator<Item = &'t str> + 's {
-        let rest = without_dots(name);
-        let last = rest.rsplit('/').next().unwrap_or(rest);
-        let all = self.0.get(last).into_iter().flatten().copied();
-        all.filter(move |path| {
-            let before = path.strip_suffix(rest);
-            before.is_some_and(|before| before.is_empty() || before.ends_with('/'))
-        })
-    }
+/// Each way an `#include` can name this file, whatever folders a build looks in.
+fn endings(path: &str) -> impl Iterator<Item = &str> {
+    let after = path
+        .match_indices('/')
+        .filter_map(|(at, _)| path.get(at + 1..));
+    std::iter::once(path).chain(after)
 }
 
 fn without_dots(name: &str) -> &str {
@@ -369,24 +444,17 @@ fn without_dots(name: &str) -> &str {
 
 /// Each file that gets this list, through however many others.
 fn including<'t>(texts: &'t Texts, list: &str) -> BTreeSet<&'t str> {
-    let known = Known::of(texts);
-    let mut by = BTreeMap::<&str, Vec<&str>>::new();
-    let mut next = vec![list];
+    let mut by = BTreeMap::<&str, BTreeSet<&str>>::new();
     for (path, text) in &texts.c {
         for name in includes(text) {
-            match name {
-                Some(name) => {
-                    for included in known.ending_with(name) {
-                        by.entry(included).or_default().push(path);
-                    }
-                }
-                None => by.entry(list).or_default().push(path),
-            }
+            // Nobody knows which file a name that is a macro stands for.
+            let name = name.map_or(list, without_dots);
+            by.entry(name).or_default().insert(path);
         }
     }
-    let mut found = BTreeSet::new();
+    let (mut found, mut next) = (BTreeSet::new(), vec![list]);
     while let Some(path) = next.pop() {
-        for includer in by.remove(path).unwrap_or_default() {
+        for includer in endings(path).filter_map(|name| by.remove(name)).flatten() {
             if found.insert(includer) {
                 next.push(includer);
             }

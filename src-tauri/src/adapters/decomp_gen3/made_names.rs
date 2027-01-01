@@ -43,6 +43,10 @@ impl MadeNames {
         made
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
     /// The file that makes this name, or that may do.
     pub fn maker(&self, macros: &Macros, name: &str) -> Option<&str> {
         let known = self.names.get(name).map(String::as_str);

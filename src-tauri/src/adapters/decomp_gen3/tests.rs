@@ -9,17 +9,25 @@ use crate::sdk::*;
 
 mod event_macros;
 mod event_rules;
+mod every_script_use;
 mod every_use;
 mod folder;
 mod hidden_uses;
 mod in_use;
+mod included_scripts;
 mod included_uses;
 mod list_values;
+mod old_scripts;
 mod own_macros;
 mod people;
+mod script_edges;
+mod script_order;
+mod script_rules;
+pub(crate) mod scripts;
 mod trainer_lines;
 mod trainers;
 mod work;
+mod written_names;
 
 /// A folder held in memory, which also notes what was read.
 #[derive(Default, Clone)]

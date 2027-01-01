@@ -30,7 +30,7 @@ pub use view::{
     OutcomePlace, Picture, RecordView, Shared, ValueOrigin,
 };
 pub use workspace::{
-    BuildProfile, FilePatch, SourceWorkspaceAdapter, StagedFiles, WorkspaceBuildResult,
+    BuildProfile, FilePatch, SourceWorkspaceAdapter, StagedFiles, StepRecord, WorkspaceBuildResult,
     WorkspaceFiles, WorkspaceResult, DEFAULT_BUILD_TIMEOUT_SECS,
 };
 

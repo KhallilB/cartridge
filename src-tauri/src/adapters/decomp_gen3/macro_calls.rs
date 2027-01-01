@@ -435,6 +435,12 @@ impl Macros {
         Some(out)
     }
 
+    /// The one number a word stands for, however it is built.
+    pub fn number(&self, own: &Commands<'_>, symbols: &Symbols, word: &str) -> Option<i64> {
+        let all = self.numbers(own, symbols, word)?;
+        all.first().copied().filter(|_| all.len() == 1)
+    }
+
     /// Whether a script always stops at this command. Each name is worked out once.
     pub fn stops(&self, name: &str) -> bool {
         let mut known = self.ends.borrow_mut();

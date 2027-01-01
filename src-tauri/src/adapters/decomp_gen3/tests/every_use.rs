@@ -615,21 +615,23 @@ fn the_note_on_every_delete_is_true() {
     }
 }
 
-/// Everyday edits of a project with a bit of everything, as a check on all the rules above.
+/// A project with a bit of everything, as a check on every rule.
+#[rustfmt::skip]
+pub(super) const ORDINARY: Added<'_> = &[
+    ("include/global.h", "#define CAT(a, b) a##b\n#define MAP_NAME(x) MAP_##x\n#define ARRAY_COUNT(a) (sizeof(a) / sizeof((a)[0]))\n"),
+    ("include/constants/map_groups.h", "#define MAP_HOLLOW_FEN (0 | (0 << 8))\n#define MAP_TIDAL_TOWER (1 | (0 << 8))\n#define MAP_DYNAMIC (127 | (127 << 8))\n"),
+    ("src/fen.c", "static int CAT(sFen, State);\nvoid Fen(void) { sFenState = 2; }\n"),
+    ("asm/macros/battle.inc", "\t.macro delay frames:req\n\t.byte 4\n\t.byte \\frames\n\t.endm\n\t.macro end\n\t.byte 2\n\t.endm\n"),
+    (EXTRA, "\t.include \"asm/macros/battle.inc\"\n\t.include \"data/layouts/layouts.inc\"\n\t.include \"data/maps/headers.inc\"\nAnim::\n\tdelay 2\n\tend\n"),
+    ("data/scripts/common.inc", "Common_Greet::\n\tlock\n\tapplymovement 2, Common_Steps\n\twaitmovement 0\n\treturn\nCommon_Steps:\n\twalk_down\n\tstep_end\n"),
+    (MAIN, "\t.include \"data/scripts/common.inc\"\n"),
+    (HERE, "\tlock\n\tfaceplayer\n\tmsgbox Fen_Text, MSGBOX_DEFAULT\n\tgoto_if_set FLAG_FEN_DRAINED, Fen_Dry\n\tsetvar VAR_FEN_STATE, 2\n\tdelay 2\n\tapplymovement 1, Fen_Steps\n\twaitmovement 0\n\twarp MAP_TIDAL_TOWER, 0\n\twarp MAP_TIDAL_TOWER, 2, 2\n\twarpsilent MAP_HOLLOW_FEN, 2, 2\n\tsetwarp MAP_HOLLOW_FEN, 0\n\twarp MAP_DYNAMIC, 1\n\ttrainerbattle_single TRAINER_WREN, Fen_Text, Fen_Text\n\tcompare VAR_FEN_STATE, 2\n\tgoto_if_eq VAR_FEN_STATE, 2, Fen_Dry\n\tcompare VAR_LAST_TALKED, LOCALID_KEEPER\n\tplaybgm MUS_FEN, 2\n\tgiveitem ITEM_LAMP_OIL, 2\n\tmultichoice 2, 2, 2, 2\n\tswitch VAR_FEN_STATE\n\tcase 2, Fen_Dry\n\trelease\n\tend\nFen_Dry::\n\tplayse SE_CHIRP\n\tend\nFen_Steps:\n\twalk_down\n\tstep_end\nFen_Text:\n\t.string \"Hello$\"\nFen_Mart:\n\t.2byte ITEM_LAMP_OIL\n\t.2byte ITEM_NONE\n"),
+];
+
 #[test]
 fn an_ordinary_project_gets_no_more_warnings() {
-    let ordinary: Added<'_> = &[
-        ("include/global.h", "#define CAT(a, b) a##b\n#define MAP_NAME(x) MAP_##x\n#define ARRAY_COUNT(a) (sizeof(a) / sizeof((a)[0]))\n"),
-        ("include/constants/map_groups.h", "#define MAP_HOLLOW_FEN (0 | (0 << 8))\n#define MAP_TIDAL_TOWER (1 | (0 << 8))\n#define MAP_DYNAMIC (127 | (127 << 8))\n"),
-        ("src/fen.c", "static int CAT(sFen, State);\nvoid Fen(void) { sFenState = 2; }\n"),
-        ("asm/macros/battle.inc", "\t.macro delay frames:req\n\t.byte 4\n\t.byte \\frames\n\t.endm\n\t.macro end\n\t.byte 2\n\t.endm\n"),
-        (EXTRA, "\t.include \"asm/macros/battle.inc\"\n\t.include \"data/layouts/layouts.inc\"\n\t.include \"data/maps/headers.inc\"\nAnim::\n\tdelay 2\n\tend\n"),
-        ("data/scripts/common.inc", "Common_Greet::\n\tlock\n\tapplymovement 2, Common_Steps\n\twaitmovement 0\n\treturn\nCommon_Steps:\n\twalk_down\n\tstep_end\n"),
-        (MAIN, "\t.include \"data/scripts/common.inc\"\n"),
-        (HERE, "\tlock\n\tfaceplayer\n\tmsgbox Fen_Text, MSGBOX_DEFAULT\n\tgoto_if_set FLAG_FEN_DRAINED, Fen_Dry\n\tsetvar VAR_FEN_STATE, 2\n\tdelay 2\n\tapplymovement 1, Fen_Steps\n\twaitmovement 0\n\twarp MAP_TIDAL_TOWER, 0\n\twarp MAP_TIDAL_TOWER, 2, 2\n\twarpsilent MAP_HOLLOW_FEN, 2, 2\n\tsetwarp MAP_HOLLOW_FEN, 0\n\twarp MAP_DYNAMIC, 1\n\ttrainerbattle_single TRAINER_WREN, Fen_Text, Fen_Text\n\tcompare VAR_FEN_STATE, 2\n\tgoto_if_eq VAR_FEN_STATE, 2, Fen_Dry\n\tcompare VAR_LAST_TALKED, LOCALID_KEEPER\n\tplaybgm MUS_FEN, 2\n\tgiveitem ITEM_LAMP_OIL, 2\n\tmultichoice 2, 2, 2, 2\n\tswitch VAR_FEN_STATE\n\tcase 2, Fen_Dry\n\trelease\n\tend\nFen_Dry::\n\tplayse SE_CHIRP\n\tend\nFen_Steps:\n\twalk_down\n\tstep_end\nFen_Text:\n\t.string \"Hello$\"\nFen_Mart:\n\t.2byte ITEM_LAMP_OIL\n\t.2byte ITEM_NONE\n"),
-    ];
     let place = [("x", FieldValue::I16(2))];
-    let mut ordinary = folder(ordinary);
+    let mut ordinary = folder(ORDINARY);
     ordinary.put(MACROS, FULL);
     for (change, want) in [
         (delete("map_warps", "MAP_TIDAL_TOWER:1"), &[] as &[&str]),

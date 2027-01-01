@@ -10,7 +10,7 @@ use crate::runtime::file_diff;
 use crate::runtime::registry::CommandContext;
 use crate::runtime::workspace_files::FolderFiles;
 use crate::sdk::{
-    ProfileMatch, SourceWorkspaceAdapter, StagedFiles, WorkspaceFiles, WorkspaceResult,
+    ProfileMatch, SourceWorkspaceAdapter, StagedFiles, StepRecord, WorkspaceFiles, WorkspaceResult,
 };
 
 const MAX_FILE_DIFF: usize = 64 * 1024;
@@ -325,6 +325,8 @@ struct Run<'a> {
     files: &'a mut FolderFiles,
     bundle: &'a AuthoringBundle,
     touched: BTreeMap<RecordKey, Touched>,
+    /// What the steps of each script here change.
+    stepped: BTreeMap<String, Vec<StepRecord>>,
     failed: BTreeSet<String>,
     resolved_order: Vec<String>,
     resolved_refs: BTreeMap<String, String>,
@@ -343,6 +345,7 @@ impl<'a> Run<'a> {
             files,
             bundle,
             touched: BTreeMap::new(),
+            stepped: BTreeMap::new(),
             failed: BTreeSet::new(),
             resolved_order: Vec::new(),
             resolved_refs: BTreeMap::new(),
@@ -422,8 +425,16 @@ impl<'a> Run<'a> {
                 program,
                 ..
             } => {
-                let program = resolve_refs_in_value(program, &self.resolved_refs, false);
-                let program: ScriptProgram = serde_json::from_value(program).map_err(|e| {
+                let verbs = self.adapter.script_verbs(self.files);
+                let links = step_links(program, &verbs);
+                let mut wrong = check_step_links(&self.planned_operations, &links);
+                wrong.extend(self.only_in_this_bundle(&links));
+                if !wrong.is_empty() {
+                    return Err(wrong);
+                }
+                let resolved = resolve_refs_in_value(program, &self.resolved_refs, false);
+                let given = program;
+                let program: ScriptProgram = serde_json::from_value(resolved).map_err(|e| {
                     vec![diag_error(
                         "INVALID_SCRIPT_PROGRAM",
                         None,
@@ -433,8 +444,7 @@ impl<'a> Run<'a> {
                         "Provide a valid ScriptProgram with entry and blocks.",
                     )]
                 })?;
-                let checks =
-                    validate_script_program(&program, &self.adapter.script_verbs(self.files));
+                let checks = validate_script_program(&program, &verbs);
                 if has_errors(&checks) {
                     return Err(checks);
                 }
@@ -443,6 +453,14 @@ impl<'a> Run<'a> {
                     self.adapter
                         .stage_script(self.files, schema_id, id.as_ref(), &program)?;
                 staged.diagnostics.extend(checks);
+                let records =
+                    self.adapter
+                        .step_records(self.files, schema_id, id.as_ref(), &program)?;
+                let wrong = self.numbered_in_this_bundle(given, &records);
+                if !wrong.is_empty() {
+                    return Err(wrong);
+                }
+                self.stepped.insert(res.resource_ref().into(), records);
                 Ok(Wanted {
                     op: "script",
                     fields: BTreeMap::new(),
@@ -482,12 +500,7 @@ impl<'a> Run<'a> {
                     .flatten()
                     .any(holds_ref);
                 if let Some(id) = id.as_ref().filter(|_| !by_ref) {
-                    let same = self.touched.get(&(schema_id.clone(), id.0.clone()));
-                    if same.is_some_and(|was| was.made) {
-                        // This id only exists because of the bundle, which has to use the `$ref`.
-                        let before = self.files.before();
-                        self.adapter.read_entity(&before, schema_id, id)?;
-                    }
+                    self.was_there(schema_id, id)?;
                 }
                 let (key, mut fields) = (self.one_spelling(key)?, self.one_spelling(fields)?);
                 let schema_id = schema_id.clone();
@@ -535,6 +548,10 @@ impl<'a> Run<'a> {
                         let clashes = self.clashes(&key, op, &fields);
                         if !clashes.is_empty() {
                             return Err(clashes);
+                        }
+                        let used = self.used_in_steps(&key, res.resource_ref());
+                        if !used.is_empty() {
+                            return Err(used);
                         }
                         self.adapter.stage_file_patches(self.files, &mutation)?
                     }
@@ -588,6 +605,76 @@ impl<'a> Run<'a> {
         } else {
             Err(problems)
         }
+    }
+
+    /// Refuses an id that only exists because of the bundle, which has to use the `$ref`.
+    fn was_there(&self, schema_id: &str, id: &EntityId) -> WorkspaceResult<()> {
+        let same = self.touched.get(&(schema_id.to_string(), id.0.clone()));
+        if same.is_some_and(|was| was.made) {
+            let before = self.files.before();
+            self.adapter.read_entity(&before, schema_id, id)?;
+        }
+        Ok(())
+    }
+
+    fn only_in_this_bundle(&self, links: &[StepLink<'_>]) -> Vec<AuthoringDiagnostic> {
+        let mut problems = Vec::new();
+        for link in links {
+            let id = link.given.as_str().map(EntityId::from);
+            let there = id.map(|id| self.was_there(link.target_schema, &id));
+            for mut problem in there.and_then(Result::err).unwrap_or_default() {
+                problem.field_path = Some(link.at.clone());
+                problem.suggested_fix = Some("Use the $ref of the resource that adds it.".into());
+                problems.push(problem);
+            }
+        }
+        problems
+    }
+
+    /// Refuses a number for a record only the bundle adds, which nothing says is the one meant.
+    fn numbered_in_this_bundle(
+        &self,
+        program: &Value,
+        records: &[StepRecord],
+    ) -> Vec<AuthoringDiagnostic> {
+        let mut problems = Vec::new();
+        for record in records.iter().filter(|record| !record.by_name) {
+            let Some(given) = program.pointer(&record.at).and_then(Value::as_str) else {
+                continue;
+            };
+            let there = self.was_there(&record.schema_id, &record.id);
+            for mut problem in there.err().unwrap_or_default() {
+                problem.field_path = Some(record.at.clone());
+                problem.message = format!("{given:?} names nobody until this bundle is applied.");
+                problem.suggested_fix = Some("Use the $ref of the resource that adds it.".into());
+                problems.push(problem);
+            }
+        }
+        problems
+    }
+
+    /// Refuses to delete what a script in the same bundle changes, whichever comes first.
+    fn used_in_steps(&self, (schema_id, id): &RecordKey, by: &str) -> Vec<AuthoringDiagnostic> {
+        let mut problems = Vec::new();
+        for (script, records) in &self.stepped {
+            let mut same = records.iter();
+            let same = same.find(|record| record.schema_id == *schema_id && record.id.0 == *id);
+            problems.extend(same.map(|record| {
+                diag_error(
+                    "ENTITY_DELETED_IN_BUNDLE",
+                    None,
+                    Some("/id".into()),
+                    format!("'{by}' deletes {id}, but a step of '{script}' uses it."),
+                    BTreeMap::from([
+                        ("id".into(), id.clone()),
+                        ("used_by".into(), script.clone()),
+                        ("used_at".into(), record.at.clone()),
+                    ]),
+                    format!("Remove '{by}', or take that step out of '{script}'."),
+                )
+            }));
+        }
+        problems
     }
 
     /// Refuses one field given twice under two names.

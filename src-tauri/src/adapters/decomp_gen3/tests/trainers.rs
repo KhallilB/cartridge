@@ -237,3 +237,16 @@ fn a_line_inside_a_comment_is_not_a_value() {
         list(&["AI_FLAG_CHECK_BAD_MOVE"])
     );
 }
+
+#[test]
+fn reading_every_trainer_at_once_reads_the_file_once() {
+    let one = |n: usize| format!("=== TRAINER_T{n} ===\nName: WREN\nClass: Diver\n\n");
+    let mut folder = expansion();
+    let all: String = (0..20_000).map(one).collect();
+    folder.put("src/data/trainers.party", all);
+    let started = std::time::Instant::now();
+    let found = DecompGen3Adapter.read_entities(&folder, "trainers");
+    assert_eq!(found.expect("trainers").len(), 20_000);
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+}
